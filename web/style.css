@@ -57,13 +57,13 @@ dialog{background:var(--panel);border:1px solid #414145;border-radius:18px;color
 
 .persona-title{font-size:12px;color:var(--gold);letter-spacing:.06em;margin-top:12px;line-height:1.55;overflow-wrap:anywhere}
 
-#experienceReview{margin-block:12px;border-top:1px solid var(--line);padding-top:6px;min-width:0}
-#experienceReview .experienceCard{padding:9px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
-#experienceReview .experienceCard strong,#experienceReview .experienceCard small{display:block}
-#experienceReview .experienceCard small{color:var(--muted);font-size:.77rem;line-height:1.55}
-#experienceReview blockquote{margin:6px 0;padding-inline-start:9px;border-inline-start:2px solid var(--gold);white-space:pre-wrap;overflow-wrap:anywhere}
-#experienceReview button{padding:7px 9px;font-size:.81rem}
-#experienceReview .memoryActions{margin-block-start:5px}
+:is(#experienceReview,#growthShelf){margin-block:12px;border-top:1px solid var(--line);padding-top:6px;min-width:0}
+:is(#experienceReview,#growthShelf) .experienceCard{padding:9px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+:is(#experienceReview,#growthShelf) .experienceCard strong,:is(#experienceReview,#growthShelf) .experienceCard small{display:block}
+:is(#experienceReview,#growthShelf) .experienceCard small{color:var(--muted);font-size:.77rem;line-height:1.55}
+:is(#experienceReview,#growthShelf) blockquote{margin:6px 0;padding-inline-start:9px;border-inline-start:2px solid var(--gold);white-space:pre-wrap;overflow-wrap:anywhere}
+:is(#experienceReview,#growthShelf) button{padding:7px 9px;font-size:.81rem}
+:is(#experienceReview,#growthShelf) .memoryActions{margin-block-start:5px}
 
 #recallDialog{width:min(580px,94vw);max-height:min(86dvh,780px);overflow:auto}
 #recallSummary{color:var(--muted);font-size:.87rem;line-height:1.55;margin:.6rem 0}

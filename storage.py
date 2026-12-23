@@ -10,7 +10,7 @@ import sys
 from uuid import uuid4
 from memory import MEMORY_MIGRATION
 from chat_drafts import DRAFT_MIGRATION
-from experience import EXPERIENCE_MIGRATION, record_turn
+from experience import EXPERIENCE_MIGRATION, GROWTH_MIGRATION, record_turn
 
 APP_ID = 0x544D594B  # TMYK
 MIGRATIONS = (
@@ -58,6 +58,7 @@ MIGRATIONS = (
     MEMORY_MIGRATION,
     DRAFT_MIGRATION,
     EXPERIENCE_MIGRATION,
+    GROWTH_MIGRATION,
 )
 VERSION = len(MIGRATIONS)
 
@@ -112,7 +113,7 @@ class Database:
         db.execute("SELECT id,version,kind,text,source_id,updated_utc FROM memory_notes LIMIT 0")
         db.execute("SELECT word,note_id FROM memory_words LIMIT 0")
         db.execute("SELECT slot,cid,rev,text,request_id,sent_text,updated_utc FROM chat_drafts LIMIT 0")
-        db.execute("SELECT id,cid,message_id,prior_id,kind,text,quote,prior_quote,status,memory_id,dedup FROM experience_candidates LIMIT 0")
+        db.execute("SELECT id,cid,message_id,prior_id,kind,text,quote,prior_quote,status,memory_id,dedup,detail,closed,note_version,target_id,target_version,superseded FROM experience_candidates LIMIT 0")
         row = db.execute("SELECT launches,created_utc,last_launch_utc FROM app_state WHERE id=1").fetchone()
         if row is None:
             raise StorageError("Missing application state.")

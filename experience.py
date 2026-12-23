@@ -35,12 +35,123 @@ EXPERIENCE_MIGRATION = (
        BEGIN UPDATE experience_candidates SET status='dismissed' WHERE id=NEW.id; END""",
 )
 
+# Keep v6 rows and existing foreign-key cascades; extra attributes are metadata
+# on statements, never scheduled jobs or autonomous edits to confirmed memory.
+GROWTH_MIGRATION = (
+    "ALTER TABLE experience_candidates ADD COLUMN detail TEXT",
+    "ALTER TABLE experience_candidates ADD COLUMN closed INTEGER NOT NULL DEFAULT 0 CHECK(closed IN (0,1))",
+    "ALTER TABLE experience_candidates ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0 CHECK(superseded IN (0,1))",
+    "ALTER TABLE experience_candidates ADD COLUMN note_version INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE experience_candidates ADD COLUMN target_id TEXT",
+    "ALTER TABLE experience_candidates ADD COLUMN target_version INTEGER",
+    "DROP TRIGGER experience_note_removed",
+    """CREATE TRIGGER experience_note_removed AFTER UPDATE OF memory_id ON experience_candidates
+       WHEN OLD.memory_id IS NOT NULL AND NEW.memory_id IS NULL AND NEW.superseded=0
+       BEGIN UPDATE experience_candidates SET status='dismissed' WHERE id=NEW.id; END""",
+    "CREATE INDEX experience_open ON experience_candidates(status,closed,kind,detail)",
+)
+
+_POSITIVE = re.compile(r"(?:да[,!]? )?(?:(?:это|так|все|твой совет) )?(?:сработало|сработал|помогло|помог)"
+                       r"(?:[,!]? спасибо)?")
+_DELAYED = re.compile(
+    r"(?:(?:вчера|сегодня) )?(?:я )?(?:попробовал[а]? )?"
+    r"(?P<verb>перезапустил[а]?|перезапустить|открыл[а]?|открыть|обновил[а]?|обновить|"
+    r"проверил[а]?|проверить|сократил[а]?|сократить) "
+    r"(?P<object>программу|приложение|проект|браузер|журнал|настройки|список|абзац|главу)"
+    r"(?:[,.;!]? (?:и |это |и это |теперь |все )?|[ —–-]+)"
+    r"(?P<result>не помогло|не сработало|помогло|сработало|заработало|запускается)")
+_ACTIONS = {
+    "перезапус":r"(?:перезапусти(?:те)?|попробуй(?:те)? перезапустить)",
+    "откр":r"(?:открой(?:те)?|попробуй(?:те)? открыть)",
+    "обнов":r"(?:обнови(?:те)?|попробуй(?:те)? обновить)",
+    "провер":r"(?:проверь(?:те)?|попробуй(?:те)? проверить)",
+    "сокра":r"(?:сократи(?:те)?|попробуй(?:те)? сократить)",
+}
+_IMPERATIVE = re.compile(r"^(?:(?:сначала|лучше|пожалуйста|просто)[, ]+)?"
+                         r"(?:попробуй|открой|закрой|верни|перезапусти|запусти|обнови|сократи|проверь|"
+                         r"нажми|сделай|сохрани|добавь|перенеси|выбери|измени|найди)(?:те)?\b")
+_JOKE_WORDS = set("чай чаю чая чайник кофе кофеек кофейный кружка кружку корона короны короной "
+                  "государственный государственная королевский королевская коронованный тронный "
+                  "протокол заседание совета без для в на с и это наш наша нашему по поехал "
+                  "дракон дракона дракончик завтрак бутерброд пирожок секретарь пряник печенька "
+                  "запас запасной хвост хвосты хвостов дежурный волшебный лисий чайный сахар "
+                  "повышенной крепости пятница понедельник кофеин кольца бублик бублики".split())
+_TOPIC = re.compile(r"(?:давай )?(?:вернемся (?:позже |завтра )?к "
+                    r"(?:главе|проекту|книге|отчету|шрифтам|оформлению|чату|дизайну)(?: позже| завтра)?|"
+                    r"(?:позже|завтра|потом) (?:обсудим|продолжим) (?:проект|главу|книгу|отчет|шрифты|оформление|чат|дизайн)|"
+                    r"(?:обсудим|продолжим) (?:проект|главу|книгу|отчет|шрифты|оформление|чат|дизайн) (?:позже|завтра)|"
+                    r"оставим (?:проект|главу|книгу|отчет|шрифты|оформление|чат|дизайн) на (?:потом|завтра))")
+_MOMENT = re.compile(r"(?:это (?:наш |мой )?важный момент|для меня (?:это )?важно|важный момент)[:, —-]+(.+)")
+_JOKE_LABEL = re.compile(r"(?:это наша (?:общая )?шутка|наша (?:общая )?шутка)[:, —-]+(.+)")
+_PREF_CUE = re.compile(r"^(?:теперь |с этого момента |отныне )")
+
+
+def _pref(n):
+    return _PREFERENCE.fullmatch(_PREF_CUE.sub("", n))
+
+
+def _slot(n):
+    """Only direct positive alternatives, not an inferred opposite of a dislike."""
+    n = _PREF_CUE.sub("", _norm(n))
+    if not _pref(n) or " не " in " "+n+" " or "раздраж" in n:
+        return None
+    for slot, vals in (
+        ("length", (("short", ("короткие ответы","краткие ответы","кратко","коротко")),
+                    ("long", ("подробные ответы","длинные ответы","подробно")))),
+        ("theme", (("dark", ("темную тему",)), ("light", ("светлую тему",)))),
+    ):
+        for value, endings in vals:
+            if n.endswith(endings):
+                return slot,value
+    return None
+
+
+def _slot_matches(con,quote):
+    new = _slot(quote)
+    if not new:
+        return []
+    rows = con.execute("""SELECT e.quote,n.id,n.version FROM experience_candidates e
+        JOIN memory_notes n ON n.id=e.memory_id AND n.text=e.text AND n.source_id=e.cid
+                          AND n.kind='fact' AND n.version=e.note_version
+        WHERE e.kind='preference' AND e.status='accepted' AND e.superseded=0""")
+    return [(s,r[1],r[2]) for r in rows if (s:=_slot(r[0])) and s[0]==new[0]]
+
+
+def _target(con,quote):
+    new=_slot(quote)
+    matches=_slot_matches(con,quote)
+    if len(matches)==1 and matches[0][0][1]!=new[1]:
+        return matches[0][1:]
+
+
+def _joke(n):
+    m = _JOKE_LABEL.fullmatch(n)
+    return bool(m and 2 <= len(m[1].split()) <= 8 and set(m[1].split()) <= _JOKE_WORDS)
+
+
+def _delayed_reply(con,cid,uid,m,secret):
+    # Count ALL matching advice in this thread (including ambiguous unsafe or
+    # multi-action messages), but copy only one bounded, complete, safe source.
+    action = next((rx for prefix,rx in _ACTIONS.items() if m["verb"].startswith(prefix)), None)
+    if not action:
+        return None
+    pattern = re.compile(r"\b"+action+r" "+m["object"]+r"\b")
+    rows = con.execute("""SELECT id,content FROM messages WHERE conversation_id=? AND role='assistant'
+                           AND id<? ORDER BY id DESC LIMIT 6""",(cid,uid))
+    matches = [(i,v) for i,v in rows if pattern.search(_norm(v))]
+    if len(matches)==1:
+        pid,prior=matches[0]
+        if (len(prior)<=300 and not _unsafe(prior,secret) and _plain_advice(prior)
+                and _IMPERATIVE.match(_norm(prior)) and not re.search(r"\b(?:не|если|или)\b",_norm(prior))):
+            return pid,prior
+
+
 _MAX_ROWS = 512
 _PAGE = 40
 _ID = re.compile(r"[0-9a-f]{32}")
 _FIELDS = ("experienceId", "kind", "text", "quote", "sourceId", "messageId", "priorMessageId",
-           "priorQuote", "status", "memoryId")
-_SELECT = "SELECT id,kind,text,quote,cid,message_id,prior_id,prior_quote,status,memory_id FROM experience_candidates"
+           "priorQuote", "status", "memoryId","detail","closed","superseded","target_id","target_version")
+_SELECT = "SELECT id,kind,text,quote,cid,message_id,prior_id,prior_quote,status,memory_id,detail,closed,superseded,target_id,target_version FROM experience_candidates"
 # A blacklist alone cannot recognise private topics in unrestricted prose. Thus
 # factual candidates additionally require a full allowlisted phrase, below.
 _GUARD = re.compile(
@@ -117,7 +228,7 @@ _SAFE_ADVICE_WORDS = set("""
 
 def _plain_advice(text):
     words = re.findall(r"[а-я]+", _norm(text))
-    return (3 <= len(words) <= 35 and set(words) <= _SAFE_ADVICE_WORDS
+    return (2 <= len(words) <= 35 and set(words) <= _SAFE_ADVICE_WORDS
             and re.fullmatch(r"[а-я ,;.!?:\r\n\t—–-]+", _norm(text)) is not None)
 
 
@@ -142,21 +253,55 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
     # Carry an explicit fictional setup across the turn boundary, even when
     # the next, short line in character resembles a real preference.
     in_scene = _SCENE_EVENT.fullmatch(n) is not None
-    if not in_scene and (_FICTION.search(text) or (previous_assistant and _FICTION.search(previous_assistant[1]))):
+    prior_joke = (n in ("это наша шутка","это наша общая шутка","это теперь наша шутка")
+                  and previous_assistant and len(previous_assistant[1]) <= 120
+                  and not _unsafe(previous_assistant[1],secret,check_fiction=False)
+                  and _joke("наша шутка: "+_norm(previous_assistant[1])))
+    if not in_scene and not prior_joke and not _joke(n) and (_FICTION.search(text) or (previous_assistant and _FICTION.search(previous_assistant[1]))):
         return
     candidates = []
-    if in_scene:
+    detail = None
+    delayed = _DELAYED.fullmatch(n)
+    moment = _MOMENT.fullmatch(n)
+    if prior_joke:
+        pid,prior=previous_assistant
+        row=con.execute("""SELECT id,content FROM messages WHERE conversation_id=? AND role='assistant'
+                           AND id<? ORDER BY id DESC LIMIT 1""",(cid,user_id)).fetchone()
+        if row==(pid,prior):
+            detail="joke"
+            candidates.append(("event",q,"Пользователь назвал реплику общей шуткой: "+prior,user_id,pid,prior))
+    elif _joke(n):
+        detail = "joke"
+        candidates.append(("event", q, "Пользователь назвал общей шуткой: " + q, user_id,None,None))
+    elif moment and _EVENT.fullmatch(moment[1]):
+        detail = "moment"
+        candidates.append(("event", q, "Важный момент со слов пользователя: " + q, user_id,None,None))
+    elif _TOPIC.fullmatch(n):
+        detail = "topic"
+        candidates.append(("event", q, "Открытая тема разговора, не запланированное действие: " + q,user_id,None,None))
+    elif in_scene:
         candidates.append(("event", q, "Вымышленное событие (только внутри сцены): " + q, user_id, None, None))
-    elif _PREFERENCE.fullmatch(n):
+    elif _pref(n):
         candidates.append(("preference", q, "Пользователь о предпочтении: " + q, user_id, None, None))
     elif _EVENT.fullmatch(n):
         candidates.append(("event", q, "Пользователь сообщил о событии: " + q, user_id, None, None))
-    elif _FEEDBACK.fullmatch(n) and previous_assistant:
+    elif delayed:
+        picked = _delayed_reply(con,cid,user_id,delayed,secret)
+        if picked:
+            pid, prior = picked
+            detail = "failure" if delayed["result"].startswith("не ") else "success"
+            verbs = {"перезапус":"перезапустить","откр":"открыть","обнов":"обновить","провер":"проверить","сокра":"сократить"}
+            action = next(value for key,value in verbs.items() if delayed["verb"].startswith(key))+" "+delayed["object"]
+            candidates.append(("feedback",q,"Пользователь сообщил о результате конкретного совета: "
+                               + q + "\nДействие: "+action+".\nСовет из этого диалога: " + prior,user_id,pid,prior))
+    elif (_FEEDBACK.fullmatch(n) or _POSITIVE.fullmatch(n)) and previous_assistant:
         pid, prior = previous_assistant
-        if not _unsafe(prior, secret) and len(prior) <= 300 and _plain_advice(prior):
+        if (not _unsafe(prior, secret) and len(prior) <= 300 and _plain_advice(prior)
+                and _IMPERATIVE.match(_norm(prior))):
             row = con.execute("""SELECT id,content FROM messages WHERE conversation_id=? AND role='assistant' AND id<?
                                  ORDER BY id DESC LIMIT 1""", (cid, user_id)).fetchone()
             if row == (pid, prior):
+                detail = "success" if _POSITIVE.fullmatch(n) else "failure"
                 candidates.append(("feedback", q, "Отзыв на конкретный ответ: " + q
                                    + "\nПредыдущий ответ: " + prior, user_id, pid, prior))
     if (not in_scene and not _unsafe(answer, secret) and len(answer) <= 240 and _PROMISE.fullmatch(_norm(answer))
@@ -166,6 +311,13 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
                            + " (Выполнение не подтверждено.)", assistant_id, None, None))
     for kind, quote, content, mid, pid, prior in candidates:
         key = _norm(quote)
+        if kind=="preference":
+            matches=_slot_matches(con,quote)
+            if matches and all(slot==_slot(quote) for slot,_,_ in matches):
+                continue  # This is already a live confirmed preference, not new evidence of change.
+        target = _target(con,quote) if kind=="preference" else None
+        if target:
+            key += "|" + target[0] + ":" + str(target[1])
         if kind in ("event", "promise"):
             stamp = con.execute("SELECT created_utc FROM messages WHERE id=? AND conversation_id=?", (mid, cid)).fetchone()
             if stamp and re.match(r"^\d{4}-\d{2}-\d{2}T", stamp[0]):
@@ -174,13 +326,89 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
                 key += "|" + day
         if kind == "feedback":
             key += "|" + str(pid)
-        con.execute("""INSERT INTO experience_candidates(id,cid,message_id,prior_id,kind,text,quote,prior_quote,dedup)
-                       VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
-                    (uuid4().hex, cid, mid, pid, kind, content, quote, prior, key))
+        con.execute("""INSERT INTO experience_candidates(id,cid,message_id,prior_id,kind,text,quote,prior_quote,dedup,detail,target_id,target_version)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
+                    (uuid4().hex, cid, mid, pid, kind, content, quote, prior, key,
+                     detail if kind!="promise" else None, *(target or (None,None))))
     if candidates:
         con.execute("""DELETE FROM experience_candidates WHERE rowid IN
-                       (SELECT rowid FROM experience_candidates ORDER BY rowid DESC LIMIT -1 OFFSET ?)""",
-                    (_MAX_ROWS,))
+                       (SELECT rowid FROM experience_candidates
+                        WHERE memory_id IS NULL ORDER BY rowid
+                        LIMIT (SELECT max(0,count(*)-?) FROM experience_candidates))""", (_MAX_ROWS,))
+
+
+_CLOSED = "Закрыто пользователем (это не подтверждение выполнения).\n"
+
+
+def _note_value(entry, closed):
+    return (_CLOSED if closed else "") + entry["text"]
+
+
+def _index(con,note,value):
+    con.execute("DELETE FROM memory_words WHERE note_id=?", (note,))
+    con.executemany("INSERT INTO memory_words(word,note_id) VALUES(?,?)", ((w,note) for w in _terms(value)))
+
+
+def _entry(con,row):
+    e=dict(zip(_FIELDS,row))
+    e["closed"],e["superseded"]=bool(e["closed"]),bool(e["superseded"])
+    target,version=e.pop("target_id"),e.pop("target_version")
+    e["replacement"]=None
+    if target and e["status"]=="pending":
+        old=con.execute("""SELECT n.text FROM memory_notes n JOIN experience_candidates o
+                           ON n.id=o.memory_id AND n.text=o.text AND n.version=o.note_version AND n.source_id=o.cid
+                           WHERE n.id=? AND n.version=? AND o.superseded=0 AND o.status='accepted'""",(target,version)).fetchone()
+        valid=bool(old and _target(con,e["quote"])==(target,version))
+        e["replacement"]={"memoryId":target,"version":version,"valid":valid,"text":old[0] if valid else None}
+    return e
+
+
+def _closure(con,e,closed):
+    if (e["kind"]!="promise" and e["detail"]!="topic") or e["status"]=="dismissed":
+        raise ChatError("Это не открытая тема или обещание.",409)
+    if e["closed"]==closed: return
+    if e["memoryId"]:
+        val=_note_value(e,closed)
+        affected=con.execute("""UPDATE memory_notes SET text=?,version=version+1,updated_utc=?
+            WHERE id=? AND text=? AND source_id=? AND version=(SELECT note_version FROM experience_candidates WHERE id=?)""",
+            (val,datetime.now(timezone.utc).isoformat(),e["memoryId"],_note_value(e,e["closed"]),e["sourceId"],e["experienceId"])).rowcount
+        if affected:
+            _index(con,e["memoryId"],val)
+            con.execute("UPDATE experience_candidates SET note_version=note_version+1 WHERE id=?",(e["experienceId"],))
+    con.execute("UPDATE experience_candidates SET closed=? WHERE id=?",(int(closed),e["experienceId"]))
+
+
+def _accept(con,e,body,secret):
+    if e["status"]=="dismissed": raise ChatError("Сначала восстановите наблюдение.",409)
+    if e["status"]=="accepted": return
+    value=_note_value(e,e["closed"])
+    if secret and secret in value: raise ChatError("Нельзя записывать ключ в память.")
+    now=datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    replacement=e["replacement"]
+    if replacement:
+        ref=body.get("replace")
+        if (not replacement["valid"] or not isinstance(ref,dict) or
+                type(ref.get("version")) is not int or ref.get("version")!=replacement["version"] or
+                ref.get("memoryId")!=replacement["memoryId"]):
+            raise ChatError("Сравните старую и новую запись. Если старая изменилась, замена недоступна.",409)
+        note,version=ref["memoryId"],ref["version"]+1
+        con.execute("UPDATE experience_candidates SET superseded=1,memory_id=NULL WHERE memory_id=? AND status='accepted'", (note,))
+        con.execute("UPDATE memory_notes SET text=?,source_id=?,updated_utc=?,version=? WHERE id=?",
+                    (value,e["sourceId"],now,version,note))
+    else:
+        if "replace" in body:
+            raise ChatError("Прежняя запись недоступна для замены.",409)
+        # Another tab may have accepted the opposite preference since this
+        # suggestion was created. Never silently create a conflicting fact.
+        if e["kind"]=="preference" and _slot_matches(con,e["quote"]):
+            raise ChatError("С момента наблюдения предпочтения изменились. Проверьте записи в памяти вручную.",409)
+        note,version=uuid4().hex,1
+        kind="lesson" if e["kind"]=="feedback" else "fact"
+        con.execute("INSERT INTO memory_notes(id,version,kind,text,source_id,updated_utc) VALUES(?,1,?,?,?,?)",
+                    (note,kind,value,e["sourceId"],now))
+    _index(con,note,value)
+    con.execute("UPDATE experience_candidates SET status='accepted',memory_id=?,note_version=? WHERE id=?",
+                (note,version,e["experienceId"]))
 
 
 class Experience:
@@ -190,9 +418,12 @@ class Experience:
     def handle(self, route, body, *, read_only=False, secret=None):
         if route == "experience-list":
             status = body.get("status", "pending")
-            if status not in ("pending", "dismissed", "accepted"):
+            if status not in ("pending", "dismissed", "accepted", "open", "closed"):
                 raise ChatError("Неизвестный список наблюдений.")
             sql, params = _SELECT + " WHERE status=?", [status]
+            if status in ("open","closed"):
+                sql = _SELECT+" WHERE status!='dismissed' AND (kind='promise' OR detail='topic') AND closed=?"
+                params=[int(status=="closed")]
             if "conversationId" in body:
                 cid = body["conversationId"]
                 if not isinstance(cid, str) or not _ID.fullmatch(cid):
@@ -204,10 +435,10 @@ class Experience:
                 raise ChatError("Некорректная страница наблюдений.")
             with self.db._connect() as con:
                 rows = con.execute(sql + " ORDER BY message_id DESC,id LIMIT ? OFFSET ?", (*params, _PAGE + 1, offset)).fetchall()
-            return {"entries": [dict(zip(_FIELDS, r)) for r in rows[:_PAGE]], "more": len(rows) > _PAGE}
+                return {"entries": [_entry(con,r) for r in rows[:_PAGE]], "more": len(rows) > _PAGE}
         if read_only:
             raise ChatError("В резервном режиме наблюдения доступны только для чтения.", 403)
-        if route not in ("experience-accept", "experience-dismiss", "experience-restore"):
+        if route not in ("experience-accept", "experience-dismiss", "experience-restore","experience-close","experience-reopen"):
             raise ChatError("Неизвестная команда наблюдений.", 404)
         ident = body.get("experienceId")
         if not isinstance(ident, str) or not _ID.fullmatch(ident):
@@ -216,25 +447,15 @@ class Experience:
             row = con.execute(_SELECT + " WHERE id=?", (ident,)).fetchone()
             if not row:
                 raise ChatError("Источник удалён или наблюдение больше не доступно.", 404)
-            entry = dict(zip(_FIELDS, row))
+            entry = _entry(con,row)
             status = entry["status"]
             if route == "experience-accept":
-                if status == "dismissed":
-                    raise ChatError("Сначала восстановите наблюдение.", 409)
-                if status == "pending":
-                    value = entry["text"]
-                    if secret and secret in value:
-                        raise ChatError("Нельзя записывать ключ в память.")
-                    note = uuid4().hex
-                    kind = "lesson" if entry["kind"] == "feedback" else "fact"
-                    now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
-                    con.execute("INSERT INTO memory_notes(id,version,kind,text,source_id,updated_utc) VALUES(?,1,?,?,?,?)",
-                                (note, kind, value, entry["sourceId"], now))
-                    con.executemany("INSERT INTO memory_words(word,note_id) VALUES(?,?)", ((w, note) for w in _terms(value)))
-                    con.execute("UPDATE experience_candidates SET status='accepted',memory_id=? WHERE id=?", (note, ident))
+                _accept(con,entry,body,secret)
+            elif route in ("experience-close","experience-reopen"):
+                _closure(con,entry,route=="experience-close")
             else:
                 if status == "accepted":
                     raise ChatError("Подтверждённую запись можно удалить в памяти.", 409)
                 con.execute("UPDATE experience_candidates SET status=? WHERE id=?",
                             ("pending" if route == "experience-restore" else "dismissed", ident))
-            return {"entry": dict(zip(_FIELDS, con.execute(_SELECT + " WHERE id=?", (ident,)).fetchone()))}
+            return {"entry": _entry(con,con.execute(_SELECT + " WHERE id=?", (ident,)).fetchone())}

@@ -137,9 +137,9 @@ class Chat:
                 except (ChatError, OSError):
                     pass  # A moved Windows database remains locally usable.
             return self.memory.handle(route, body, read_only=self.safe, secret=secret)
-        if route in ("experience-list", "experience-accept", "experience-dismiss", "experience-restore"):
+        if route in ("experience-list", "experience-accept", "experience-dismiss", "experience-restore", "experience-close", "experience-reopen"):
             secret = None
-            if route == "experience-accept" and self.keys.mode() != "none":
+            if route in ("experience-accept", "experience-close", "experience-reopen") and self.keys.mode() != "none":
                 try:
                     secret = self.keys.get()
                 except (ChatError, OSError):

@@ -117,38 +117,60 @@
   }
   function suggestion(e) {
     const row = elem('article'); row.className = 'experienceCard';
-    const name = kinds[e.kind] || 'Предложение';
+    const specifics={topic:'Открытая тема',joke:'Своя шутка',moment:'Важный момент',success:'Что помогло',failure:'Что не помогло'};
+    const name=e.replacement?'Изменилось предпочтение':specifics[e.detail] || kinds[e.kind] || 'Предложение';
     const source = state?.chats?.find(c => c.id === e.sourceId)?.title || 'Сохранённый диалог';
     const sourceLine=elem('small','Диалог: '+source);
     sourceLine.title='Сообщение '+e.messageId;
     row.append(elem('strong',name),sourceLine);
+    if(e.replacement) {
+      const old=e.replacement;
+      row.append(elem('small','Сейчас в памяти · версия '+old.version), sourceQuote(old.text,'Прежняя запись'),
+        elem('small','Предложенная замена'), sourceQuote(e.text,'Новая запись'));
+      if(old.valid!==true) row.append(elem('p','Прежняя запись уже изменилась или удалена. Эта замена недоступна.'));
+    }
     if (e.priorQuote) row.append(elem('small','Предыдущая реплика'),sourceQuote(e.priorQuote,'Предыдущая реплика'));
-    if (e.text !== e.quote) row.append(elem('small','Основание'),sourceQuote(e.quote,'Цитата из диалога'), elem('p','В память: '+e.text));
+    if(e.replacement) row.append(elem('small','Основание'), sourceQuote(e.quote,'Цитата из диалога'));
+    else if (e.text !== e.quote) row.append(elem('small','Основание'),sourceQuote(e.quote,'Цитата из диалога'), elem('p','В память: '+e.text));
     else row.append(sourceQuote(e.quote,'Цитата для памяти'));
     if (e.kind === 'promise') row.append(elem('small','Запись о сказанном, не напоминание.'));
     if (!state?.safe) {
       const ops=elem('div'); ops.className='memoryActions';
-      const accept=button('В память',()=>void decide('accept',e));
-      accept.setAttribute('aria-label','В память: '+e.text);
-      ops.append(accept,button('Не сохранять',()=>void decide('dismiss',e))); row.append(ops);
+      if(!e.replacement || e.replacement.valid===true) {
+        const label=e.replacement?'Подтвердить замену':'В память';
+        const accept=button(label,()=>void decide('accept',e));
+        accept.setAttribute('aria-label',label+': '+e.text); ops.append(accept);
+      }
+      ops.append(button('Не сохранять',()=>void decide('dismiss',e))); row.append(ops);
     }
     return row;
   }
   async function decide(action,e) {
     if (!state || state.safe || busy || proposalWriting) return;
+    const body={experienceId:e.experienceId};
+    if(action==='accept' && e.replacement) {
+      const old=e.replacement;
+      if(old.valid!==true || !confirm('Заменить показанную запись версии '+old.version+' новым предпочтением?'))return;
+      body.replace={memoryId:old.memoryId,version:old.version};
+    }
     proposalWriting=true;
     const wasOpen=proposals.open;
     const buttons=proposals.querySelectorAll('button');
     buttons.forEach(b=>b.disabled=true);
     try {
-      await request('experience-'+action,{experienceId:e.experienceId});
+      await request('experience-'+action,body);
+      if(body.replace) { picked.delete(body.replace.memoryId); count(); }
       lastDismissed=action==='dismiss' ? e : null;
       undo.hidden=!lastDismissed;
       const msg={accept:'Добавлено в память. В облако не отправлено.',dismiss:'Предложение скрыто.',restore:'Предложение возвращено.'}[action];
       notice.textContent=msg; proposalNotice.textContent=msg;
       await refreshAll();
       if(wasOpen && proposals.isConnected) { proposals.open=true; proposalCaption.focus(); }
-    } catch(err) { proposalNotice.textContent=err.message || 'Не удалось сохранить изменение.'; }
+    } catch(err) {
+      if(err.status===409) await refreshAll();
+      notice.textContent=proposalNotice.textContent=err.status===409 ? 'Запись изменилась. Список обновлён; замена не применена.' :
+        err.message || 'Не удалось сохранить изменение.';
+    }
     finally { proposalWriting=false; buttons.forEach(b=>b.disabled=false); }
   }
   async function refreshProposals() {
@@ -174,7 +196,85 @@
       undo.hidden=true;
     }
   }
-  function refreshAll() { return Promise.all([refresh(),refreshProposals()]); }
+  // The small topic shelf is local-only. Nothing is loaded while it is closed;
+  // closing a discussion is a reversible bookmark, never execution or scheduling.
+  const shelf=elem('details'), shelfLabel=elem('summary','Темы и обещания');
+  shelf.id='growthShelf';
+  const openItems=elem('div'), archived=elem('details'), archiveLabel=elem('summary','Закрытые');
+  const closedItems=elem('div'), shelfNotice=elem('p');
+  shelfNotice.setAttribute('role','status');
+  archived.append(archiveLabel,closedItems);
+  shelf.append(shelfLabel,elem('p','Открытое можно отложить и вернуть. Это журнал разговора, не планировщик задач.'),openItems,archived,shelfNotice);
+  panel.insertBefore(shelf,form);
+  let shelfGeneration=0, shelfWriting=false;
+  const shelfPages={open:{entries:[],more:false},closed:{entries:[],more:false}};
+  const eligible=e=>(e.kind==='promise' || e.detail==='topic') && ['pending','accepted'].includes(e.status);
+  const topicTitle=e=>e.kind==='promise'?'Обещание в чате':'Тема разговора';
+  function topicRow(e) {
+    const row=elem('article');row.className='experienceCard';row.dataset.item=e.experienceId;
+    const source=state?.chats?.find(c=>c.id===e.sourceId)?.title || 'Сохранённый диалог';
+    row.append(elem('strong',topicTitle(e)),elem('small','Диалог: '+source+' · '+(e.status==='pending'?'не подтверждено':'в памяти')),
+      sourceQuote(e.quote,'Цитата из диалога'));
+    if(!state.safe) {
+      const b=button(e.closed?'Вернуть в открытые':'Закрыть тему',()=>void changeTopic(e));
+      b.setAttribute('aria-label',(e.closed?'Вернуть в открытые: ':'Закрыть тему: ')+e.quote);
+      row.append(b);
+    }
+    return row;
+  }
+  async function changeTopic(e) {
+    if(!state || state.safe || busy || shelfWriting)return;
+    const action=e.closed?'reopen':'close';
+    shelfWriting=true;
+    const buttons=shelf.querySelectorAll('button');buttons.forEach(b=>b.disabled=true);
+    try {
+      await request('experience-'+action,{experienceId:e.experienceId});
+      if(action==='close') archived.open=true;
+      await refreshAll();
+      shelfNotice.textContent=action==='close'?'Тема закрыта в журнале. Это не означает, что обещание выполнено.':'Тема снова открыта.';
+      const target=[...shelf.querySelectorAll('[data-item]')].find(row=>row.dataset.item===e.experienceId);
+      (target?.querySelector('button') || shelfLabel).focus();
+    } catch(err) {
+      if(err.status===404 || err.status===409) await refreshShelf();
+      shelfNotice.textContent=err.message || 'Не удалось обновить тему.';
+    } finally { shelfWriting=false; buttons.forEach(b=>b.disabled=false); }
+  }
+  function showTopics(status) {
+    const slot=status==='open'?openItems:closedItems, page=shelfPages[status];
+    const visible=page.entries.filter(e=>eligible(e) && Boolean(e.closed)===(status==='closed'));
+    slot.replaceChildren(...visible.map(topicRow));
+    if(status==='open' && !visible.length)slot.append(elem('p','Открытых тем и обещаний пока нет.'));
+    if(status==='closed') { archived.hidden=!visible.length && !page.more;archiveLabel.textContent='Закрытые · '+visible.length+(page.more?'＋':''); }
+    if(page.more)slot.append(button('Показать ещё',ev=>void moreTopics(status,ev.currentTarget)));
+  }
+  async function moreTopics(status,trigger) {
+    const ticket=shelfGeneration,page=shelfPages[status];
+    if(!panel.open || !shelf.open || trigger.disabled)return;
+    trigger.disabled=true;
+    try {
+      const data=await request('experience-list',{status,offset:page.entries.length});
+      if(ticket!==shelfGeneration || !panel.open || !shelf.open)return;
+      const seen=new Set(page.entries.map(e=>e.experienceId));
+      page.entries.push(...data.entries.filter(e=>!seen.has(e.experienceId)));page.more=data.more;
+      showTopics(status);
+    } catch(err){ if(ticket===shelfGeneration)shelfNotice.textContent=err.message; }
+    finally{trigger.disabled=false;}
+  }
+  async function refreshShelf() {
+    const ticket=++shelfGeneration;
+    if(!state || !panel.open || !shelf.open)return;
+    try {
+      const rows=await Promise.all(['open','closed'].map(status=>request('experience-list',{status})));
+      if(ticket!==shelfGeneration || !panel.open || !shelf.open)return;
+      for(const [i,status] of ['open','closed'].entries()) {shelfPages[status]=rows[i];showTopics(status);}
+    }catch(err){
+      if(ticket!==shelfGeneration)return;
+      openItems.replaceChildren();closedItems.replaceChildren();archived.hidden=true;
+      shelfNotice.textContent=err.message || 'Не удалось прочитать журнал.';
+    }
+  }
+  shelf.addEventListener('toggle',()=>{shelfNotice.textContent='';void refreshShelf();});
+  function refreshAll() { return Promise.all([refresh(),refreshProposals(),refreshShelf()]); }
   async function refresh() {
     const ticket = ++generation;
     if (!panel.open || !state) return;
@@ -201,6 +301,7 @@
     reset: () => {
       picked.clear(); count(); resetForm(); filter.value = ''; notice.textContent = '';
       lastDismissed=null; undo.hidden=true; proposalNotice.textContent=''; proposalItems.replaceChildren();
+      shelfNotice.textContent=''; openItems.replaceChildren(); closedItems.replaceChildren();
       items.querySelectorAll('input:checked').forEach(el => {el.checked=false;}); void refreshAll();
     }, refresh:refreshAll
   };

@@ -53,7 +53,7 @@ async function launch(root) {
     await page.waitForFunction(()=>!document.querySelector('#send').disabled);
     const memText='Сохранить историю локально';
     await page.locator('#memoryPanel > summary').click();
-    await page.locator('#memoryPanel details summary').click();
+    await page.getByText('Добавить запись',{exact:true}).click();
     await page.getByLabel('Текст записи').fill(memText);
     await page.getByRole('button',{name:'Сохранить на ПК'}).click();
     const pick=page.getByRole('checkbox',{name:'Приложить к запросу: '+memText});

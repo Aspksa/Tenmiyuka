@@ -54,9 +54,13 @@ _LAST = (r"(?:на чем|где) (?:мы )?остановились(?: в (?:п
          r"(?:о чем|про что|что) (?:мы )?(?:говорили|обсуждали) в (?:прошлый раз|предыдущем диалоге)")
 
 
+_OPEN = r"(?:что (?:мы )?не закончили|что (?:у нас )?осталось обсудить|какие (?:у нас )?открытые темы|что ты обещала|какие обещания (?:у нас )?остались|что осталось незавершенным)"
+
 def _cue(text):
     s = " ".join(unicodedata.normalize("NFKC", text).casefold().replace("ё","е").split()).rstrip(".?!")
     s = re.sub(r"^(?:(?:пожалуйста|давай|напомни|скажи|помнишь)[, ]+){0,2}", "", s)
+    if re.fullmatch(_OPEN, s):
+        return "open"
     if re.fullmatch(_YESTERDAY, s):
         return "yesterday"
     if re.fullmatch(r"(?:на чем|где) (?:мы )?остановились", s):
@@ -98,17 +102,55 @@ def _render(row, cid, secret):
             "digest":hashlib.sha256(wire.encode("ascii")).hexdigest(), "text":text}
 
 
+# Small explicit morphology groups for advice outcomes. This expands
+# known query terms only; repeated variants count as a SINGLE match, so an
+# unrelated restart of a different application is not mistaken for a lesson.
+_ACTION_GROUPS = tuple(set(_terms(forms)) for forms in (
+    "перезапуск перезапуска перезапустить перезапусти перезапустил перезапустила перезапустили",
+    "открытие открывать открыть открой открыл открыла открыли",
+    "проверка проверить проверь проверил проверила проверили",
+    "обновление обновить обнови обновил обновила обновили",
+    "сокращение сократить сократи сократил сократила сократили",
+))
+_ACTION_BY_TERM = {word:index for index,group in enumerate(_ACTION_GROUPS) for word in group}
+
+
 def _notes(con, text, secret):
     terms = [w for w in _terms(text) if w not in _GENERIC and len(w)>=3][:16]
-    if not terms:
+    groups = {}
+    for term in terms:
+        action = _ACTION_BY_TERM.get(term)
+        key = ("action",action) if action is not None else ("word",term)
+        groups[key] = _ACTION_GROUPS[action] if action is not None else {term}
+    if not groups or (len(groups)==1 and next(iter(groups))[0]=="action"):
         return []
-    # Ordinary multi-topic words must coincide. A single keyword must be
-    # specific; a vague greeting, time reference or "what did I like?" is not.
-    slots = ",".join("?" for _ in terms)
-    threshold = 1 if len(terms) == 1 else max(2, (len(terms)+1)//2)
-    rows = con.execute(NOTES + f""" JOIN memory_words w ON w.note_id=n.id
-        WHERE w.word IN ({slots}) GROUP BY n.id HAVING count(*)>=?
-        ORDER BY count(*) DESC,n.updated_utc DESC,n.id LIMIT 24""", (*terms,threshold))
+    wanted = [(word,ordinal) for ordinal,words in enumerate(groups.values()) for word in sorted(words)]
+    slots = ",".join("(?,?)" for _ in wanted)
+    threshold = 1 if len(groups) == 1 else max(2, (len(groups)+1)//2)
+    rows = con.execute(f"WITH wanted(word,term_no) AS (VALUES {slots}) "+NOTES + """ JOIN memory_words w ON w.note_id=n.id
+        JOIN wanted k ON k.word=w.word WHERE NOT EXISTS (
+          SELECT 1 FROM experience_candidates e WHERE e.memory_id=n.id
+          AND e.closed=1 AND e.note_version=n.version AND e.text=n.text
+        ) GROUP BY n.id HAVING count(DISTINCT k.term_no)>=?
+        ORDER BY count(DISTINCT k.term_no) DESC,n.updated_utc DESC,n.id LIMIT 24""",
+        (*[item for pair in wanted for item in pair],threshold))
+    found = []
+    for row in rows:
+        item = _entry(row)
+        if not _private(item["text"],secret) and not _private(item["sourceTitle"] or "",secret):
+            found.append(item)
+            if len(found)==3:
+                break
+    return found
+
+
+
+def _open_notes(con, secret):
+    rows = con.execute(NOTES + """ WHERE EXISTS (
+        SELECT 1 FROM experience_candidates e WHERE e.memory_id=n.id
+          AND e.status='accepted' AND (e.kind='promise' OR e.detail='topic')
+          AND e.closed=0 AND e.superseded=0 AND e.note_version=n.version AND e.text=n.text
+        ) ORDER BY n.updated_utc DESC,n.id LIMIT 24""")
     found = []
     for row in rows:
         item = _entry(row)
@@ -144,6 +186,9 @@ class Recall:
         zone = timezone(timedelta(minutes=offsetMinutes))
         with self.db._connect() as con:
             con.execute("BEGIN")
+            if cue == "open":
+                result["memories"] = _open_notes(con,secret)
+                return result
             if not cue:
                 result["memories"] = _notes(con,text,secret)
                 return result
