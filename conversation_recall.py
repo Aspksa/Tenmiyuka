@@ -34,9 +34,28 @@ _LAST = (r"(?:на чем|где) (?:мы )?остановились(?: в (?:п
 
 _OPEN = r"(?:что (?:мы )?не закончили|что (?:у нас )?осталось обсудить|какие (?:у нас )?открытые темы|что ты обещала|какие обещания (?:у нас )?остались|что осталось незавершенным)"
 
+_SOCIAL_CUES = {
+    "past_tone": r"(?:(?:вспомни )?(?:мои отзывы о твоем тоне|мои реакции на твой тон|мои отзывы о манере общения)|какой тон (?:мне понравился|я (?:хвалил[аи]?|отмечал[аи]?)) (?:в (?:прошлом|том) разговоре|раньше))",
+    "past_topics": r"(?:(?:вспомни )?(?:мои оценки (?:тем|наших тем)|мои отзывы о темах)|какие темы мне (?:тогда |раньше )?понравились)",
+    "named_interests": r"(?:(?:вспомни )?(?:мои темы для разговора|мои интересы для беседы)|какие темы я (?:называл[аи]?|предлагал[аи]?) для (?:разговора|беседы))",
+    "past_impression": r"(?:(?:вспомни )?(?:мои впечатления от (?:нашего |прошлого |того )?разговора|что я (?:говорил[аи]?|сказал[аи]?) о своих впечатлениях)|как я описал[аи]? свои (?:тогдашние чувства|впечатления от разговора))",
+}
+_SOCIAL_FILTERS = {"past_tone":"tone-reaction","past_topics":"topic-reaction",
+                   "named_interests":"topic-interest","past_impression":"emotion-context"}
+_SOCIAL_TEXT = ("Оценка тона предыдущего обмена со слов пользователя (не постоянное правило):",
+                "Оценка темы предыдущего обмена со слов пользователя (не постоянное правило):",
+                "Пользователь о теме для разговора:",
+                "Пользователь о впечатлении от конкретного разговора (тогда, не о текущем состоянии):")
+
+
 def _cue(text):
     s = " ".join(unicodedata.normalize("NFKC", text).casefold().replace("ё","е").split()).rstrip(".?!")
     s = re.sub(r"^(?:(?:пожалуйста|давай|напомни|скажи|помнишь)[, ]+){0,2}", "", s)
+    # Social reactions are past, explicitly reported episodes, not personality
+    # profiles. Only these direct requests opt into the matching reviewed bucket.
+    for category, pattern in _SOCIAL_CUES.items():
+        if re.fullmatch(pattern, s):
+            return category
     if re.fullmatch(r"(?:вспомни )?(?:(?:какие (?:у нас )?)?(?:наши |общие )|какие у нас )шутки(?: и (?:наши |особые |общие )?выражения)?", s):
         return "shared" if "выражения" in s else "jokes"
     if re.fullmatch(r"(?:вспомни )?(?:какие (?:у нас )?)?(?:наши (?:особые |общие )?|особые |общие )выражения", s):
@@ -88,6 +107,11 @@ def _render(row, cid, secret, fiction=False):
 
 
 def _note_scope(text,query):
+    # Categories above bypass ordinary ranking entirely. The same guard runs
+    # after persisted-vector hits and before on-demand embedding candidates.
+    # Manual local browsing, explicit version consent and source checks remain intact.
+    if text.startswith(_SOCIAL_TEXT):
+        return False
     if text.startswith("Художественный вкус Тэнмиюки (не факт о хозяине):"):
         return wants_fiction(query) or bool(re.search(
             r"(?:вкус\w*|любит|нравится|предпочита\w*)\s+(?:самой )?тэнмиюк\w*|тэнмиюк\w*[^.!?]{0,20}(?:любит|предпочита\w*)",query,re.I))
@@ -102,7 +126,7 @@ def _semantic_notes(con,query,secret,root,existing,limit):
     if stored is not None:
         for _,key,digest,_,_ in stored:
             if key in existing:continue
-            row=con.execute(NOTES+" WHERE n.id=?",(key,)).fetchone()
+            row=con.execute(NOTES+" WHERE n.id=? AND "+persistent._ACTIVE,(key,)).fetchone()
             if not row or persistent.stamp(row)!=digest:continue
             item=_entry(row)
             if (_note_scope(item["text"],query) and not _private(item["text"],secret)
@@ -166,13 +190,14 @@ def _reviewed_notes(con, cue, secret):
                "jokes": "e.detail='joke'", "expressions": "e.detail='expression'",
                "shared": "e.detail IN ('expression','joke')",
                "scenes":"(e.kind='event' AND (e.detail='scene' OR n.text LIKE 'Вымышленное событие (только внутри сцены): %'))"}
+    filters.update({key:"e.detail=?" for key in _SOCIAL_FILTERS})
     selected = filters[cue]
     order="m.created_utc DESC,m.id DESC" if cue=="scenes" else "n.updated_utc DESC,n.id"
     rows = con.execute(NOTES + f""" JOIN experience_candidates e ON e.memory_id=n.id
         JOIN messages m ON m.id=e.message_id
         WHERE e.status='accepted' AND {selected} AND {persistent._ACTIVE}
           AND e.closed=0 AND e.superseded=0 AND e.note_version=n.version AND e.cid=n.source_id AND e.text=n.text
-        ORDER BY {order} LIMIT 24""")
+        ORDER BY {order} LIMIT 24""", (_SOCIAL_FILTERS[cue],) if cue in _SOCIAL_FILTERS else ())
     found = []
     for row in rows:
         item = _entry(row)
@@ -337,7 +362,7 @@ class Recall:
         zone = timezone(timedelta(minutes=offsetMinutes))
         with self.db._connect() as con:
             con.execute("BEGIN")
-            if cue in ("open","shared","jokes","expressions","scenes"):
+            if cue in ("open","shared","jokes","expressions","scenes") or cue in _SOCIAL_FILTERS:
                 result["memories"] = _reviewed_notes(con,cue,secret)
                 return result
             archive = parse_archive(text)

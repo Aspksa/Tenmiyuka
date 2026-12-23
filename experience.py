@@ -158,6 +158,38 @@ _CHARACTER = re.compile(r"(?:пусть (?:моя )?(?:тэнмиюка|коро
                         r"(?:в нашей истории|по замыслу) (?:тэнмиюка|королева) (?:теперь )?предпочитает )"+_TASTE_END)
 _SELF_TASTE = re.compile(r"(?:в образе королевы|как персонаж),? я (?:теперь )?предпочитаю "+_TASTE_END)
 _ENDORSE = {"это подходит характеру тэнмиюки","пусть это будет вкусом тэнмиюки"}
+# Hobbies are independent: astronomy is not the opposite of music. Only
+# authored role descriptions count, never an imagined feeling in free text.
+_HOBBIES={"астрономией":"astronomy","картографией":"maps","музыкой":"music","историей книг":"books"}
+_HOBBY=re.compile(r"(?:по замыслу|в нашей истории) тэнмиюка (?P<no>больше не )?интересуется "
+                  r"(?P<hobby>"+"|".join(_HOBBIES)+r")(?:,? потому что "
+                  r"(?:ей интересно читать карты|ей нравятся старые карты|ей нравится звучание струн|"
+                  r"она учится различать созвездия))?")
+_SELF_HOBBY=re.compile(r"(?:в образе королевы|как персонаж),? я (?P<no>больше не )?интересуюсь "
+                       r"(?P<hobby>"+"|".join(_HOBBIES)+r")(?:,? потому что "
+                       r"(?:мне интересно читать карты|мне нравятся старые карты|мне нравится звучание струн|"
+                       r"я учусь различать созвездия))?")
+# Explicitly declared personal conversation interests, not the mere mention of
+# a subject and not permission to bring it up regardless of the next message.
+_SUBJECTS={"книги":"books","музыку":"music","оформление":"design","автомобили":"cars","астрономию":"astronomy"}
+_SUBJECT_PATTERN="|".join(_SUBJECTS)
+_SUBJECT_INTENT=re.compile(r"мне (?P<no>больше не |не )?интересно (?:обсуждать|говорить про) (?P<subject>"+_SUBJECT_PATTERN+r")")
+_TONE_RATING=re.compile(r"(?:(?:в этот раз |сейчас )?мне (?P<negative>не )?понравил(?:ся|ась) "
+    r"(?:спокойный тон твоего ответа|тон предыдущего ответа|твоя шутка в ответе)|"
+    r"в этот раз (?:шутка была (?:не )?к месту|ты ответила (?:слишком сухо|слишком резко|очень тактично)))")
+_SUBJECT_RATING=re.compile(r"мне (?P<no>не )?понравил(?:ся|ась) (?:наш (?:прошлый |последний )?разговор|"
+                           r"наша (?:прошлая |последняя )?беседа) про (?P<subject>"+_SUBJECT_PATTERN+r")")
+# Explicit past-tense appraisal tied to the *actual preceding* topic. This
+# is about that interaction, not a diagnosis/current emotional profile.
+_EPISODE_SUBJECTS={"книгу":"books","музыку":"music","оформление":"design","автомобили":"cars","астрономию":"astronomy"}
+_EPISODE_REACTION=re.compile(r"мне было (?:приятно|весело|неловко|скучно) (?:обсуждать|говорить про) "
+                             r"(?P<subject>"+"|".join(_EPISODE_SUBJECTS)+r")")
+_NAMED_OPEN=re.compile(r"(?:давай )?(?:вернемся позже к (?:обсуждению книги|разговору о музыке|выбору оформления|"
+                       r"названию главы)|мы еще не (?:договорили про (?:книгу|музыку|оформление)|решили,? как назвать главу))")
+_WORDS_FOR_SUBJECT={
+    "books":r"книг[а-я]*|рукопис[а-я]*|роман[а-я]*","music":r"музык[а-я]*|мелоди[а-я]*",
+    "design":r"оформлени[а-я]*|дизайн[а-я]*","cars":r"автомобил[а-я]*|машин[а-я]*","astronomy":r"астроном[а-я]*|созвезди[а-я]*",
+}
 _IMPORTANT = re.compile(r"^(?:для меня (?:это )?важно|важно для меня|важный момент|это (?:наш |мой )?важный момент)[:, —-]+")
 def note_importance(quote, detail=None):
     """Importance reflects explicit wording only. Ordinary does not mean untrue."""
@@ -183,7 +215,7 @@ _STYLE_ERROR=re.compile(r"(?:в (?:прошлом|предыдущем) отве
                         r"(?:снова |опять )?(?:повторила вопрос|повторила одну и ту же фразу|слишком часто повторяла обращение|"
                         r"задала сразу несколько вопросов|ответила слишком официально)")
 def _style_feedback_source(con,cid,uid,previous,n,secret):
-    if not previous or not _STYLE_ERROR.fullmatch(n):
+    if not previous or not any(p.fullmatch(n) for p in (_STYLE_ERROR,_TONE_RATING,_SUBJECT_RATING,_EPISODE_REACTION)):
         return None
     pid,prior=previous
     if len(prior)>240 or _unsafe(prior,secret) or not _real_advice(con,cid,pid):
@@ -192,7 +224,23 @@ def _style_feedback_source(con,cid,uid,previous,n,secret):
     # No diagnosis of quality, no extrapolated lifelong user preference.
     row=con.execute("""SELECT id,content FROM messages WHERE conversation_id=? AND role='assistant'
                        AND id<? ORDER BY id DESC LIMIT 1""",(cid,uid)).fetchone()
-    return row if row==(pid,prior) else None
+    if row!=(pid,prior):
+        return None
+    context_source=None
+    subject=_SUBJECT_RATING.fullmatch(n) or _EPISODE_REACTION.fullmatch(n)
+    if subject:
+        # Don't link “our discussion about books” to an arbitrary intervening
+        # reply. Both sides of the actual prior turn must mention that subject.
+        topic=_SUBJECTS.get(subject["subject"]) or _EPISODE_SUBJECTS[subject["subject"]]
+        rx=r"\b(?:"+_WORDS_FOR_SUBJECT[topic]+r")\b"
+        user=con.execute("""SELECT content,id FROM messages WHERE conversation_id=? AND role='user'
+                            AND id<? ORDER BY id DESC LIMIT 1""",(cid,pid)).fetchone()
+        if (not user or _unsafe(user[0],secret) or not re.search(rx,_norm(user[0])) or not re.search(rx,_norm(prior))
+                or re.search(r"\b(?:не (?:хочу|можем|будем|станем|готов|готова) (?:пока )?(?:обсуждать|говорить)|"
+                             r"без обсуждения|не про|не о|другая тема)\b",_norm(user[0])+" "+_norm(prior))):
+            return None
+        context_source=user[1]
+    return pid,context_source
 
 
 def _character(n, prior=None):
@@ -206,6 +254,12 @@ def _slot(n,prior=None):
     fact=_PROJECT_FACT.fullmatch(n)
     if fact:
         return "project-launcher:"+_PROJECTS.get(fact["project"],fact["project"]),fact["value"]
+    subject=_SUBJECT_INTENT.fullmatch(n)
+    if subject:
+        return "discussion-subject:"+_SUBJECTS[subject["subject"]],("avoid" if subject["no"] else "welcome")
+    hobby=_HOBBY.fullmatch(n) or (n in _ENDORSE and prior and _SELF_HOBBY.fullmatch(_norm(prior)))
+    if hobby:
+        return "fictional-hobby:"+_HOBBIES[hobby["hobby"]],("past" if hobby["no"] else "current")
     taste=_character(n,prior)
     if taste:
         topic,value=_TASTES[taste["taste"]]
@@ -333,8 +387,10 @@ _EVENT = re.compile(
 # Only an author-declared, completed scene beat (or an explicitly ordered pair).
 # This is not a timeline of what happened to the author in the real world.
 _WE_BEAT = (r"(?:обнялись|поцеловались|танцевали(?: на площади)?|станцевали|гуляли в саду|пили чай|"
-            r"взялись за руки|зажгли фонарь|вышли на балкон|вернулись во дворец)")
-_BEAT = r"(?:мы "+_WE_BEAT+r"|королева (?:открыла (?:портал|тоннель)|вернулась во дворец))"
+            r"взялись за руки|зажгли фонарь|вышли на балкон|вернулись во дворец|помирились после спора|"
+            r"договорились сначала спрашивать разрешения|договорились не торопить события|пожали друг другу руки)")
+_BEAT = (r"(?:мы "+_WE_BEAT+r"|королева (?:открыла (?:портал|тоннель)|вернулась во дворец|"
+           r"попросила время подумать|поблагодарила меня за помощь|отказалась от танца))")
 _NEXT_BEAT = r",? (?:а )?(?:потом|затем) "
 _SCENE_EVENT = re.compile(r"в нашей сцене (?:"+_BEAT+r"|сначала (?:"+_BEAT+_NEXT_BEAT+_BEAT+
                           r"|мы "+_WE_BEAT+_NEXT_BEAT+_WE_BEAT+r"))")
@@ -407,10 +463,11 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
     # Explicit author direction or a narrow, source-checked endorsement. Do not
     # infer a permanent attitude from improvised character dialogue.
     previous_taste=None
-    authored=_CHARACTER.fullmatch(n)
+    authored=_CHARACTER.fullmatch(n) or _HOBBY.fullmatch(n)
     if n in _ENDORSE and previous_assistant:
         pid,prior=previous_assistant
-        if not _unsafe(prior,secret,check_fiction=False) and len(prior)<=240 and _SELF_TASTE.fullmatch(_norm(prior)):
+        if not _unsafe(prior,secret,check_fiction=False) and len(prior)<=240 and (
+                _SELF_TASTE.fullmatch(_norm(prior)) or _SELF_HOBBY.fullmatch(_norm(prior))):
             actual=con.execute("""SELECT id,content FROM messages WHERE conversation_id=? AND role='assistant'
                                  AND id<? ORDER BY id DESC LIMIT 1""",(cid,user_id)).fetchone()
             if actual==(pid,prior):
@@ -465,6 +522,7 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
         return
     candidates = []
     detail = None
+    context_source=None
     delayed = _DELAYED.fullmatch(n)
     prior_moment = None
     if n in ("это был мой важный момент","это был наш важный момент","это был важный для меня момент") and previous_assistant:
@@ -479,9 +537,22 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
                 prior_moment=None
     style_error=_style_feedback_source(con,cid,user_id,previous_assistant,n,secret)
     if style_error and not in_scene:
-        pid,prior=style_error
-        detail="style-error"
-        candidates.append(("feedback",q,"Оценка стиля предыдущего ответа со слов пользователя: "+q,user_id,pid,None))
+        pid,context_source=style_error
+        # A reaction belongs to this exchange. Keep its explicit source ID,
+        # not private prior prose or an inferred score/trust level.
+        topical=bool(_SUBJECT_RATING.fullmatch(n))
+        tone=bool(_TONE_RATING.fullmatch(n))
+        detail="topic-reaction" if topical else "tone-reaction" if tone else "style-error"
+        episodic=bool(_EPISODE_REACTION.fullmatch(n))
+        if episodic:
+            detail="emotion-context"
+            content="Пользователь о впечатлении от конкретного разговора (тогда, не о текущем состоянии): "+q
+        elif topical or tone:
+            title="Оценка темы" if topical else "Оценка тона"
+            content=title+" предыдущего обмена со слов пользователя (не постоянное правило): "+q
+        else:
+            content="Оценка стиля предыдущего ответа со слов пользователя: "+q
+        candidates.append(("event" if episodic else "feedback",q,content,user_id,pid,None))
     elif character:
         detail="character"
         pid,prior=previous_taste or (None,None)
@@ -507,7 +578,7 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
     elif moment and _EVENT.fullmatch(moment[1]):
         detail = "moment"
         candidates.append(("event", q, "Важный момент со слов пользователя: " + q, user_id,None,None))
-    elif _TOPIC.fullmatch(n):
+    elif _TOPIC.fullmatch(n) or _NAMED_OPEN.fullmatch(n):
         detail = "topic"
         candidates.append(("event", q, "Открытая тема разговора, не запланированное действие: " + q,user_id,None,None))
     elif in_scene:
@@ -516,6 +587,9 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
     elif _PROJECT_FACT.fullmatch(_IMPORTANT.sub("",n,count=1)):
         detail="knowledge"
         candidates.append(("event",q,"Сведения о названном проекте со слов пользователя: "+q,user_id,None,None))
+    elif _SUBJECT_INTENT.fullmatch(_IMPORTANT.sub("",n,count=1)):
+        detail="topic-interest"
+        candidates.append(("preference", q, "Пользователь о теме для разговора: "+q, user_id,None,None))
     elif _pref(_IMPORTANT.sub("",n,count=1)):
         candidates.append(("preference", q, "Пользователь о предпочтении: " + q, user_id, None, None))
     elif _EVENT.fullmatch(n):
@@ -574,6 +648,9 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
                     (uuid4().hex, cid, mid, pid, kind, content, quote, prior, key,
                      detail if kind!="promise" else None, *(target or (None,None))))
+        if context_source is not None and kind!="promise":
+            con.execute("""INSERT OR IGNORE INTO reaction_context(candidate_id,source_id) SELECT id,?
+                FROM experience_candidates WHERE cid=? AND kind=? AND message_id=? AND dedup=?""",(context_source,cid,kind,mid,key))
         con.execute("""INSERT OR IGNORE INTO experience_sources(candidate_id,message_id)
             SELECT id,? FROM experience_candidates WHERE cid=? AND kind=? AND dedup=?
             AND status<>'dismissed' AND superseded=0""",(mid,cid,kind,key))

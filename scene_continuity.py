@@ -8,7 +8,7 @@ here is evidence about the user's life, actual location or the model's body.
 import re
 from collections import deque
 from dialogue_context import scene_intent
-from scene_threads import DIRECTOR, line_command
+from scene_threads import DIRECTOR, QUEEN_BEATS, line_command, next_beat
 
 
 _MAX_PAIRS = 10
@@ -17,7 +17,7 @@ _MAX_LINE = 3000
 _QUOTE = re.compile(r'''[`~«»“”„"'<>]''')
 _RESET = re.compile(
     r"\b(?:стоп|погоди|подожди|хватит|вне (?:сцены|роли|игры)|выйди из (?:роли|образа)|"
-    r"закончим сцену|сцена окончена|смени тему|на самом деле|физически|в реальности|"
+    r"без отыгрыша|без ролевой игры|вернемся в реальность|не в сюжете|закончим сцену|сцена окончена|смени тему|на самом деле|физически|в реальности|"
     r"в реальной жизни|проверь|исправь|посчитай|объясни|переведи|"
     r"вернемся к работе|перейдем к делу|вне сюжета|unity|blender|obs|godot|юнити|блендере|рендер|код|файл|проект|программу|бюджет|отчет|пароль|токен|диагноз)\b")
 _START = re.compile(
@@ -170,6 +170,9 @@ def _details(clause, role):
         key, value = _AMBIENCE[clause]
         return ("room:"+key, value)
     who,_,action = clause.partition(" ")
+    if who in ("я","ты","королева","тэнмиюка") and action in QUEEN_BEATS and _actor(who,role)=="assistant":
+        slot,value=QUEEN_BEATS[action]
+        return ("queen:"+slot,value)
     if who in ("я","ты","королева","тэнмиюка") and action in _CHANGE:
         actor=_actor(who,role)
         if role=="user" or actor=="assistant":
@@ -272,7 +275,7 @@ def _scan(text,role):
             marker=_classify(clause,role)
             # A generated reply cannot assign a pose to the user, move both
             # characters, or establish that a proposed joint act took place.
-            if marker and (role=="user" or marker[0] in ("assistant","assistant_offer") or marker[0].startswith(("wear:assistant:", "item:", "change:", "condition:"))): found.append(marker)
+            if marker and (role=="user" or marker[0] in ("assistant","assistant_offer") or marker[0].startswith(("wear:assistant:", "item:", "change:", "condition:", "queen:"))): found.append(marker)
     return found
 
 
@@ -337,7 +340,7 @@ def _stage(text, history, *, seed=None):
                             if key.startswith("room:") or (key.startswith("item:") and val not in _WHO):
                                 state["away|"+old+"|"+key]=val
                     for key in list(state):
-                        if not (key.startswith(("away|","wear:","condition:","ambiguous:")) or
+                        if not (key.startswith(("away|","wear:","condition:","ambiguous:","queen:")) or
                                 (key.startswith("item:") and state[key] in _WHO)):
                             del state[key]
                     if kind=="place":
@@ -355,6 +358,10 @@ def _stage(text, history, *, seed=None):
             elif kind=="together": state.update(user=value,assistant=value)
             elif kind in ("event","assistant_offer","user_offer"):
                 if not events or value!=events[-1]: events.append(value)
+            elif kind=="queen:choice":
+                state[kind]=value
+                if value=="передумала и открыла дверь":
+                    state["room:door"]="дверь открыта"
             elif kind.startswith("change:"):
                 state["room:"+kind.partition(":")[2]]=value
                 if not events or value!=events[-1]: events.append(value)
@@ -433,11 +440,27 @@ def anchor_labels(state,events):
     for k,v in state.items():
         if k.startswith("condition:"):
             labels.append("Установленное состояние: "+k.partition(":")[2]+" — "+v+".")
+    if state.get("queen:reaction"):
+        labels.append("Последняя прямо описанная реакция Тэнмиюки: "+state["queen:reaction"]+". Это прошлый момент, не неизменное настроение.")
+    if state.get("queen:choice"):
+        labels.append("Последний показанный выбор Тэнмиюки: "+state["queen:choice"]+". Перемена решения требует повода в сцене.")
     setting=[v for k,v in state.items() if k.startswith("room:")]
     if setting: labels.append("Сейчас в кадре: "+"; ".join(setting)+".")
     if events: labels.append("Уже описано по порядку: "+"; ".join(events)+".")
     return labels
 
+
+_NARRATE = re.compile(r"(?:дальше|и дальше|продолжай|продолжим|продолжи (?:эту |нашу )?сцену)")
+def _recent_anchors(history):
+    """Only newest user/model pair; never turn a stale prop into a recurring gimmick."""
+    pairs=list(_pairs(history))
+    if not pairs: return ()
+    u,a=pairs[-1]
+    line=_line(u)
+    cmd=line_command(line)
+    line=cmd[3] if cmd else _START.sub("",line,count=1)
+    changes=(_scan(line,"user")+_scan(_assistant_line(a),"assistant"))
+    return [(("room:"+k.partition(":")[2]) if k.startswith("change:") else k,v) for k,v in changes]
 
 def scene_hint(text, history=()):
     """Finite fictional anchors, or empty outside a clearly continuing scene."""
@@ -449,11 +472,17 @@ def scene_hint(text, history=()):
     if cmd and cmd[0]=="resume":
         labels.append("Возврат к выбранной сюжетной линии «"+cmd[1]+"». Используй только сведения именно этой линии. Если в доступном контексте нет ни одного её факта, не подставляй другую линию: попроси напомнить одну опорную деталь.")
     if signal in DIRECTOR: labels.append(DIRECTOR[signal])
+    consequence=""
+    if signal in ("усиль напряжение","добавь неожиданный поворот") or _READING.fullmatch(signal):
+        consequence=next_beat(state)
+    elif _NARRATE.fullmatch(signal):
+        consequence=next_beat(state,_recent_anchors(history))
+    if consequence: labels.append(consequence)
     if _READING.match(signal):
         labels.append("Пиши связной книжной прозой: абзац меняет положение дел, следующая реплика отвечает на это изменение. Не пересказывай начало и не добирай длину перечислением жестов.")
     if _LENS.fullmatch(signal):
         labels.append("Замедли только этот миг: выбери одну видимую реакцию самой королевы; вместо объяснения чужих мыслей оставь паузу для ответа.")
-    elif any(k.startswith("room:") for k in state):
+    elif signal not in DIRECTOR and not _ASK.fullmatch(signal) and not consequence and any(k.startswith("room:") for k in state):
         labels.append("Если свет или звук влияет на следующий поступок, используй одну из этих деталей, а не новый перечень декораций.")
     if not labels: return ""
     if any(k.startswith("item:") for k in state):

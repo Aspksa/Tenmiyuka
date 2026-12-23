@@ -70,6 +70,32 @@ LEDGER_MIGRATION = (
        END""",
 )
 
+# A topical appraisal refers to a whole prior turn. The ordinary prior_id
+# identifies its assistant reply; this minimal receipt pins the participating
+# user message as well. No copy of the earlier text. Never scan old chats.
+_INVALIDATE_REACTION = """
+    INSERT INTO memory_versions(note_id,version,action,changed_utc,source_lost)
+      SELECT n.id,n.version,'changed',strftime('%Y-%m-%dT%H:%M:%fZ','now'),1
+      FROM reaction_context r JOIN experience_candidates e ON e.id=r.candidate_id
+      JOIN memory_notes n ON n.id=e.memory_id AND n.version=e.note_version
+      WHERE r.source_id=OLD.id AND e.status='accepted' AND e.superseded=0
+        AND NOT EXISTS(SELECT 1 FROM memory_versions v WHERE v.note_id=n.id AND v.version=n.version
+            AND v.source_lost=1 AND v.seq=(SELECT max(seq) FROM memory_versions WHERE note_id=n.id));
+    DELETE FROM experience_sources WHERE candidate_id IN
+      (SELECT candidate_id FROM reaction_context WHERE source_id=OLD.id);
+"""
+REACTION_SOURCE_MIGRATION=(
+    """CREATE TABLE reaction_context(
+        candidate_id TEXT PRIMARY KEY REFERENCES experience_candidates(id) ON DELETE CASCADE,
+        source_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE) WITHOUT ROWID""",
+    "CREATE INDEX reaction_context_source ON reaction_context(source_id)",
+    "CREATE TRIGGER reaction_source_deleted BEFORE DELETE ON messages BEGIN "+_INVALIDATE_REACTION+" END",
+    """CREATE TRIGGER reaction_source_edited BEFORE UPDATE OF content,role,conversation_id ON messages
+       WHEN NEW.content<>OLD.content OR NEW.role<>OLD.role OR NEW.conversation_id<>OLD.conversation_id BEGIN """
+       +_INVALIDATE_REACTION+" END",
+)
+
+
 _LIMIT = 32
 
 
@@ -109,6 +135,8 @@ def view(db, secret=None):
               "Запись отозвана." if action=="revoked" else
               "Историческая версия; прежний текст не хранится в журнале." if not current else
               "Содержимое скрыто." if not available else
+              "Отзыв относится к тому обмену, не к нынешнему настроению или правилу на будущее."
+              if detail in {"tone-reaction","topic-reaction","emotion-context"} else
               "Подтверждена реплика, не выполнение обещания." if ek=="promise" else
               "Это исходное состояние при обновлении, а не история старых правок." if action=="baseline" else None)
         # Report concrete age for volatile project facts, not an assertion that

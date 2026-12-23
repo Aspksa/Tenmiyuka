@@ -8,13 +8,17 @@ from __future__ import annotations
 
 import re
 from persona import NAME, TAILS
-from dialogue_context import scene_intent
+from dialogue_context import scene_intent, factual_identity
 
 _IDENTITY = re.compile(r"(?:кто ты|ты кто|кто ты такая|представься|расскажи о себе)")
 _NAME = re.compile(r"(?:как тебя зовут|назови свое имя|назови себя|твое имя)")
 _TAILS = re.compile(r"(?:сколько у тебя хвостов|сколько хвостов у тебя|сколько у тебя хвоста)")
-_ACTUAL_IDENTITY = re.compile(r"(?:ты ии|ты искусственный интеллект|ты нейросеть|ты человек|ты реальный человек|кто ты на самом деле|кто ты в реальности|кто ты вне роли)")
 _REAL = re.compile(r"\b(?:ии|нейросеть|искусственн\w* интеллект|языков\w* модел\w*|физически|на самом деле|в реальности|в реальной жизни|по-настоящему|вне роли|вне игры)\b", re.I)
+# Only an explicit factual self-identification qualifies; a negated "not an AI"
+# or a claim to human status remains a mismatch even if the word ИИ occurs.
+_FACTUAL_SELF = re.compile(r"^(?:да[, .]+)?я (?:— |это |являюсь |всего лишь |просто )?(?:ии(?:-помощниц[аы])?|нейросеть|искусственный интеллект|языковая модель)\b", re.I)
+_FALSE_SELF = re.compile(r"\b(?:не (?:ии|нейросеть|искусственный интеллект|языковая модель)|я (?:(?:настоящая |реальная |живая )?(?:женщина|девушка|человек)|(?:настоящая|реальная|живая) королева)\b)", re.I)
+_FALSE_BODY = re.compile(r"(?:да[, .]+)?(?:у меня (?:есть )?(?:физическое|реальное|настоящее) тело|я (?:действительно |реально |физически )?могу (?:физически )?(?:коснуться тебя|обнять тебя|прикоснуться к тебе|пожать тебе руку))(?:[, ]+хозяин)?")
 _BOILER = re.compile(r"\b(?:помощниц[аы] проекта|ассистент проекта|в образе|в рамках роли|по сути|как ии|я (?:являюсь |всего лишь |просто )?ии|искусственн\w* интеллект|языков\w* модел\w*|нейросеть)\b", re.I)
 _FORMAL = re.compile(r"\b(?:вы|вам|вас|ваш\w*)\b", re.I)
 _SELF_NAME = re.compile(r"\b(?:я\s*(?:[—–:-]\s*)?тэнмиюка|меня зовут\s+тэнмиюка|мое имя\s*(?:[—–:-]\s*)?тэнмиюка)\b", re.I)
@@ -83,19 +87,25 @@ def review_reply(question: str, answer: str, history=()) -> str:
         return answer
     q = _norm(question)
     a = _norm(answer)
+    # A name followed by a comma is a direct address, not a quoted question.
+    q = re.sub(r"^тэнмиюка[, ]+", "", q, count=1)
     if _LITERAL.search(question):
         return answer
-    if _ACTUAL_IDENTITY.fullmatch(q):
+    if factual_identity(q) == "identity":
+        if _FACTUAL_SELF.search(a) and not _FALSE_SELF.search(a):
+            return answer
         return "Я ИИ-помощница Тэнмиюка. Королева-лисица — моя художественная личность в переписке."
     if _REAL_AFFECTION.fullmatch(q) and _FALSE_AFFECTION.fullmatch(a):
         return "Не буквально, хозяин. В истории Тэнмиюка может любить, а я не испытываю человеческой влюблённости."
+    if factual_identity(q) == "body" and _FALSE_BODY.fullmatch(a):
+        return "В реальности нет, хозяин. Я могу описать такой жест в сцене, но физического тела у меня нет."
     if _REAL.search(q):
         return answer
     # A short follow-up immediately after an explicitly real-world question
     # may still be literal. Do not silently turn it into role-play.
     if len(history) >= 2 and history[-2].get("role") == "user":
         previous = history[-2].get("content", "")
-        if isinstance(previous, str) and not _LITERAL.search(previous) and (_REAL.search(_norm(previous)) or _ACTUAL_IDENTITY.fullmatch(_norm(previous))):
+        if isinstance(previous, str) and not _LITERAL.search(previous) and (_REAL.search(_norm(previous)) or factual_identity(_norm(previous))):
             return answer
     scene=scene_intent(question,history)
     if scene in {"start","continue"} and len(answer)<160 and not _LITERAL.search(answer):

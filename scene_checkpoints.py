@@ -67,6 +67,8 @@ def _vocabulary():
     for kind, value in [*stage._AMBIENCE.values(), *stage._CHANGE.values()]:
         allowed.setdefault("room:"+kind,set()).add(value)
     events.update(value for _, value in stage._CHANGE.values())
+    for slot,value in stage.QUEEN_BEATS.values():
+        allowed.setdefault("queen:"+slot,set()).add(value)
     for slot, item in stage._GARMENTS.values():
         for actor in stage._WHO:
             allowed["wear:"+actor+":"+slot] = {item} | {item+" (цвет: "+color+")" for color in stage._COLOR_LABEL.values()}

@@ -14,7 +14,7 @@ from experience import EXPERIENCE_MIGRATION, GROWTH_MIGRATION, record_turn
 from local_retrieval import RETRIEVAL_MIGRATION, index_existing, index_pair, mark_index_pending, repair_pending
 from scene_checkpoints import CHECKPOINT_MIGRATION, SCENE_LINES_MIGRATION, record_checkpoint, backfill_checkpoints
 from persistent_vectors import VECTOR_MIGRATION
-from memory_ledger import LEDGER_MIGRATION
+from memory_ledger import LEDGER_MIGRATION, REACTION_SOURCE_MIGRATION
 
 APP_ID = 0x544D594B  # TMYK
 MIGRATIONS = (
@@ -68,6 +68,7 @@ MIGRATIONS = (
     SCENE_LINES_MIGRATION,
     LEDGER_MIGRATION,
     VECTOR_MIGRATION,
+    REACTION_SOURCE_MIGRATION,
 )
 VERSION = len(MIGRATIONS)
 
@@ -132,6 +133,7 @@ class Database:
         db.execute("SELECT candidate_id,message_id FROM experience_sources LIMIT 0")
         db.execute("SELECT id,note_id,answer_id,model,digest,scope,state,next_chunk FROM vector_sources LIMIT 0")
         db.execute("SELECT source_id,seq,part,offset,vector,checksum FROM vector_chunks LIMIT 0")
+        db.execute("SELECT candidate_id,source_id FROM reaction_context LIMIT 0")
         row = db.execute("SELECT launches,created_utc,last_launch_utc FROM app_state WHERE id=1").fetchone()
         if row is None:
             raise StorageError("Missing application state.")

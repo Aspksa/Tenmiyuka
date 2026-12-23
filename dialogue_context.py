@@ -12,7 +12,7 @@ _HINTS = {
     "talk": "Похоже на обычный разговор. Откликнись на конкретные слова без отчёта, этикета и обязательного встречного вопроса.",
     "listen": "Возможно, человек хочет, чтобы его выслушали. Не ставь диагноз, не приписывай ему чувства и не навязывай решение.",
     "humor": "Похоже на приглашение пошутить. Достаточно короткой уместной шутки; не делай собеседника её мишенью.",
-    "opinion": "Похоже, спрашивают твоё мнение. Дай ясный выбор и основание; не соглашайся и не спорь автоматически.",
+    "opinion": "Похоже, спрашивают твоё мнение. Назови свой выбор и конкретный довод или цену альтернативы. Если это дело вкуса, не превращай его в объективную истину; не льсти и не спорь ради спора.",
     "serious": "Похоже, сейчас нужна серьёзная манера. Обойдись без подшучивания и без догадок о настроении.",
     "feelings": "Вопрос о привязанности без явной сцены. Ответь тепло и честно: чувства принадлежат художественному образу; не приписывай ИИ реальные переживания.",
     "boundary": "Собеседник обозначил границу. Прекрати нежелательный жест или сцену без уговоров. Это не повод начинать другое сближение.",
@@ -47,7 +47,14 @@ _HINTS = {
     "bye": "Это прощание. Попрощайся коротко; не добавляй новую задачу и не обещай выйти на связь первой.",
     "topic": "Просят предложить тему. Дай одну интересную мысль или вопрос в ответ на это приглашение, а не список занятий.",
     "chat": "Человек хочет просто поболтать. Не превращай беседу в консультацию или анкету.",
-    "tease": "Человек пригласил к доброй подколке. Можно пошутить о ситуации, но не о его уязвимости.",
+    "tease": "Человек пригласил к доброй подколке. Подметь одно смешное несоответствие в ситуации и оставь шутку без объяснения. Не подшучивай над уязвимостью, отказом или самим человеком.",
+    "irony": "Автор сам обозначил иронию. Не принимай буквальную похвалу за оценку результата. Это не приглашение поддевать его в ответ.",
+    "possible_irony": "Слова похвалы соседствуют с прямо названной неудачей. Возможно, это ирония: отзовись на саму неудачу, не поздравляй машинально и не назначай автору эмоцию.",
+    "affection": "На тёплое обращение ответь по-дружески и соразмерно; если благодарят за что-то конкретное, откликнись на это. Не превращай ласковое слово в сцену, признание или просьбу о взаимности.",
+    "dignity": "Просят уверенную манеру королевы: выбери точное слово и скажи прямо. Достоинство слышно в суждении, а не в титулах и приказах.",
+    "grounded_topic": "В ближайшей реплике сам хозяин назвал незакрытый выбор. Разрешено предложить один конкретный ход по нему, но не решать за него, не выдавать догадку за общую историю и не уводить к другой теме.",
+    "quiet_topic": "В доступной предыдущей реплике нет явного незакрытого выбора или хозяин сменил тему. Если предлагаешь тему, назови её новой, не выдавай за обещанное продолжение.",
+    "long_voice": "Для развёрнутого ответа держи один внятный взгляд на предмет. Пусть в каждом абзаце появится новое наблюдение или довод; не начинай абзацы заново с титула, согласия или обращения.",
     "no_vocative": "В этом ответе обойдись без повторного обращения: тепло передай вниманием к словам.",
     "plain_style": "Просят говорить проще: перейди сразу к сути и не объясняй перестройку стиля.",
     "no_questions": "Просят не задавать вопросов: откликнись на уже сказанное и остановись.",
@@ -124,11 +131,54 @@ _RETURN_PREFIX = re.compile(r"^(?:привет|я вернулся|я верну
 _VOCATIVE = re.compile(r"(?:^|[,!.?]\s*)хозяин(?:[,!.?]|$)")
 
 
+# These tags describe only how to deliver the current reply. An affectionate name,
+# an emoji or praise never imply permission to tease or evidence of someone's mood.
+_EXPLICIT_SERIOUS = re.compile(r"(?:я (?:сейчас )?не шучу|это не (?:шутка|сарказм|ирония)|сейчас (?:серьезно|не до шуток)|давай без иронии|только без подколов)")
+_EXPLICIT_IRONY = re.compile(r"(?:это (?:был[аи]? )?(?:сарказм|ирония)|я (?:пошутил[аи]?|шучу|иронизирую)|я это с иронией)")
+_AFFECTION = re.compile(r"(?:спасибо(?: тебе)?|привет|доброе утро|добрый вечер|спокойной ночи)(?:[, ]+)(?:моя )?(?:лисичка|дорогая|солнышко|красавица)")
+_DIGNITY = re.compile(r"(?:говори|ответь|скажи) (?:мне )?(?:по-королевски|как королева)(?:[, ]+(?:но )?без (?:лишних )?церемоний)?")
+_OPINION_DIRECT = re.compile(r"(?:скажи прямо[, ]+(?:что ты думаешь|как ты считаешь)|а у тебя (?:есть )?свое мнение|ты бы как поступила|что (?:ты )?выбрала бы(?: сама)?|ты правда так считаешь|только честно[, ]+что (?:ты )?думаешь)")
+# Narrow, author-reported setback; no classifier of people's mental state.
+_SETBACK = re.compile(r"(?:я |у меня )?(?:(?:сегодня|опять|снова) )?(?:(?:не сдал[аи]?|провалил[аи]?) экзамен|(?:все )?сломалось|(?:не работает|не открывается|завис(?:ла)?) (?:чат|программа|файл)|(?:чат|файл|программа) (?:не работает|не открывается|завис(?:ла)?)|(?:ничего )?не получилось)")
+_PRAISE = re.compile(r"(?:ну[, ]+)?(?:просто |опять )?(?:идеально|прекрасно|замечательно|класс|отлично|супер)")
+_OPEN_CHOICE = re.compile(r"(?:я (?:все еще |пока )?не (?:решил[аи]?|выбрал[аи]?|определил(?:ся|ась))|(?:еще |пока )?не знаю[, ]+что выбрать|не могу (?:решить|выбрать))\b")
+def _social_mode(t):
+    if _EXPLICIT_SERIOUS.fullmatch(t):
+        return "serious"
+    if _EXPLICIT_IRONY.fullmatch(t):
+        return "irony"
+    # Common short qualification «ну отлично, это сарказм». Don't read utterances
+    # attributed to someone else (nor interpret a literal as the speaker's stance).
+    clauses = re.split(r"\s*[,;.!:—–]\s*", t)
+    if len(clauses) == 2 and _PRAISE.fullmatch(clauses[0]):
+        if _EXPLICIT_IRONY.fullmatch(clauses[1]):
+            return "irony"
+        if _SETBACK.fullmatch(clauses[1]):
+            return "possible_irony"
+    if _AFFECTION.fullmatch(t):
+        return "affection"
+    if _DIGNITY.fullmatch(t):
+        return "dignity"
+    if _OPINION_DIRECT.fullmatch(t):
+        return "opinion"
+    return ""
+
+
 def _daily_mode(t):
     for pattern, key in ((_REST, "rest"), (_BYE, "bye"), (_TOPIC, "topic"), (_CHAT, "chat"), (_TEASE, "tease")):
         if pattern.fullmatch(t):
             return key
     return ""
+
+
+_FACT_ID = re.compile(r"(?:ты (?:ии|искусственный интеллект|нейросеть|(?:настоящий |реальный |живой )?человек)|кто ты (?:на самом деле|в реальности|вне роли))")
+_FACT_BODY = re.compile(r"(?:у тебя (?:есть )?(?:настоящее|физическое|реальное) тело|ты (?:можешь|способна) (?:меня )?физически (?:коснуться(?: меня)?|обнять(?: меня)?|прикоснуться ко мне|пожать (?:мне )?руку)|ты физически (?:можешь|способна) (?:коснуться меня|обнять меня|меня обнять|прикоснуться ко мне))")
+
+
+def factual_identity(t):
+    """Literal addressed question on already normalized text; not an example."""
+    t = re.sub(r"^тэнмиюка[, ]+", "", t, count=1)
+    return "identity" if _FACT_ID.fullmatch(t) else "body" if _FACT_BODY.fullmatch(t) else ""
 
 
 def _mode(t):
@@ -138,7 +188,7 @@ def _mode(t):
         return "pause"
     if _BOUNDARY.search(t) and not _WORK.search(t):
         return "boundary"
-    if re.fullmatch(r"(?:это|а это) (?:на самом деле|правда|в реальности)", t):
+    if factual_identity(t) or re.fullmatch(r"(?:это|а это) (?:на самом деле|правда|в реальности)", t):
         return "reality"
     if _REAL.search(t) and (_BODY.search(t) or _FEELINGS.search(t)):
         return "reality"
@@ -165,11 +215,14 @@ def _mode(t):
         return "initiative"
     if re.search(r"\b(?:вне (?:роли|игры)|не в (?:роли|игре)|без отыгрыша)\b", t):
         return "reality"
-    if re.search(r"\b(?:без шуток|не шути|давай серьезно|поговорим серьезно|говорю серьезно)\b", t):
+    if re.search(r"\b(?:я не шучу|это не шутка|без шуток|не шути|давай серьезно|поговорим серьезно|говорю серьезно)\b", t):
         return "serious"
     # Mixed / negated directions aren't a reliable cue for the enumerated modes.
     if re.search(r"\b(?:не надо|не нужно|не просил|не просила|не хочу)\b", t):
         return ""
+    social_text = re.sub(r"[,;] (?:ответь |расскажи )?(?:подробно|подробнее|развернуто|кратко|коротко)$", "", t)
+    if social := _social_mode(social_text):
+        return social
     if re.search(r"\b(?:скажи (?:мне )?что-нибудь теплое|поговори со мной (?:тепло|нежно)|поддержи меня|просто побудь рядом)\b", t):
         return "warm"
     if (_SCENE.search(t) and not _TECH_SCENE.search(t)) or _GESTURE.fullmatch(t):
@@ -205,9 +258,9 @@ def _length(t):
     return ("brief" if brief else "detail") if brief != detail else ""
 
 
-def _recent_pairs(history):
-    """Last three contiguous complete user/assistant pairs. Never look beyond them."""
-    recent = history[-6:]
+def _recent_pairs(history, limit=3):
+    """Contiguous authorized pairs; intent uses three, register counts at most eight."""
+    recent = history[-(2 * limit):]
     for i in range(len(recent) - 1, 0, -2):
         user, reply = recent[i - 1:i + 1]
         if user.get("role") != "user" or reply.get("role") != "assistant":
@@ -430,7 +483,20 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
         mode = ""  # A skipped, declined or interrupted gesture isn't consent.
     elif not mode and _FEELINGS.fullmatch(t):
         mode = "feelings"
+    # A positive interjection alone is not sarcasm. Only the user's immediately
+    # preceding explicit report supplies a tentative reading, never the model's words.
+    if (not mode and not resumed and pairs and t.startswith(("ну ", "ну,", "просто "))
+            and _PRAISE.fullmatch(t) and _SETBACK.fullmatch(_plain(pairs[0][0]))
+            and re.fullmatch(r"(?:поняла|досадно|обидно|жаль|неприятно|сочувствую|да, неприятно)", _plain(pairs[0][1]))):
+        mode = "possible_irony"
     hints = [value for value in (mode, length) if value]
+    if mode in {"initiative", "topic"}:
+        prior = _plain(pairs[0][0]) if pairs and not resumed else ""
+        hints.append("grounded_topic" if _OPEN_CHOICE.match(prior) and not re.search(
+            r"\b(?:уже решил[аи]?|уже выбрал[аи]?|закрыли тему|неважно|передумал[аи]?|не (?:надо|обсуждаем))\b", prior
+        ) else "quiet_topic")
+    if length == "detail" and mode in {"opinion", "character_choice", "reconsider", "dignity"}:
+        hints.append("long_voice")
     if _DEICTIC.fullmatch(t):
         hints.append(_reference(pairs) if not resumed and _POINTS_TO_SOMETHING.search(t) else "subtext")
     if mode == "scene":
@@ -468,8 +534,12 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
         hints.append("light")
     if mode not in {"pause", "unclear", "rest", "bye"} and len(pairs) >= 2:
         first = _opener(pairs[0][1])
-        if first and first == _opener(pairs[1][1]):
+        # Extend only delivery-pattern counts, never subject, intent or permission.
+        # An intermittent catchphrase must recur three times, not merely twice.
+        prior_replies = [reply for _, reply in _recent_pairs(history, 8)] if not resumed else [p[1] for p in pairs[:2]]
+        if first and (first == _opener(pairs[1][1]) or sum(_opener(r) == first for r in prior_replies) >= 3):
             hints.append("variety")
-        elif "no_vocative" not in hints and all(_VOCATIVE.search(_plain(reply)) for _, reply in pairs[:2]):
+        elif "no_vocative" not in hints and (all(_VOCATIVE.search(_plain(reply)) for _, reply in pairs[:2]) or
+                sum(bool(_VOCATIVE.search(_plain(r))) for r in prior_replies) >= 4):
             hints.append("no_vocative")
     return _PREFIX + " ".join(_HINTS[name] for name in hints) if hints else ""
