@@ -1,3 +1,5 @@
+// Windows clipboard encodes line breaks as CRLF; compare all other characters exactly.
+const nativeClipboardText = text => process.platform === 'win32' ? text.replace(/\r\n/g, '\n') : text;
 // Local Chromium fixture only: DOM receipt belongs to a verified completed reply, not a preview.
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path');
 const {chromium}=require('playwright'), web=path.join(__dirname,'..','web'),site='http://127.0.0.1:62147';
@@ -56,7 +58,7 @@ async function check(browser,width){
   assert.deepEqual(await p.locator('.bookCut').allTextContents(),['⁂','Спустя час.']);assert.equal(await p.locator('.bookThought').textContent(),'«Печать не тронута»');
   assert.equal(await p.locator('.bookSpeech').textContent(),'— Подождём,');
   assert.equal(await p.textContent(),story);await p.evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);const s=getSelection();s.removeAllRanges();s.addRange(r);});
-  await page.keyboard.press('Control+c');assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),story);
+  await page.keyboard.press('Control+c');assert.equal(nativeClipboardText(await page.evaluate(()=>navigator.clipboard.readText())),story);
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.equal(await page.evaluate(()=>signalLabels({visualize:true,memory:[{}]}, {assistantId:2,memoryCount:1,recallCount:0,checkpoint:false,habitCandidate:false})),null);
   await page.reload();await input.waitFor();assert.equal(await receipts.count(),0);

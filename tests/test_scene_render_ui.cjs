@@ -1,3 +1,5 @@
+// Windows clipboard encodes line breaks as CRLF; compare all other characters exactly.
+const nativeClipboardText = text => process.platform === 'win32' ? text.replace(/\r\n/g, '\n') : text;
 // Optional real Chromium test. No network backend or real conversation content.
 // CHROMIUM_EXECUTABLE=/path/to/chromium node tests/test_scene_render_ui.cjs
 const {chromium}=require('playwright');
@@ -50,7 +52,7 @@ async function test(browser,width){
   assert(await page.locator('#scroll').evaluate(n=>n.scrollTop+n.clientHeight>=n.scrollHeight-2));
   await prose.evaluate(n=>{const r=document.createRange();r.selectNodeContents(n);const s=window.getSelection();s.removeAllRanges();s.addRange(r);});
   await page.keyboard.press('Control+c');
-  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),text);
+  assert.equal(nativeClipboardText(await page.evaluate(()=>navigator.clipboard.readText())),text);
   await page.reload();await prose.waitFor();assert.deepEqual(await prose.locator('em').allTextContents(),[action1,action2,action3]);
   assert(!routes.includes('/api/send'));assert.deepEqual(errors,[]);
  }finally{await context.close();}

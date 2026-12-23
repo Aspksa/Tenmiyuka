@@ -1,3 +1,5 @@
+// Windows clipboard encodes line breaks as CRLF; compare all other characters exactly.
+const nativeClipboardText = text => process.platform === 'win32' ? text.replace(/\r\n/g, '\n') : text;
 // Real browser, loopback-only intercepted pages/JSON. No token, provider or generated answers.
 const {chromium}=require('playwright');
 const fs=require('node:fs/promises'),path=require('node:path'),assert=require('node:assert/strict');
@@ -70,7 +72,7 @@ async function go(browser,width){
     parseFloat(getComputedStyle(n.querySelector('.bookParagraphStart')).marginInlineStart)>0));
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await books.nth(0).evaluate(n=>{const r=document.createRange();r.selectNodeContents(n);getSelection().removeAllRanges();getSelection().addRange(r);});
-  await page.keyboard.press('Control+c');assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),source);
+  await page.keyboard.press('Control+c');assert.equal(nativeClipboardText(await page.evaluate(()=>navigator.clipboard.readText())),source);
   await page.locator('#text').fill('Продолжим?');assert(await page.locator('#send').isDisabled());
   if(width<780)await page.locator('#panel').click();
   assert.equal(await page.locator('#models').inputValue(),'');

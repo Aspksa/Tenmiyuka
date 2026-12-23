@@ -1,3 +1,5 @@
+// Windows clipboard encodes line breaks as CRLF; compare all other characters exactly.
+const nativeClipboardText = text => process.platform === 'win32' ? text.replace(/\r\n/g, '\n') : text;
 // Optional Chromium smoke, fully local HTTP fixtures. No provider, token or billing.
 const {chromium}=require('playwright');
 const fs=require('node:fs/promises'),path=require('node:path'),assert=require('node:assert/strict');
@@ -65,7 +67,7 @@ async function smoke(browser,width){
   assert.equal(await prose.locator('.bookThought').count(),1);assert.equal(await prose.locator('.bookSpeech').count(),2);
   assert.equal(await prose.locator('em.stageAction').count(),1);
   await prose.evaluate(n=>{const r=document.createRange();r.selectNodeContents(n);let s=getSelection();s.removeAllRanges();s.addRange(r);});await page.keyboard.press('Control+c');
-  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),long);
+  assert.equal(nativeClipboardText(await page.evaluate(()=>navigator.clipboard.readText())),long);
   assert(await page.evaluate(w=>document.documentElement.scrollWidth<=w,width));
   assert.equal(await page.evaluate(()=>bookLines('Код: `const s=1`\n'+('строка '.repeat(60))+'\n— Первая\n— Вторая',0)),null);
   const previous=polls.length;
