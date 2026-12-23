@@ -14,10 +14,16 @@ _HINTS = {
     "humor": "Похоже на приглашение пошутить. Достаточно короткой уместной шутки; не делай собеседника её мишенью.",
     "opinion": "Похоже, спрашивают твоё мнение. Дай ясный выбор и основание; не соглашайся и не спорь автоматически.",
     "serious": "Похоже, сейчас нужна серьёзная манера. Обойдись без подшучивания и без догадок о настроении.",
+    "warm": "Собеседник попросил тепла. Ответь бережно, без незапрошенных ласковых имён и догадок о его переживаниях.",
+    "continue": "Это может быть продолжением последней темы. Опрись на предшествующую реплику, не начинай знакомство заново.",
+    "brief": "Для этой реплики попросили краткость: дай суть без вступления.",
+    "detail": "Для этой реплики попросили подробности: приведи обоснование или пример.",
+    "light": "Короткую разговорную реплику можно поддержать одной-двумя фразами, если смысл не требует большего.",
+    "variety": "Недавние ответы начинались одинаково. Начни сразу с относящейся к делу детали, не повторяй заход.",
     "pause": "Похоже на просьбу остановиться: не продолжай предыдущую сцену или совет по инерции.",
     "unclear": "Ссылка на предыдущую реплику неоднозначна. Если выбор важен, уточни коротко, не выбирай за человека.",
 }
-_FOLLOW = re.compile(r"(?:да(?:вай)?|еще|дальше|продолж(?:ай|и)|продалжай|а дальше|а потом|что дальше|далше)")
+_FOLLOW = re.compile(r"(?:да(?:вай)?|еще|дальше|продолж(?:ай|и)|продалжай|а дальше|а потом|что дальше|далше|а почему|и как|а потом что|а если наоборот|и что в итоге)")
 # Quoted text is not the speaker's request. Include an unclosed quote/fence up to end.
 _LITERALS = re.compile(
     r'```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*(?:`|$)|'
@@ -56,11 +62,13 @@ def _mode(t):
         return "work"
     if re.search(r"\b(?:вне (?:роли|игры)|не в (?:роли|игре)|без отыгрыша)\b", t):
         return "reality"
-    if re.search(r"\b(?:без шуток|не шути|давай серьезно|говорю серьезно)\b", t):
+    if re.search(r"\b(?:без шуток|не шути|давай серьезно|поговорим серьезно|говорю серьезно)\b", t):
         return "serious"
     # Mixed / negated directions aren't a reliable cue for the enumerated modes.
     if re.search(r"\b(?:не надо|не нужно|не просил|не просила|не хочу)\b", t):
         return ""
+    if re.search(r"\b(?:скажи (?:мне )?что-нибудь теплое|поговори со мной (?:тепло|нежно)|поддержи меня|просто побудь рядом)\b", t):
+        return "warm"
     if _SCENE.search(t) or _GESTURE.fullmatch(t):
         return "scene"
     if re.fullmatch(r"(?:мне (?:грустно|тяжело|одиноко|обидно)|я (?:очень )?(?:устал|устала|расстроен|расстроена))(?: сегодня)?", t):
@@ -74,22 +82,83 @@ def _mode(t):
     return ""
 
 
-def context_hint(text, history=()):
-    """Return only a fixed optional style hint. Pass raw user text and already authorized history.
+# Only an actual format request, not the adjective in «подробный рассказ» or a
+# quoted instruction. Preferences expire on a change of subject.
+_BRIEF = re.compile(r"(?:^|[,;.!?]\s*|\b(?:ответь|расскажи|напиши|объясни|давай|можно)\s+)(?:очень |пожалуйста,? )?(?:коротко|кратко|покороче|покороче бы|в двух словах)\b")
+_DETAIL = re.compile(r"(?:^|[,;.!?]\s*|\b(?:ответь|расскажи|напиши|объясни|давай|можно)\s+)(?:пожалуйста,? )?(?:подробн(?:ее|о)|поподробнее|развернуто)\b")
+_EXPLICIT_LISTEN = re.compile(r"\b(?:просто выслушай|просто послушай|без советов|не давай советов|хочу выговориться)\b")
 
-    Follow-ups can borrow *one* immediately preceding user turn's mode, not its facts.
-    The preceding assistant turn can veto inheritance (a question offering alternatives).
-    """
+
+def _length(t):
+    brief, detail = bool(_BRIEF.search(t)), bool(_DETAIL.search(t))
+    return ("brief" if brief else "detail") if brief != detail else ""
+
+
+def _recent_pairs(history):
+    """Last three contiguous complete user/assistant pairs. Never look beyond them."""
+    recent = history[-6:]
+    for i in range(len(recent) - 1, 0, -2):
+        user, reply = recent[i - 1:i + 1]
+        if user.get("role") != "user" or reply.get("role") != "assistant":
+            break
+        yield user.get("content"), reply.get("content")
+
+
+def _opener(text):
+    # Compare locally only. Do not copy previous output into a system message.
+    if not isinstance(text, str):
+        return ()
+    start = text[:180].lstrip()
+    if not start or start[0] in '`~>«"“„':
+        return ()
+    first = re.split(r"[.!?;:\n]", start, maxsplit=1)[0].casefold().replace("ё", "е")
+    # «Конечно, хозяин, …» and «Конечно, хозяин. …» have the same opener.
+    lead = re.match(r"(?:конечно|понимаю|слушаю|хорошо|ладно|привет|да|нет),?\s+хозяин\b|"
+                    r"(?:хозяин|конечно|понимаю|разумеется)\s*(?=,|$)", first)
+    if lead:
+        return tuple(re.findall(r"[^\W\d_]+", lead[0]))
+    words = re.findall(r"[^\W\d_]+", first)[:3]
+    return tuple(words) if len(words) >= 2 else ()
+
+
+
+def _follow_context(pairs):
+    """Only explicit continuations bridge turns; a stop or a new subject ends the chain."""
+    for user, reply in pairs:
+        answer, prior = _plain(reply), _plain(user)
+        if not prior:
+            return "", ""
+        if not answer or re.search(r"\b(?:или|либо)\b", answer):
+            return "unclear", ""
+        if _FOLLOW.fullmatch(prior):
+            continue
+        mode = _mode(prior)
+        if mode == "pause":
+            return "", ""
+        if mode == "listen" and not _EXPLICIT_LISTEN.search(prior):
+            mode = "continue"  # Don't carry over an inferred emotion.
+        return mode or "continue", _length(prior)
+    return "", ""
+
+
+def context_hint(text, history=()):
+    """Fixed optional delivery hints for this reply, never memories or user-supplied text."""
     t = _plain(text)
-    mode = _mode(t)
-    if not mode and _FOLLOW.fullmatch(t) and len(history) >= 2:
-        prev, reply = history[-2:]
-        if prev.get("role") == "user" and reply.get("role") == "assistant":
-            answer = _plain(reply.get("content"))
-            if not answer or re.search(r"\b(?:или|либо)\b", answer):
-                mode = "unclear"
-            else:
-                prior_mode = _mode(_plain(prev.get("content")))
-                if prior_mode in {"work", "scene", "humor"}:
-                    mode = prior_mode
-    return _PREFIX + _HINTS[mode] if mode else ""
+    if not t or t in {"ну", "м", "мм", "угу", "хм", "эм"}:
+        return ""
+    pairs = list(_recent_pairs(history))
+    mode, length = _mode(t), _length(t)
+    follow = bool(_FOLLOW.fullmatch(t))
+    if not mode and follow:
+        mode, previous_length = _follow_context(pairs)
+        length = length or previous_length
+    hints = [value for value in (mode, length) if value]
+    # Short input alone is not a permanent preference or evidence of mood. A
+    # greeting can be brief; a two-word calculation or direct question needs its answer.
+    if not length and mode == "talk" and len(t.split()) <= 3:
+        hints.append("light")
+    if mode not in {"pause", "unclear"} and len(pairs) >= 2:
+        first = _opener(pairs[0][1])
+        if first and first == _opener(pairs[1][1]):
+            hints.append("variety")
+    return _PREFIX + " ".join(_HINTS[name] for name in hints) if hints else ""

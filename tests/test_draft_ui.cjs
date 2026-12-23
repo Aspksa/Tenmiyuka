@@ -101,7 +101,24 @@ async function launch(root) {
     await page.reload();
     await page.waitForFunction(()=>document.querySelector('#text').value==='Черновик нового');
     assert.equal(await fs.readFile(path.join(tmp,'calls'),'utf8'),'x');
-    console.log('PASS: drafts, switch/reload, restart on new port, lost response, one model call.');
+    // A new conversation can recall the last saved one, but only after its full
+    // local preview is accepted. Cancel leaves both the draft and call count.
+    await page.locator('#key').fill('test-key-not-real');
+    await page.locator('#connect').click();
+    await page.waitForFunction(()=>!document.querySelector('#send').disabled);
+    await input.fill('На чём мы остановились?');
+    await page.locator('#send').click();
+    const recall=page.locator('#recallDialog');
+    await recall.waitFor();
+    assert((await recall.locator('#recallProof').textContent()).includes('Я предпочитаю короткие ответы.'));
+    await recall.getByRole('button',{name:'Отмена',exact:true}).click();
+    assert.equal(await input.inputValue(),'На чём мы остановились?');
+    assert.equal(await fs.readFile(path.join(tmp,'calls'),'utf8'),'x');
+    await page.locator('#send').click();
+    await recall.getByRole('button',{name:'Отправить',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('#notice').textContent.includes('Ответ сохранён'));
+    assert.equal(await fs.readFile(path.join(tmp,'calls'),'utf8'),'xx');
+    console.log('PASS: drafts, restart, lost reply, local past-chat preview and cancellation.');
   } finally {
     if(browser) await browser.close();
     if(server?.child.exitCode===null && !server.child.killed) {

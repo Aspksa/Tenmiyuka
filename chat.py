@@ -15,8 +15,9 @@ from persona import SYSTEM_PROMPT
 from persona_reply import review_reply
 from dialogue_context import context_hint
 from experience import Experience
+from conversation_recall import Recall
 
-FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "web/index.html",
+FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "web/index.html",
          "web/chat.js", "web/style.css", "Tenmiyuka.bat", "bootstrap/launch.ps1",
          "bootstrap/rescue.ps1", "bootstrap/runtime.ps1", "bootstrap/guard.ps1",
          "bootstrap/deps.py", "tools/build_recovery.py", "package.json", "package-lock.json",
@@ -34,6 +35,7 @@ class Chat:
         self.owner = uuid4().hex
         self.memory = Memory(database)
         self.experience = Experience(database)
+        self.recall = Recall(database)
 
     def source(self, name):
         if not isinstance(name, str) or name not in FILES:
@@ -143,6 +145,14 @@ class Chat:
                 except (ChatError, OSError):
                     pass
             return self.experience.handle(route, body, read_only=self.safe, secret=secret)
+        if route == "recall-preview":
+            secret = None
+            if self.keys.mode() != "none":
+                try:
+                    secret = self.keys.get()
+                except (ChatError, OSError):
+                    pass
+            return self.recall.preview(body.get("text", ""), cid, body.get("offsetMinutes", 0), secret)
         rid = fingerprint = None
         if route == "send" and "requestId" in body:
             rid = self.request_id(body)
@@ -203,6 +213,9 @@ class Chat:
         memory_context = self.memory.context(body.get("memory", []), confirmed=body.get("memoryConfirmed") is True)
         if memory_context:
             extra.append(memory_context)
+        previous_context = self.recall.context(body.get("recall", []), cid, body.get("recallConfirmed") is True, secret=key)
+        if previous_context:
+            extra.append(previous_context)
         context = "\n\n".join(extra)
         if len(context) > 48000:
             raise ChatError("Контекст длиннее 48 000 символов. Выберите меньше файлов.")

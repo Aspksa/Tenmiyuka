@@ -11,7 +11,8 @@ def pair(text, reply="Готово."):
 
 class DialogueContextTests(unittest.TestCase):
     def assertMode(self, text, mode, history=()):
-        expected = dc._PREFIX + dc._HINTS[mode] if mode else ""
+        keys = mode.split()
+        expected = dc._PREFIX + " ".join(dc._HINTS[key] for key in keys) if keys else ""
         self.assertEqual(dc.context_hint(text, history), expected)
 
     def test_role_and_real_capabilities_are_different(self):
@@ -47,11 +48,57 @@ class DialogueContextTests(unittest.TestCase):
         self.assertMode('Объясни, почему имя переменной «мне грустно» не подходит.', "work")
 
     def test_range_of_tones_without_mindreading(self):
-        for text, mode in (("Превет", "talk"), ("Без советов, просто послушай", "listen"),
+        for text, mode in (("Превет", "talk light"), ("Без советов, просто послушай", "listen"),
                            ("Мне грустно", "listen"), ("Посчитай стоимость поездки", "work"),
                            ("Пошути про погоду", "humor"), ("Без шуток, как ты думаешь?", "serious"), ("Ты как думаешь?", "opinion")):
             with self.subTest(text=text):
                 self.assertMode(text, mode)
+
+    def test_recent_explicit_tone_survives_two_short_followups(self):
+        for request, mode in (("Поговорим серьёзно", "serious"), ("Пошути про погоду", "humor"),
+                              ("Просто выслушай", "listen"), ("Поддержи меня", "warm")):
+            history = pair(request, "Хорошо.") + pair("А дальше?", "Продолжим.")
+            self.assertMode("А почему?", mode, history)
+            self.assertMode("Да", "unclear", history + pair("Ещё", "Выбрать утро или вечер?"))
+            self.assertMode("Посчитай расстояние", "work", history)
+            self.assertMode("Который час?", "", history)
+            self.assertMode("Дай мне руку", "scene", history)
+        self.assertMode("А потом?", "continue", pair("Вчера ездил на автодром", "И как прошёл урок?"))
+        self.assertMode("Ещё", "continue", pair("Мне грустно", "Хочешь рассказать?"))
+
+    def test_local_length_not_a_standing_trait(self):
+        h = pair("Поговорим серьёзно, ответь коротко", "Договорились.")
+        self.assertMode("Расскажи подробнее", "detail", h)
+        self.assertMode("А дальше?", "serious brief", h)
+        self.assertMode("Погода?", "", h)
+        self.assertMode("Привет", "talk light", h)
+        self.assertMode("Сравни А и Б", "work", h)
+        self.assertMode("Дай мне руку", "scene", h)
+        self.assertMode("Он сказал «ответь коротко»", "")
+        self.assertMode("Мне понравился подробный рассказ", "")
+        self.assertMode("Не отвечай коротко", "")
+        self.assertMode("Расскажи подробно, но ответь кратко", "")
+
+    def test_repeated_openers_are_not_echoed_or_inferred_from_the_user(self):
+        h = pair("О прогулке", "Конечно, хозяин, рассказывай.") + pair("Еще вопрос", "Конечно, хозяин. Слушаю.")
+        self.assertMode("Где вокзал?", "variety", h)
+        self.assertMode("Пошути", "humor variety", h)
+        h = pair("Секретначало проколкрасный. Один", "Один ответ.") + pair("Секретначало проколкрасный. Два", "Другой ответ.")
+        self.assertMode("Ну?", "", h)
+        h = pair("x", "Секретначало проколкрасный. Один") + pair("y", "Секретначало проколкрасный. Два")
+        self.assertMode("Ну?", "", h)
+        hint = dc.context_hint("Где вокзал?", h)
+        self.assertIn(dc._HINTS["variety"], hint)
+        self.assertNotIn("проколкрасный", hint)
+        self.assertMode("Ну?", "", pair("x", "«Понятно, хозяин»") + pair("y", "«Понятно, хозяин»"))
+
+    def test_no_stale_topic_or_unquoted_length_from_old_turns(self):
+        h = pair("Пошути, ответь кратко", "Ага.") + pair("Дальше", "Так.") + pair("Ещё", "Да.") + pair("А потом?", "Ок.")
+        self.assertMode("Дальше", "", h)
+        h = pair("Пошути", "Хорошо.") + pair("Сегодня мороз", "Зима.")
+        self.assertMode("Дальше", "continue", h)
+        self.assertMode("Дальше", "", pair("Он процитировал: «пошути»", "Хорошо.") + pair("Стоп", "Ок."))
+        self.assertMode("Дальше", "continue", pair("Он процитировал: «поговорим серьёзно»", "Поняла."))
 
     def test_new_request_wins_over_recent_scene_and_output_is_fixed(self):
         self.assertMode("Обьясни работу насоса", "work", pair("Дай руку"))

@@ -64,3 +64,11 @@ dialog{background:var(--panel);border:1px solid #414145;border-radius:18px;color
 #experienceReview blockquote{margin:6px 0;padding-inline-start:9px;border-inline-start:2px solid var(--gold);white-space:pre-wrap;overflow-wrap:anywhere}
 #experienceReview button{padding:7px 9px;font-size:.81rem}
 #experienceReview .memoryActions{margin-block-start:5px}
+
+#recallDialog{width:min(580px,94vw);max-height:min(86dvh,780px);overflow:auto}
+#recallSummary{color:var(--muted);font-size:.87rem;line-height:1.55;margin:.6rem 0}
+#recallProof{max-height:45dvh;overflow:auto;overscroll-behavior:contain;border-block:1px solid var(--line);padding:.25rem 0}
+#recallProof h3{margin:.65rem 0 .25rem;font-size:.81rem;font-weight:600;color:var(--gold)}
+#recallProof pre{margin:0 0 .8rem;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.55}
+#recallDialog form{display:flex;justify-content:flex-end;align-items:center;gap:4px;flex-wrap:wrap;margin-top:.7rem}
+#recallDialog form button{min-height:40px}

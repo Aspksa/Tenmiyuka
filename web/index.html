@@ -71,7 +71,9 @@
 <p>Передавать модели режим работы, версии компонентов, порт и состояние базы.</p>
 <details id="files"><summary>Файлы для следующего сообщения</summary><p>Выбранные файлы отправятся в Cloud.ru целиком. Проверьте, что в них нет секретов.</p><div id="choices"></div></details>
 </section>
-<details class="project" id="memoryPanel"><summary>Долгая память</summary></details>
+<details class="project" id="memoryPanel"><summary>Долгая память</summary>
+<label class="check"><input type="checkbox" id="autoRecall" checked aria-describedby="recallHelp">Подбирать память к сообщению</label>
+<p id="recallHelp">Поиск на ПК. Подходящие записи и фрагмент прошлого чата отправятся только после просмотра. Настройка действует в этой вкладке.</p></details>
 <details class="diagnostics"><summary>Диагностика</summary><dl>
 <div><dt>Режим</dt><dd id="mode">—</dd></div><div><dt>Python</dt><dd id="python">—</dd></div>
 <div><dt>Node.js</dt><dd id="node">—</dd></div><div><dt>SQLite</dt><dd id="sqlite">—</dd></div>
@@ -80,4 +82,10 @@
 </aside>
 </main>
 <dialog id="history"><div class="row"><h2>История диалогов</h2><button id="closeHistory" class="icon" aria-label="Закрыть"><svg><use href="#close"/></svg></button></div><div id="threads"></div></dialog>
+<dialog id="recallDialog" aria-labelledby="recallTitle" aria-describedby="recallSummary">
+<h2 id="recallTitle">Что отправится в Cloud.ru</h2>
+<p id="recallSummary"></p>
+<div id="recallProof" tabindex="0" role="region" aria-label="Точный текст дополнительного контекста"></div>
+<form method="dialog"><button value="cancel" autofocus>Отмена</button><button value="without">Отключить подбор</button><button class="primary" value="allow">Отправить</button></form>
+</dialog>
 </body></html>

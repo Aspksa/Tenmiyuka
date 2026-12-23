@@ -83,7 +83,7 @@ function controls() {
   $('refresh').disabled = busy || blocked() || !hasKey;
   $('send').disabled = busy || !draft || Boolean(draft.requestId) || !ready || !$('text').value.trim();
   $('text').disabled = !draft || !state || state.safe || busy;
-  $('project').disabled = busy || blocked();
+  $('project').disabled = $('autoRecall').disabled = busy || blocked();
   $('attach').disabled = busy || blocked();
   $('new').disabled = $('historyButton').disabled = busy || !state;
   $('replace').disabled = busy || blocked();
@@ -323,24 +323,90 @@ $('text').onkeydown = event => {
     else if (!connected && !blocked()) setup();
   }
 };
+// Show the exact material, not a summary or just a link. Long turns remain
+// readable on a phone; unlike window.confirm(), the body is never truncated.
+function confirmRecall(summary, sections) {
+  const box = $('recallDialog');
+  $('recallSummary').textContent = summary;
+  const nodes=sections.map(([title,text])=>{
+    const wrap=document.createElement('section'), label=document.createElement('h3'), quote=document.createElement('pre');
+    label.textContent=title; quote.textContent=text; wrap.append(label,quote); return wrap;
+  });
+  $('recallProof').replaceChildren(...nodes);
+  box.returnValue='';
+  return new Promise(resolve=>{
+    box.addEventListener('close',()=>{
+      $('recallProof').replaceChildren();
+      resolve(box.returnValue);
+    },{once:true});
+    box.showModal();
+  });
+}
+function localEvidence(data,hasManual) {
+  if(!data || !Array.isArray(data.memories) || !Array.isArray(data.turns) || data.turns.length>1)
+    throw Error('Некорректный результат локального поиска.');
+  const notes=hasManual ? [] : data.memories.slice(0,3);
+  const turns=data.turns;
+  for(const n of notes) if(typeof n?.text!=='string' || !n.text.trim() || typeof n.memoryId!=='string' || !Number.isInteger(n.version))
+    throw Error('Не удалось проверить запись памяти.');
+  for(const t of turns) if(typeof t?.text!=='string' || !t.text.trim() || typeof t.conversationId!=='string' ||
+      !Number.isInteger(t.userId) || !Number.isInteger(t.assistantId) || typeof t.digest!=='string' || !t.digest)
+    throw Error('Не удалось проверить прошлую реплику.');
+  return {notes,turns};
+}
 $('sendForm').onsubmit = async event => {
   event.preventDefault();
   if ($('send').disabled || busy) return;
-  const text = $('text').value.trim();
-  const sources = files();
-  const body = {id:current, model:selected, text, project:$('project').checked, files:sources, confirmed:true};
-  const memoryPreview = memory()?.preview() || '';
-  if (permission !== selected || sources.length || memoryPreview) {
-    const prompt = 'Отправить сообщение и до 10 последних пар реплик в Cloud.ru?\nМодель ' + selected +
-      '. Возможна оплата по тарифу.' + (body.project ? '\nВключена диагностика.' : '') +
-      (sources.length ? '\nТакже отправятся файлы целиком\n' + sources.join('\n') : '') +
-      (memoryPreview ? '\nВыбранные записи памяти:\n' + memoryPreview : '') +
-      '\nДля обычного чата разрешение действует до перезагрузки страницы.';
-    if (!confirm(prompt)) return;
-    permission = selected;
-  }
-  if (memoryPreview) Object.assign(body,memory().payload());
   await run(async () => {
+    const raw=$('text').value, text=raw.trim(), sources=files();
+    const body = {id:current, model:selected, text, project:$('project').checked, files:sources, confirmed:true};
+    const manual=memory()?.payload() || {}, memoryPreview=memory()?.preview() || '';
+    const enabled=$('autoRecall').checked;
+    // Freeze the exact intent before asynchronous local selection. IDs and
+    // versions are rechecked server-side, including after a cross-tab edit.
+    const unchanged=()=>current===body.id && selected===body.model && $('text').value===raw &&
+      !draft?.requestId && $('autoRecall').checked===enabled && $('project').checked===body.project &&
+      JSON.stringify(files())===JSON.stringify(sources) &&
+      JSON.stringify(memory()?.payload() || {})===JSON.stringify(manual) && (memory()?.preview() || '')===memoryPreview;
+    let notes=[],turns=[];
+    if(enabled) {
+      note('Подбираю контекст на этом компьютере…');
+      try {
+        const data=await request('recall-preview',{text,id:body.id,offsetMinutes:-new Date().getTimezoneOffset()});
+        ({notes,turns}=localEvidence(data,Boolean(manual.memory?.length)));
+      } catch(_) {
+        note('Локальный подбор недоступен. Ничего не отправлено. Можно отключить подбор в разделе «Долгая память».');
+        return;
+      }
+    }
+    if(!unchanged()) {note('Черновик или выбранные данные изменились. Проверьте и отправьте ещё раз.');return;}
+    note();
+    const summary='Сообщение и до 10 последних пар реплик текущего диалога. Модель: '+selected+
+      '. Возможна оплата по тарифу.'+(body.project?' Включена диагностика проекта.':'')+
+      (sources.length?' Также отправятся файлы целиком: '+sources.join(', ')+'.':'');
+    if(notes.length || turns.length) {
+      const shown=[];
+      if(memoryPreview) shown.push(['Вы выбрали вручную',memoryPreview]);
+      for(const n of notes) shown.push([n.kind==='lesson'?'Подобранный урок':'Подобранный факт',n.text]);
+      for(const t of turns) shown.push(['Фрагмент прошлого разговора',t.text]);
+      const choice=await confirmRecall(summary+' Для обычных сообщений разрешение действует до перезагрузки страницы; для подобранной памяти подтверждение требуется каждый раз.',shown);
+      if(choice==='without') {
+        $('autoRecall').checked=false;
+        note('Подбор выключен. Ничего не отправлено. Записи, выбранные вручную, не изменены.');
+        return;
+      }
+      if(choice!=='allow') {note('Отправка отменена. Текст остался в черновике.');return;}
+    } else if (permission !== selected || sources.length || memoryPreview || body.project) {
+      const prompt = 'Отправить в Cloud.ru? '+summary +
+        (memoryPreview ? '\nВыбранные записи памяти:\n' + memoryPreview : '') +
+        '\nДля обычного чата разрешение действует до перезагрузки страницы.';
+      if (!confirm(prompt)) return;
+    }
+    if(!unchanged()) {note('Данные изменились. Проверьте и отправьте ещё раз.');return;}
+    permission=selected;
+    if(memoryPreview) Object.assign(body,manual);
+    else if(notes.length) Object.assign(body,{memory:notes.map(({memoryId,version})=>({memoryId,version})),memoryConfirmed:true});
+    if(turns.length) Object.assign(body,{recall:turns.map(({conversationId,userId,assistantId,digest})=>({conversationId,userId,assistantId,digest})),recallConfirmed:true});
     const previous = {...draft};
     const rid = crypto.randomUUID();
     body.requestId = rid;
