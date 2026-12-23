@@ -17,3 +17,4 @@ web/chat.js -text
 memory.py -text
 chat_drafts.py -text
 web/memory.js -text
+persona.py -text

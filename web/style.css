@@ -54,3 +54,5 @@ dialog{background:var(--panel);border:1px solid #414145;border-radius:18px;color
 #draftStatus{display:block;color:var(--muted);font-size:.77rem;overflow-wrap:anywhere}#draftStatus:not(:empty){padding:4px 7px}#recoveryBar{flex-wrap:wrap;margin:4px 0;color:var(--gold)}#recoveryBar button{border:1px solid var(--line);font-size:.83rem;padding:5px 8px}
 
 #memoryPanel input[type=search],#memoryPanel textarea{width:100%;padding:8px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px}#memoryPanel .memoryRecord{border-top:1px solid var(--line);padding-block:8px}#memoryPanel .memoryRecord label{display:flex;align-items:flex-start;gap:8px;white-space:pre-wrap;overflow-wrap:anywhere}#memoryPanel .memoryRecord button{font-size:12px;padding:4px 8px}#memoryPanel .memoryActions{display:flex;flex-wrap:wrap;gap:4px}#memoryPanel{margin-top:16px}
+
+.persona-title{font-size:12px;color:var(--gold);letter-spacing:.06em;margin-top:12px;line-height:1.55;overflow-wrap:anywhere}
