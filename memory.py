@@ -77,7 +77,7 @@ class Memory:
     def __init__(self, database):
         self.db = database
 
-    def search(self, query=""):
+    def search(self, query="", *, secret=None):
         query = _text(query, 400)
         with self.db._connect() as con:
             if not query:
@@ -99,7 +99,14 @@ class Memory:
                                       count(DISTINCT CASE WHEN k.literal=1 THEN k.ord END) DESC,
                                       n.updated_utc DESC,n.id LIMIT ?""",
                                    (*[v for item in wanted for v in item],_MAX_RESULTS+1)).fetchall()
-        return {"entries": [_entry(r) for r in rows[:_MAX_RESULTS]], "more": len(rows) > _MAX_RESULTS}
+            entries=[_entry(r) for r in rows[:_MAX_RESULTS]]
+            more=len(rows)>_MAX_RESULTS
+            if query and not more and len(entries)<_MAX_RESULTS:
+                from conversation_recall import _semantic_notes
+                extra=_semantic_notes(con,query,secret,self.db.path.parent.parent,{e["memoryId"] for e in entries},_MAX_RESULTS-len(entries)+1)
+                more=len(entries)+len(extra)>_MAX_RESULTS
+                entries.extend(extra[:_MAX_RESULTS-len(entries)])
+        return {"entries":entries,"more":more}
 
     def save(self, body, *, secret=None):
         value = _text(body.get("text"), 1200)
@@ -163,7 +170,7 @@ class Memory:
 
     def handle(self, route, body, *, read_only=False, secret=None):
         if route == "memory-search":
-            return self.search(body.get("query", ""))
+            return self.search(body.get("query", ""),secret=secret)
         if read_only:
             raise ChatError("Память в резервном режиме доступна только для чтения.", 403)
         if route == "memory-save":

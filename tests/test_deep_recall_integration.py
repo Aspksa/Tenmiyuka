@@ -73,10 +73,10 @@ class IndexMigrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             db=storage.Database(Path(folder));db.path.parent.mkdir()
             with closing(sqlite3.connect(db.path)) as conn:
-                for migration in storage.MIGRATIONS[:-1]:
+                for migration in storage.MIGRATIONS[:7]:
                     for statement in migration:conn.execute(statement)
                 conn.execute(f'PRAGMA application_id={storage.APP_ID}')
-                conn.execute(f'PRAGMA user_version={storage.VERSION-1}')
+                conn.execute('PRAGMA user_version=7')
                 cid='a'*32;now='2026-01-01T10:00:00+00:00'
                 conn.execute('INSERT INTO conversations VALUES (?,?,?)',(cid,'Автомобиль',now))
                 conn.executemany('INSERT INTO messages(conversation_id,role,content,model,created_utc) VALUES (?,?,?,?,?)',[

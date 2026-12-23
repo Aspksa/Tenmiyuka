@@ -117,22 +117,24 @@
   }
   function suggestion(e) {
     const row = elem('article'); row.className = 'experienceCard';
-    const specifics={topic:'Открытая тема',joke:'Своя шутка',expression:'Наше выражение',moment:'Важный момент',scene:'Событие художественной сцены',success:'Что помогло',failure:'Что не помогло'};
-    const name=e.replacement?'Изменилось предпочтение':specifics[e.detail] || kinds[e.kind] || 'Предложение';
+    const specifics={topic:'Открытая тема',joke:'Своя шутка',expression:'Наше выражение',moment:'Важный момент',scene:'Событие художественной сцены',character:'Художественный вкус Тэнмиюки',success:'Что помогло',failure:'Что не помогло'};
+    const name=e.replacement?(e.detail==='character'?'Изменился вкус героини':'Изменилось предпочтение'):specifics[e.detail] || kinds[e.kind] || 'Предложение';
     const source = state?.chats?.find(c => c.id === e.sourceId)?.title || 'Сохранённый диалог';
     const sourceLine=elem('small','Диалог: '+source);
     sourceLine.title='Сообщение '+e.messageId;
-    row.append(elem('strong',name),sourceLine);
+    row.append(elem('strong',name+(e.importance==='important'?' · важное':'')),sourceLine);
     if(e.replacement) {
       const old=e.replacement;
       row.append(elem('small','Сейчас в памяти · версия '+old.version), sourceQuote(old.text,'Прежняя запись'),
         elem('small','Предложенная замена'), sourceQuote(e.text,'Новая запись'));
       if(old.valid!==true) row.append(elem('p','Прежняя запись уже изменилась или удалена. Эта замена недоступна.'));
+      else if(old.sourceId && old.messageId){const oldSource=state?.chats?.find(c=>c.id===old.sourceId)?.title || 'Сохранённый диалог';row.append(elem('small','Прежний источник: '+oldSource+' · №'+old.messageId));}
     }
     if (e.priorQuote) row.append(elem('small','Предыдущая реплика'),sourceQuote(e.priorQuote,'Предыдущая реплика'));
     if(e.replacement) row.append(elem('small','Основание'), sourceQuote(e.quote,'Цитата из диалога'));
     else if (e.text !== e.quote) row.append(elem('small','Основание'),sourceQuote(e.quote,'Цитата из диалога'), elem('p','В память: '+e.text));
     else row.append(sourceQuote(e.quote,'Цитата для памяти'));
+    if(e.detail==='character' && typeof e.reason==='string' && e.reason.trim())row.append(elem('small','Названная причина: '+e.reason));
     if (e.kind === 'promise') row.append(elem('small','Запись о сказанном, не напоминание.'));
     if (!state?.safe) {
       const ops=elem('div'); ops.className='memoryActions';
@@ -274,11 +276,82 @@
     }
   }
   shelf.addEventListener('toggle',()=>{shelfNotice.textContent='';void refreshShelf();});
-  function refreshAll() { return Promise.all([refresh(),refreshProposals(),refreshShelf()]); }
+  // Local relationship map of confirmed notes, not an asserted knowledge graph.
+  // It is closed by default, never chooses a note for the provider and uses
+  // safe text nodes for every label or source.
+  const semanticInfo=elem('p');semanticInfo.className='semanticInfo';semanticInfo.setAttribute('role','status');panel.insertBefore(semanticInfo,filter);
+  const graph=elem('details'), graphCaption=elem('summary','Связи памяти');
+  graph.id='memoryGraph';
+  const graphNotice=elem('p');graphNotice.setAttribute('role','status');
+  const graphCanvas=elem('div');graphCanvas.className='graphCanvas';
+  const graphDetail=elem('div');graphDetail.className='graphDetail';
+  graph.append(graphCaption,elem('p','Связи показывают общий источник или похожую тему, а не доказанный факт.'),graphCanvas,graphDetail,graphNotice);
+  panel.insertBefore(graph,form);
+  let graphGeneration=0, graphSelected=null;
+  const svgEl=(name,attrs={})=>{const el=document.createElementNS('http://www.w3.org/2000/svg',name);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));return el;};
+  function graphDraw(data){
+    graphCanvas.replaceChildren();graphDetail.replaceChildren();
+    if(!Array.isArray(data.nodes) || !Array.isArray(data.edges) || data.nodes.length>20 || data.edges.length>100)throw Error('Некорректная карта памяти.');
+    const nodes=data.nodes.filter(n=>typeof n?.memoryId==='string' && typeof n.text==='string' && Number.isInteger(n.version));
+    if(!nodes.length){graphNotice.textContent='Подтверждённых записей пока нет.';graphSelected=null;return;}
+    const ids=new Map(nodes.map((n,i)=>[n.memoryId,{n,i}]));
+    const edges=data.edges.filter(e=>ids.has(e.source) && ids.has(e.target) && e.source!==e.target && typeof e.reason==='string');
+    const canvas=svgEl('svg',{viewBox:'0 0 320 284',role:'group','aria-label':'Связи подтверждённых записей'});
+    // Fixed stable orbit: relation lines are evidence of association, not motion.
+    const cx=160,cy=137,r=nodes.length<=2?72:105;
+    const coords=nodes.map((n,i)=>{const a=-Math.PI/2+2*Math.PI*i/nodes.length;return nodes.length===1?[cx,cy]:[cx+r*Math.cos(a),cy+r*Math.sin(a)];});
+    canvas.append(svgEl('circle',{cx,cy,r,fill:'none',stroke:'#9d7c4734','stroke-dasharray':'3 6'}));
+    for(const edge of edges){const [x1,y1]=coords[ids.get(edge.source).i],[x2,y2]=coords[ids.get(edge.target).i];const l=svgEl('line',{x1,y1,x2,y2,stroke:'#b48c55','stroke-width':1.2,opacity:.55});const title=svgEl('title');title.textContent=edge.reason;l.append(title);canvas.append(l);}
+    const elements=new Map();
+    function select(n){
+      graphSelected=n.memoryId;for(const [id,g] of elements){g.classList.toggle('chosen',id===n.memoryId);g.setAttribute('aria-pressed',String(id===n.memoryId));}
+      graphDetail.replaceChildren(elem('strong',title(n.kind)+(n.importance==='important'?' · важное':'')),elem('p',n.text),elem('small',n.sourceTitle?'Источник: '+n.sourceTitle:'Личная запись'));
+      const links=edges.filter(e=>e.source===n.memoryId||e.target===n.memoryId);
+      if(links.length){const list=elem('ul');for(const e of links){const other=ids.get(e.source===n.memoryId?e.target:e.source).n;const li=elem('li',e.reason+' · '+other.text);list.append(li);}graphDetail.append(list);}
+      else graphDetail.append(elem('small','Прямых связей с показанными записями нет.'));
+    }
+    nodes.forEach((n,i)=>{
+      const [x,y]=coords[i],g=svgEl('g',{class:'memoryGraphNode',role:'button',tabindex:'0','aria-label':title(n.kind)+': '+n.text,'aria-pressed':'false'});
+      const ring=svgEl('circle',{cx:x,cy:y,r:13,fill:'#201b17',stroke:n.importance==='important'?'#f0ca91':'#98774e','stroke-width':1.6});
+      const core=svgEl('circle',{cx:x,cy:y,r:4,fill:n.kind==='lesson'?'#b9d1c3':'#e9bf84'});
+      const num=svgEl('text',{x,y:y+27,'text-anchor':'middle',fill:'#c7b591','font-size':11});num.textContent=String(i+1);
+      const label=svgEl('title');label.textContent=n.text;g.append(ring,core,num,label);g.onclick=()=>select(n);
+      g.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select(n);}};
+      elements.set(n.memoryId,g);canvas.append(g);
+    });
+    graphCanvas.append(canvas);
+    graphNotice.textContent=nodes.length+' записей · '+edges.length+' связей'+(data.more?' · показана часть карты':'');
+    if(graphSelected && ids.has(graphSelected))select(ids.get(graphSelected).n);else graphSelected=null;
+  }
+  async function refreshGraph(){
+    const ticket=++graphGeneration;
+    if(!state || !panel.open || !graph.open)return;
+    graphNotice.textContent='Читаю карту на этом компьютере…';
+    try{const data=await request('memory-graph');if(ticket!==graphGeneration || !panel.open || !graph.open)return;graphDraw(data);}
+    catch(e){if(ticket===graphGeneration){graphCanvas.replaceChildren();graphDetail.replaceChildren();graphNotice.textContent=e.message || 'Карта недоступна.';}}
+  }
+  graph.addEventListener('toggle',()=>{if(!graph.open){++graphGeneration;graphCanvas.replaceChildren();graphDetail.replaceChildren();graphSelected=null;}else void refreshGraph();});
+  const checkpointBox=elem('details'),checkpointLabel=elem('summary','Текущая сцена');checkpointBox.id='sceneCheckpoint';
+  const checkpointText=elem('p');checkpointText.className='checkpointText';
+  checkpointBox.append(checkpointLabel,elem('p','Автоматическая локальная контрольная точка. Это художественные данные, не реальные события. Передача в модель требует отдельного просмотра.'),checkpointText);
+  panel.insertBefore(checkpointBox,form);
+  let checkpointGeneration=0;
+  async function refreshCheckpoint(){
+    const ticket=++checkpointGeneration;checkpointBox.hidden=state?.checkpoints!==true;
+    if(checkpointBox.hidden || !panel.open || !checkpointBox.open)return;
+    if(!current){checkpointText.textContent='Нет текущей сцены.';return;}
+    const id=current;checkpointText.textContent='Читаю локальную сцену…';
+    try{const data=await request('scene-checkpoint',{id});if(ticket!==checkpointGeneration || current!==id || !checkpointBox.open || !panel.open)return;
+      checkpointText.textContent=data?.checkpoint?.text || 'Активной сохранённой сцены нет.';
+    }catch(e){if(ticket===checkpointGeneration)checkpointText.textContent=e.message || 'Контрольная точка недоступна.';}
+  }
+  checkpointBox.addEventListener('toggle',()=>void refreshCheckpoint());
+  function refreshAll() { return Promise.all([refresh(),refreshProposals(),refreshShelf(),refreshGraph(),refreshCheckpoint()]); }
   async function refresh() {
     const ticket = ++generation;
     if (!panel.open || !state) return;
     form.hidden = Boolean(state.safe); updateSource();
+    semanticInfo.textContent=state.semantic?.label || '';semanticInfo.hidden=!semanticInfo.textContent;
     try {
       const data = await request('memory-search', {query:filter.value});
       if (ticket !== generation || !panel.open) return;
@@ -301,7 +374,7 @@
     reset: () => {
       picked.clear(); count(); resetForm(); filter.value = ''; notice.textContent = '';
       lastDismissed=null; undo.hidden=true; proposalNotice.textContent=''; proposalItems.replaceChildren();
-      shelfNotice.textContent=''; openItems.replaceChildren(); closedItems.replaceChildren();
+      shelfNotice.textContent=''; openItems.replaceChildren(); closedItems.replaceChildren();graphSelected=null;graphCanvas.replaceChildren();graphDetail.replaceChildren();checkpointText.textContent='';
       items.querySelectorAll('input:checked').forEach(el => {el.checked=false;}); void refreshAll();
     }, refresh:refreshAll
   };

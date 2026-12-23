@@ -142,12 +142,46 @@ def _pref(n):
     return _style(n) or _PREFERENCE.fullmatch(n)
 
 
-def _slot(n):
-    """Only direct positive alternatives, not an inferred opposite of a dislike."""
+# Editable fictional tastes, deliberately separate from fixed identity or actual
+# events. An actor making a choice in one scene is not evidence of a stable taste.
+_CHARACTER_PREFIX = "Художественный вкус Тэнмиюки (не факт о хозяине): "
+_TASTES = {
+    "чай": ("drink", "tea"), "кофе": ("drink", "coffee"),
+    "прогулки в саду": ("leisure", "garden"), "вечера в библиотеке": ("leisure", "library"),
+    "импровизацию": ("plan", "improv"), "четкий план": ("plan", "plan"),
+}
+_REASONS = (r"там тихо|там легко сосредоточиться|так проще сосредоточиться|ей нравится аромат|"
+            r"мне нравится аромат|ей нравится вкус|мне нравится вкус|так легче начать разговор|"
+            r"план помог не забыть детали|без плана мы пропустили деталь|это оставляет место для неожиданностей")
+_TASTE_END = (r"(?P<taste>"+"|".join(_TASTES)+r")(?:,? (?:потому что|так как) (?P<reason>"+_REASONS+r"))?")
+_CHARACTER = re.compile(r"(?:пусть (?:моя )?(?:тэнмиюка|королева) (?:теперь )?предпочитает |"
+                        r"(?:в нашей истории|по замыслу) (?:тэнмиюка|королева) (?:теперь )?предпочитает )"+_TASTE_END)
+_SELF_TASTE = re.compile(r"(?:в образе королевы|как персонаж),? я (?:теперь )?предпочитаю "+_TASTE_END)
+_ENDORSE = {"это подходит характеру тэнмиюки","пусть это будет вкусом тэнмиюки"}
+_IMPORTANT = re.compile(r"^(?:для меня (?:это )?важно|важно для меня|важный момент|это (?:наш |мой )?важный момент)[:, —-]+")
+def note_importance(quote, detail=None):
+    """Importance reflects explicit wording only. Ordinary does not mean untrue."""
+    return "important" if detail=="moment" or _IMPORTANT.match(_norm(quote)) else "ordinary"
+
+
+def _character(n, prior=None):
+    return _CHARACTER.fullmatch(n) or (n in _ENDORSE and prior and _SELF_TASTE.fullmatch(_norm(prior)))
+
+
+def _slot(n,prior=None):
+    """Only explicit values of a named slot; disliking X does not imply liking Y."""
     n = _preference_words(_EXIT_CUE.sub("",_norm(n),count=1))
+    n = _IMPORTANT.sub("",n,count=1)
+    taste=_character(n,prior)
+    if taste:
+        topic,value=_TASTES[taste["taste"]]
+        return "fictional-taste:"+topic,value
     direct = _style(n)
     if direct:
         return direct
+    attitude=re.fullmatch(r"(?:я )?(люблю|не люблю) (чай|кофе|примеры|списки|читать книги)",n)
+    if attitude:
+        return "personal-attitude:"+attitude[2],("like" if attitude[1]=="люблю" else "dislike")
     if not _pref(n) or " не " in " "+n+" " or "раздраж" in n:
         return None
     for slot, vals in (
@@ -161,20 +195,20 @@ def _slot(n):
     return None
 
 
-def _slot_matches(con,quote):
-    new = _slot(quote)
+def _slot_matches(con,quote,prior=None):
+    new = _slot(quote,prior)
     if not new:
         return []
-    rows = con.execute("""SELECT e.quote,n.id,n.version FROM experience_candidates e
+    rows = con.execute("""SELECT e.quote,n.id,n.version,e.prior_quote FROM experience_candidates e
         JOIN memory_notes n ON n.id=e.memory_id AND n.text=e.text AND n.source_id=e.cid
                           AND n.kind='fact' AND n.version=e.note_version
         WHERE e.kind='preference' AND e.status='accepted' AND e.superseded=0""")
-    return [(s,r[1],r[2]) for r in rows if (s:=_slot(r[0])) and s[0]==new[0]]
+    return [(s,r[1],r[2]) for r in rows if (s:=_slot(r[0],r[3])) and s[0]==new[0]]
 
 
-def _target(con,quote):
-    new=_slot(quote)
-    matches=_slot_matches(con,quote)
+def _target(con,quote,prior=None):
+    new=_slot(quote,prior)
+    matches=_slot_matches(con,quote,prior)
     if len(matches)==1 and matches[0][0][1]!=new[1]:
         return matches[0][1:]
 
@@ -336,10 +370,22 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
     exit_cue = _EXIT_CUE.match(n)
     if exit_cue:
         n = n[exit_cue.end():]
+    # Explicit author direction or a narrow, source-checked endorsement. Do not
+    # infer a permanent attitude from improvised character dialogue.
+    previous_taste=None
+    authored=_CHARACTER.fullmatch(n)
+    if n in _ENDORSE and previous_assistant:
+        pid,prior=previous_assistant
+        if not _unsafe(prior,secret,check_fiction=False) and len(prior)<=240 and _SELF_TASTE.fullmatch(_norm(prior)):
+            actual=con.execute("""SELECT id,content FROM messages WHERE conversation_id=? AND role='assistant'
+                                 AND id<? ORDER BY id DESC LIMIT 1""",(cid,user_id)).fetchone()
+            if actual==(pid,prior):
+                previous_taste=actual
+    character=bool(authored or previous_taste)
     in_scene = not exit_cue and _SCENE_EVENT.fullmatch(n) is not None
-    if not in_scene and not exit_cue and scene_intent(q)=="start":
+    if not character and not in_scene and not exit_cue and scene_intent(q)=="start":
         return
-    if not in_scene and not exit_cue and previous_assistant:
+    if not character and not in_scene and not exit_cue and previous_assistant:
         # Only a short suffix of this already-local thread, never another
         # conversation. This read only suppresses extraction, not prompt input.
         rows=con.execute("""SELECT role,content FROM messages WHERE conversation_id=? AND id<?
@@ -379,7 +425,7 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
     # milestone label and an entire bounded real-event phrase, never override
     # active role-play or fictional context from the previous turn.
     author_moment = moment and _EVENT.fullmatch(moment[1])
-    if not in_scene and not exit_cue and not prior_joke and not _joke(n) and (
+    if not character and not in_scene and not exit_cue and not prior_joke and not _joke(n) and (
             (_FICTION.search(text) and not author_moment) or prior_role):
         return
     candidates = []
@@ -396,7 +442,12 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
                 AND e.kind='event' AND e.detail IS NULL AND e.status!='dismissed'""",(cid,cid,user_id)).fetchone()
             if prior_moment and not _EVENT.fullmatch(_norm(prior_moment[1])):
                 prior_moment=None
-    if prior_moment:
+    if character:
+        detail="character"
+        pid,prior=previous_taste or (None,None)
+        candidates.append(("preference",q,_CHARACTER_PREFIX+(prior+"\nОдобрение автора: " if prior else "")+q,
+                           user_id,pid,prior))
+    elif prior_moment:
         pid,prior=prior_moment
         detail="moment"
         candidates.append(("event",q,"Пользователь отметил свой рассказ как важный момент: "+prior,user_id,pid,prior))
@@ -422,7 +473,7 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
     elif in_scene:
         detail = "scene"
         candidates.append(("event", q, "Вымышленное событие (только внутри сцены): " + q, user_id, None, None))
-    elif _pref(n):
+    elif _pref(_IMPORTANT.sub("",n,count=1)):
         candidates.append(("preference", q, "Пользователь о предпочтении: " + q, user_id, None, None))
     elif _EVENT.fullmatch(n):
         candidates.append(("event", q, "Пользователь сообщил о событии: " + q, user_id, None, None))
@@ -445,7 +496,7 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
                 detail = "success" if _POSITIVE.fullmatch(n) else "failure"
                 candidates.append(("feedback", q, "Отзыв на конкретный ответ: " + q
                                    + "\nПредыдущий ответ: " + prior, user_id, pid, prior))
-    if (not in_scene and not _unsafe(answer, secret) and len(answer) <= 240 and _PROMISE.fullmatch(_norm(answer))
+    if (not character and not in_scene and not _unsafe(answer, secret) and len(answer) <= 240 and _PROMISE.fullmatch(_norm(answer))
             and not re.search(r"\b(?:если|пример|скажи|напиши фразу|повтори|от лица|играем)\b", n)):
         aq = _quote(answer)
         candidates.append(("promise", aq, "Тэнмиюка обещала в чате: " + aq
@@ -453,10 +504,10 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
     for kind, quote, content, mid, pid, prior in candidates:
         key = _norm(quote)
         if kind=="preference":
-            matches=_slot_matches(con,quote)
-            if matches and all(slot==_slot(quote) for slot,_,_ in matches):
+            matches=_slot_matches(con,quote,prior)
+            if matches and all(slot==_slot(quote,prior) for slot,_,_ in matches):
                 continue  # This is already a live confirmed preference, not new evidence of change.
-        target = _target(con,quote) if kind=="preference" else None
+        target = _target(con,quote,prior) if kind=="preference" else None
         if target:
             key += "|" + target[0] + ":" + str(target[1])
         if kind in ("event", "promise"):
@@ -493,14 +544,22 @@ def _index(con,note,value):
 def _entry(con,row):
     e=dict(zip(_FIELDS,row))
     e["closed"],e["superseded"]=bool(e["closed"]),bool(e["superseded"])
+    e["importance"]=note_importance(e["quote"],e["detail"])
+    if e["detail"]=="character":
+        # Show a reason only if explicitly present, verbatim from the source.
+        wording=e["priorQuote"] or e["quote"]
+        reason=re.search(r"(?:потому\s+что|так\s+как)\s+(.+)$",wording,re.I|re.S)
+        e["reason"]=reason[1] if reason else None
     target,version=e.pop("target_id"),e.pop("target_version")
     e["replacement"]=None
     if target and e["status"]=="pending":
-        old=con.execute("""SELECT n.text FROM memory_notes n JOIN experience_candidates o
+        old=con.execute("""SELECT n.text,o.cid,o.message_id,o.quote FROM memory_notes n JOIN experience_candidates o
                            ON n.id=o.memory_id AND n.text=o.text AND n.version=o.note_version AND n.source_id=o.cid
                            WHERE n.id=? AND n.version=? AND o.superseded=0 AND o.status='accepted'""",(target,version)).fetchone()
-        valid=bool(old and _target(con,e["quote"])==(target,version))
+        valid=bool(old and _target(con,e["quote"],e["priorQuote"])==(target,version))
         e["replacement"]={"memoryId":target,"version":version,"valid":valid,"text":old[0] if valid else None}
+        if valid:
+            e["replacement"].update(sourceId=old[1],messageId=old[2],quote=old[3])
     return e
 
 
@@ -541,7 +600,7 @@ def _accept(con,e,body,secret):
             raise ChatError("Прежняя запись недоступна для замены.",409)
         # Another tab may have accepted the opposite preference since this
         # suggestion was created. Never silently create a conflicting fact.
-        if e["kind"]=="preference" and _slot_matches(con,e["quote"]):
+        if e["kind"]=="preference" and _slot_matches(con,e["quote"],e["priorQuote"]):
             raise ChatError("С момента наблюдения предпочтения изменились. Проверьте записи в памяти вручную.",409)
         note,version=uuid4().hex,1
         kind="lesson" if e["kind"]=="feedback" else "fact"

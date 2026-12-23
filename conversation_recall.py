@@ -9,6 +9,7 @@ import hmac
 import json
 import re
 import unicodedata
+import semantic_embeddings as embeddings
 
 from cloudru import ChatError
 from memory import _ID, _SELECT as NOTES, _entry, _terms
@@ -85,7 +86,39 @@ def _render(row, cid, secret, fiction=False):
             "digest":hashlib.sha256(wire.encode("ascii")).hexdigest(), "text":text}
 
 
-def _notes(con, text, secret):
+def _note_scope(text,query):
+    if text.startswith("Художественный вкус Тэнмиюки (не факт о хозяине):"):
+        return wants_fiction(query) or bool(re.search(
+            r"(?:вкус\w*|любит|нравится|предпочита\w*)\s+(?:самой )?тэнмиюк\w*|тэнмиюк\w*[^.!?]{0,20}(?:любит|предпочита\w*)",query,re.I))
+    return not fiction_text(text) or wants_fiction(query)
+
+
+def _semantic_notes(con,query,secret,root,existing,limit):
+    if not limit or not _semantic_allowed(root,query,secret): return []
+    rows=con.execute(NOTES+""" WHERE NOT EXISTS (SELECT 1 FROM experience_candidates e
+        WHERE e.memory_id=n.id AND (e.closed=1 OR e.superseded=1) AND e.note_version=n.version)
+        ORDER BY n.updated_utc DESC,n.id LIMIT ?""",(embeddings.MAX_DOCS,))
+    candidates={}
+    for row in rows:
+        item=_entry(row)
+        if (item["memoryId"] not in existing and _note_scope(item["text"],query)
+                and not _private(item["text"],secret) and not _private(item["sourceTitle"] or "",secret)):
+            candidates[item["memoryId"]]=item
+    order=embeddings.rank(root,query,[(k,v["text"]) for k,v in candidates.items()])
+    return [dict(candidates[k],matchType="semantic") for k in order[:limit]]
+
+
+def _semantic_allowed(root,query,secret):
+    # Expensive inference only for substantial queries, explicitly invoked
+    # search, and an installation that the user deliberately enabled.
+    return (root is not None and not _private(query,secret) and len(query.strip())>=8
+            and bool(words_for(query)[0]) and embeddings.status(root)["state"] in ("available","ready"))
+
+
+_NOTE_SEARCH = re.compile(r"^(?:(?:вспомни|напомни)[:, ]+(?:мне )?(?:(?:про|о|об) )?|(?:найди|поищи) в памяти[:, ]+(?:про )?)(.+)$",re.I)
+
+
+def _notes(con, text, secret,root=None):
     wanted,threshold=words_for(text)
     if not wanted: return []
     slots=",".join("(?,?,?)" for _ in wanted)
@@ -99,12 +132,15 @@ def _notes(con, text, secret):
     found = []
     for row in rows:
         item = _entry(row)
-        if fiction_text(item["text"]) and not wants_fiction(text):
+        if not _note_scope(item["text"],text):
             continue
         if not _private(item["text"],secret) and not _private(item["sourceTitle"] or "",secret):
             found.append(item)
             if len(found)==3:
                 break
+    request=_NOTE_SEARCH.fullmatch(text.strip().rstrip(".?!"))
+    if request and len(found)<3:
+        found.extend(_semantic_notes(con,request[1],secret,root,{r["memoryId"] for r in found},3-len(found)))
     return found
 
 
@@ -169,7 +205,7 @@ def _local_turn(row,fictional,secret,words):
                    f"Пользователь: {_excerpt(user,words)}\nТэнмиюка: {_excerpt(answer,words)}"}
 
 
-def _find_pairs(con,query,cid,zone,secret,local):
+def _find_pairs(con,query,cid,zone,secret,local,root=None):
     day,subject=date_filter(query)
     if day is False:
         return [],False
@@ -219,6 +255,30 @@ def _find_pairs(con,query,cid,zone,secret,local):
         turn["matchType"]="date" if not wanted else ("lexical" if direct==hits else "related")
         turn["sourceType"]="scene" if fictional else "conversation"
         result.append(turn)
+    if day is None and len(result)<maximum and _semantic_allowed(root,subject,secret):
+        exclude={r["assistantId"] for r in result}
+        sql="SELECT answer_id,fiction FROM history_pair_index WHERE fiction=?"
+        args=[int(wants_fiction(subject))]
+        if not local:
+            sql+=" AND previewable=1 AND cid<>?"
+            args.append(cid)
+        sql+=" ORDER BY answer_id DESC LIMIT ?"
+        rows=con.execute(sql,(*args,embeddings.MAX_DOCS))
+        turns,passages={},[]
+        for aid,fictional in rows:
+            if aid in exclude: continue
+            row=con.execute(_PAIR+" AND a.id=?",(aid,)).fetchone()
+            turn=_local_turn(row,fictional,secret,set()) if local else _render(row,cid,secret,fictional)
+            if turn is None: continue
+            # Reuse the same source/privacy gates, revalidate complete source
+            # texts first, then bound inference on both sides of the pair.
+            turns[aid]=dict(turn,localDate=_time(row[-1]).astimezone(zone).date().isoformat(),
+                            matchType="semantic",sourceType="scene" if fictional else "conversation")
+            passages.append((aid,row[4][:690]+"\n"+row[5][:690]))
+        order=embeddings.rank(root,subject,passages)
+        spare=maximum-len(result)
+        result.extend(turns[k] for k in order[:spare])
+        if len(order)>spare: return result,True
     return result,False
 
 
@@ -252,10 +312,10 @@ class Recall:
                 return result
             archive = parse_archive(text)
             if archive:
-                result["turns"],_ = _find_pairs(con,archive,cid,zone,secret,False)
+                result["turns"],_ = _find_pairs(con,archive,cid,zone,secret,False,self.db.path.parent.parent)
                 return result
             if not cue:
-                result["memories"] = _notes(con,text,secret)
+                result["memories"] = _notes(con,text,secret,self.db.path.parent.parent)
                 return result
             args = [cid]
             sql = _PAIR + " AND a.conversation_id<>?"
@@ -282,7 +342,7 @@ class Recall:
         if not query.strip() or _private(query,secret): return {"turns":[],"more":False}
         with self.db._connect() as con:
             con.execute("BEGIN")
-            turns,more=_find_pairs(con,query.strip(),"",timezone.utc,secret,True)
+            turns,more=_find_pairs(con,query.strip(),"",timezone.utc,secret,True,self.db.path.parent.parent)
         return {"turns":turns,"more":more}
 
     def context(self, refs, cid="", confirmed=False, secret=None):

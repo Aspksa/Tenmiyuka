@@ -16,10 +16,13 @@ from persona import SYSTEM_PROMPT
 from persona_reply import review_reply
 from dialogue_context import context_hint
 from scene_continuity import scene_hint
+from scene_checkpoints import SceneCheckpoints
+from memory_graph import graph as memory_graph
+from semantic_embeddings import status as semantic_status
 from experience import Experience
 from conversation_recall import Recall
 
-FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py", "web/index.html",
+FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py", "scene_checkpoints.py", "semantic_embeddings.py", "memory_graph.py", "web/index.html",
          "web/chat.js", "web/style.css", "Tenmiyuka.bat", "bootstrap/launch.ps1",
          "bootstrap/rescue.ps1", "bootstrap/runtime.ps1", "bootstrap/guard.ps1",
          "bootstrap/deps.py", "tools/build_recovery.py", "package.json", "package-lock.json",
@@ -69,6 +72,7 @@ class Chat:
         self.memory = Memory(database)
         self.experience = Experience(database)
         self.recall = Recall(database)
+        self.checkpoints = SceneCheckpoints(database)
 
     def source(self, name):
         if not isinstance(name, str) or name not in FILES:
@@ -162,10 +166,21 @@ class Chat:
         if not isinstance(cid, str) or len(cid) > 32:
             raise ChatError("Неверный диалог.")
         if route == "state":
-            return {"key": self.keys.mode(), "windows": os.name == "nt", "streaming": True,
+            return {"key": self.keys.mode(), "windows": os.name == "nt", "streaming": True, "checkpoints": True,
+                    "semantic": semantic_status(self.root),
                     "storageId": self.db.get_setting("storage.identity"),
                     "safe": self.safe, "offline": self.offline,
                     "chats": self.db.conversations(), "files": [p for p in FILES if (self.root / p).is_file()]}
+        if route == "memory-graph":
+            secret = None
+            if self.keys.mode() != "none":
+                try:
+                    secret = self.keys.get()
+                except (ChatError,OSError):
+                    pass
+            return memory_graph(self.db,secret=secret)
+        if route == "scene-checkpoint":
+            return self.checkpoints.preview(cid)
         if route == "history":
             return {"messages": self.db.messages(cid, include_ids=body.get("includeIds") is True)}
         if route == "request-progress":
@@ -176,7 +191,7 @@ class Chat:
             return draft_route(self, route, body)
         if route in ("memory-search", "memory-save", "memory-revoke"):
             secret = None
-            if route == "memory-save" and self.keys.mode() != "none":
+            if route in ("memory-save", "memory-search") and self.keys.mode() != "none":
                 try:
                     secret = self.keys.get()
                 except (ChatError, OSError):
@@ -199,7 +214,13 @@ class Chat:
                     pass
             if route == "history-search":
                 return self.recall.search_history(body.get("query", ""), secret=secret)
-            return self.recall.preview(body.get("text", ""), cid, body.get("offsetMinutes", 0), secret)
+            query = body.get("text", "")
+            result = self.recall.preview(query, cid, body.get("offsetMinutes", 0), secret)
+            if cid:
+                point = self.checkpoints.preview(cid,text=query).get("checkpoint")
+                if point:
+                    result["checkpoint"] = point
+            return result
         rid = fingerprint = None
         if route == "send" and "stream" in body:
             if type(body["stream"]) is not bool or (body["stream"] and "requestId" not in body):
@@ -266,6 +287,9 @@ class Chat:
         previous_context = self.recall.context(body.get("recall", []), cid, body.get("recallConfirmed") is True, secret=key)
         if previous_context:
             extra.append(previous_context)
+        checkpoint = self.checkpoints.context(body.get("checkpoint"),cid,confirmed=body.get("checkpointConfirmed") is True,text=text)
+        if checkpoint:
+            extra.append(checkpoint)
         context = "\n\n".join(extra)
         if len(context) > 48000:
             raise ChatError("Контекст длиннее 48 000 символов. Выберите меньше файлов.")

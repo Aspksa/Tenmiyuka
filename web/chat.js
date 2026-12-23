@@ -493,7 +493,7 @@ function queueHistorySearch(){
         const result=document.createElement('button');result.type='button';result.className='historyMatch';
         // Text content only: historical user/model content is never interpreted as HTML.
         const quote=document.createElement('span');quote.textContent=turn.text;result.append(quote);
-        if(['related','concept'].includes(turn.matchType))result.title='Приблизительное тематическое совпадение';
+        if(['related','concept','semantic'].includes(turn.matchType))result.title='Приблизительное тематическое или смысловое совпадение';
         else if(['lexical','exact'].includes(turn.matchType))result.title='Совпадение по словам';
         result.onclick=()=>{ $('history').close();run(()=>openThread(turn.conversationId,turn.userId)); };
         return result;
@@ -553,7 +553,12 @@ function localEvidence(data,hasManual) {
   for(const t of turns) if(typeof t?.text!=='string' || !t.text.trim() || typeof t.conversationId!=='string' ||
       !Number.isInteger(t.userId) || !Number.isInteger(t.assistantId) || typeof t.digest!=='string' || !t.digest)
     throw Error('Не удалось проверить прошлую реплику.');
-  return {notes,turns};
+  const checkpoint=data.checkpoint ?? null;
+  if(checkpoint!==null && (typeof checkpoint.text!=='string' || !checkpoint.text.trim() || checkpoint.conversationId!==current ||
+      !Number.isSafeInteger(checkpoint.firstMessageId) || !Number.isSafeInteger(checkpoint.lastMessageId) ||
+      !Number.isSafeInteger(checkpoint.version) || typeof checkpoint.digest!=='string' || !/^[0-9a-f]{64}$/.test(checkpoint.digest)))
+    throw Error('Не удалось проверить контрольную точку сцены.');
+  return {notes,turns,checkpoint};
 }
 $('sendForm').onsubmit = async event => {
   event.preventDefault();
@@ -573,12 +578,12 @@ $('sendForm').onsubmit = async event => {
       !draft?.requestId && (state.streaming===true && $('streamAnswer').checked)===stream && $('autoRecall').checked===enabled && $('project').checked===body.project &&
       JSON.stringify(files())===JSON.stringify(sources) &&
       JSON.stringify(memory()?.payload() || {})===JSON.stringify(manual) && (memory()?.preview() || '')===memoryPreview;
-    let notes=[],turns=[];
+    let notes=[],turns=[],checkpoint=null;
     if(enabled) {
       note('Подбираю контекст на этом компьютере…');
       try {
         const data=await request('recall-preview',{text,id:body.id,offsetMinutes});
-        ({notes,turns}=localEvidence(data,Boolean(manual.memory?.length)));
+        ({notes,turns,checkpoint}=localEvidence(data,Boolean(manual.memory?.length)));
       } catch(_) {
         note('Локальный подбор недоступен. Ничего не отправлено. Можно отключить подбор в разделе «Долгая память».');
         return;
@@ -589,11 +594,12 @@ $('sendForm').onsubmit = async event => {
     const summary='Сообщение и до 10 последних пар реплик текущего диалога. Модель: '+selected+
       '. Возможна оплата по тарифу.'+(body.project?' Включена диагностика проекта.':'')+
       (sources.length?' Также отправятся файлы целиком: '+sources.join(', ')+'.':'');
-    if(notes.length || turns.length) {
+    if(notes.length || turns.length || checkpoint) {
       const shown=[];
       if(memoryPreview) shown.push(['Вы выбрали вручную',memoryPreview]);
-      for(const n of notes) shown.push([n.kind==='lesson'?'Подобранный урок':'Подобранный факт',n.text]);
-      for(const t of turns) shown.push(['Фрагмент прошлого разговора',t.text]);
+      for(const n of notes) shown.push([n.matchType==='semantic'?'Приблизительно похожая запись':n.kind==='lesson'?'Подобранный урок':'Подобранный факт',n.text]);
+      for(const t of turns) shown.push([t.matchType==='semantic'?'Приблизительно похожий прошлый разговор':'Фрагмент прошлого разговора',t.text]);
+      if(checkpoint)shown.push(['Контрольная точка художественной сцены',checkpoint.text]);
       const choice=await confirmRecall(summary+' Для обычных сообщений разрешение действует до перезагрузки страницы; для подобранной памяти подтверждение требуется каждый раз.',shown);
       if(choice==='without') {
         $('autoRecall').checked=false;
@@ -612,6 +618,7 @@ $('sendForm').onsubmit = async event => {
     if(memoryPreview) Object.assign(body,manual);
     else if(notes.length) Object.assign(body,{memory:notes.map(({memoryId,version})=>({memoryId,version})),memoryConfirmed:true});
     if(turns.length) Object.assign(body,{recall:turns.map(({conversationId,userId,assistantId,digest})=>({conversationId,userId,assistantId,digest})),recallConfirmed:true});
+    if(checkpoint){const {conversationId,firstMessageId,lastMessageId,version,digest}=checkpoint;Object.assign(body,{checkpoint:{conversationId,firstMessageId,lastMessageId,version,digest},checkpointConfirmed:true});}
     const previous = {...draft};
     const rid = crypto.randomUUID();
     body.requestId = rid;

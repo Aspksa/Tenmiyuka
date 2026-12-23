@@ -8,9 +8,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PROTECTED = (
     "bootstrap/runtime.ps1", "bootstrap/launch.ps1", "bootstrap/rescue.ps1",
-    "bootstrap/deps.py", "main.py", "storage.py", "cloudru.py", "chat.py", "memory.py", "chat_drafts.py", "persona.py", "persona_reply.py", "dialogue_context.py", "experience.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py",
+    "bootstrap/deps.py", "main.py", "storage.py", "cloudru.py", "chat.py", "memory.py", "chat_drafts.py", "persona.py", "persona_reply.py", "dialogue_context.py", "experience.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py", "scene_checkpoints.py", "semantic_embeddings.py", "memory_graph.py",
     "web/index.html", "web/style.css", "web/chat.js", "web/memory.js",
-    "requirements.lock", "package.json", "package-lock.json",
+    "requirements.lock", "package.json", "package-lock.json", "tools/setup_local_embeddings.py",
 )
 
 def sha(data: bytes) -> str:

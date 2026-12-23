@@ -24,3 +24,7 @@ persona_reply.py -text
 conversation_recall.py -text
 scene_continuity.py -text
 local_retrieval.py -text
+scene_checkpoints.py -text
+semantic_embeddings.py -text
+memory_graph.py -text
+tools/setup_local_embeddings.py -text

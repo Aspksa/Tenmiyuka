@@ -188,3 +188,16 @@ dialog{background:#1b191a;border:1px solid #4b3b2b;border-radius:18px;box-shadow
 #messages article.assistant .bookProse{max-width:65ch;font:400 clamp(1.05rem,1rem + .35vw,1.22rem)/1.82 Georgia,"Times New Roman",serif;letter-spacing:normal}
 .bookSpeech{color:#f3e7d6}.bookThought{color:#decab1;font-style:italic}
 @media (forced-colors:active){.bookSpeech,.bookThought{color:CanvasText}}
+
+/* A quiet, local relationship map inside the existing memory panel. */
+#memoryGraph{margin:12px 0;border-top:1px solid var(--line);padding-top:6px;min-width:0}
+#memoryGraph .graphCanvas{min-width:0;max-width:100%;margin:8px 0;border-radius:12px;background:radial-gradient(circle,#b88e4a12,transparent 70%)}
+#memoryGraph svg{display:block;width:100%;height:auto;max-height:300px;stroke:none;fill:none}
+.memoryGraphNode{cursor:pointer;outline:none}.memoryGraphNode:focus-visible circle:first-child,.memoryGraphNode.chosen circle:first-child{stroke:#f5d6a7;stroke-width:3}.memoryGraphNode:focus-visible circle:nth-child(2){fill:#fff4db}
+#memoryGraph .graphDetail{min-width:0;overflow-wrap:anywhere;white-space:pre-wrap;padding:5px 0;font-size:13px;line-height:1.55}
+#memoryGraph .graphDetail p{color:var(--text);margin:7px 0}#memoryGraph .graphDetail small{color:var(--muted);display:block}
+#memoryGraph .graphDetail ul{padding-left:17px;margin:6px 0;font-size:12px;color:var(--muted)}
+@media (forced-colors:active){.memoryGraphNode circle{stroke:ButtonText}.memoryGraphNode:focus-visible circle:first-child{stroke:Highlight}}
+
+#sceneCheckpoint{margin:12px 0;border-top:1px solid var(--line);padding-top:6px;min-width:0}#sceneCheckpoint .checkpointText{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text);line-height:1.55}
+#memoryPanel .semanticInfo{font-size:11px;color:var(--muted);line-height:1.45;margin:7px 0}

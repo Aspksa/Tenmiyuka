@@ -12,6 +12,7 @@ from memory import MEMORY_MIGRATION
 from chat_drafts import DRAFT_MIGRATION
 from experience import EXPERIENCE_MIGRATION, GROWTH_MIGRATION, record_turn
 from local_retrieval import RETRIEVAL_MIGRATION, index_existing, index_pair, mark_index_pending, repair_pending
+from scene_checkpoints import CHECKPOINT_MIGRATION, record_checkpoint, backfill_checkpoints
 
 APP_ID = 0x544D594B  # TMYK
 MIGRATIONS = (
@@ -61,6 +62,7 @@ MIGRATIONS = (
     EXPERIENCE_MIGRATION,
     GROWTH_MIGRATION,
     RETRIEVAL_MIGRATION,
+    CHECKPOINT_MIGRATION,
 )
 VERSION = len(MIGRATIONS)
 
@@ -119,6 +121,7 @@ class Database:
         db.execute("SELECT answer_id,user_id,cid,fiction,previewable FROM history_pair_index LIMIT 0")
         db.execute("SELECT term,answer_id FROM history_term_index LIMIT 0")
         db.execute("SELECT answer_id,user_id FROM history_index_repairs LIMIT 0")
+        db.execute("SELECT cid,first_id,last_id,turn_count,version,epoch,state_json,events_json FROM scene_checkpoints LIMIT 0")
         row = db.execute("SELECT launches,created_utc,last_launch_utc FROM app_state WHERE id=1").fetchone()
         if row is None:
             raise StorageError("Missing application state.")
@@ -142,6 +145,8 @@ class Database:
                         db.execute(statement)
                     if MIGRATIONS[index] is RETRIEVAL_MIGRATION:
                         index_existing(db)
+                    if MIGRATIONS[index] is CHECKPOINT_MIGRATION:
+                        backfill_checkpoints(db)
                     db.execute(f"PRAGMA user_version={index + 1}")
                 if not existing:
                     db.execute(f"PRAGMA application_id={APP_ID}")
@@ -299,6 +304,16 @@ class Database:
                 print("Local history not indexed: " + type(exc).__name__, file=sys.stderr)
             finally:
                 db.execute("RELEASE history_index_turn")
+            # A checkpoint is derived from completed messages, not a second answer.
+            db.execute("SAVEPOINT scene_checkpoint_turn")
+            try:
+                record_checkpoint(db,cid,user_id,answer_id,text,answer,secret=secret)
+            except (ValueError,TypeError,sqlite3.Error) as exc:
+                db.execute("ROLLBACK TO scene_checkpoint_turn")
+                db.execute("DELETE FROM scene_checkpoints WHERE cid=?",(cid,))
+                print("Local scene checkpoint not recorded: " + type(exc).__name__, file=sys.stderr)
+            finally:
+                db.execute("RELEASE scene_checkpoint_turn")
             if request_id is not None:
                 if db.execute("""UPDATE chat_requests SET status='complete', answer_id=?
                     WHERE request_id=? AND owner=? AND status='pending'""",

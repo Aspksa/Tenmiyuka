@@ -270,11 +270,13 @@ _LENS = re.compile(r"(?:покажи|опиши|замедли) (?:реакци�
 _ASK = re.compile(r"(?:где (?:сейчас )?(?:ключ|фонарь|письмо|чашка|лента|книга)|у кого (?:сейчас )?(?:ключ|фонарь|письмо|чашка|лента|книга)|что на (?:мне|тебе|королеве)|что (?:стало с фонарем|изменилось в сцене))")
 
 
-def _stage(text, history):
-    state={}
-    events=deque(maxlen=4)
+def _stage(text, history, *, seed=None):
+    # A validated checkpoint may seed one locally committed turn. The ordinary
+    # cloud-bound scene hint below never opens or receives checkpoint state.
+    state=dict(seed[0]) if seed is not None else {}
+    events=deque(seed[1] if seed is not None else (),maxlen=4)
     empty_beats=0
-    active=False
+    active=seed is not None
     recent=[]
 
     def clear():
@@ -355,10 +357,8 @@ def has_active_scene(history):
     return _stage(None,history)[0]
 
 
-def scene_hint(text, history=()):
-    """Finite fictional anchors, or empty outside a clearly continuing scene."""
-    active,state,events=_stage(text,history)
-    if not active or not (state or events): return ""
+def anchor_labels(state,events):
+    """Render only validated, finite anchors (no raw user/model strings)."""
     labels=[]
     if "place" in state: labels.append("Место: "+state["place"]+".")
     for actor,who in (("user","Персонаж пользователя"),("assistant","Тэнмиюка")):
@@ -373,12 +373,20 @@ def scene_hint(text, history=()):
     setting=[v for k,v in state.items() if k.startswith("room:")]
     if setting: labels.append("Сейчас в кадре: "+"; ".join(setting)+".")
     if events: labels.append("Уже описано по порядку: "+"; ".join(events)+".")
+    return labels
+
+
+def scene_hint(text, history=()):
+    """Finite fictional anchors, or empty outside a clearly continuing scene."""
+    active,state,events=_stage(text,history)
+    if not active or not (state or events): return ""
+    labels=anchor_labels(state,events)
     signal=_line(text).rstrip(" .!?")
     if _READING.match(signal):
         labels.append("Пиши связной книжной прозой: абзац меняет положение дел, следующая реплика отвечает на это изменение. Не пересказывай начало и не добирай длину перечислением жестов.")
     if _LENS.fullmatch(signal):
         labels.append("Замедли только этот миг: выбери одну видимую реакцию самой королевы; вместо объяснения чужих мыслей оставь паузу для ответа.")
-    elif setting:
+    elif any(k.startswith("room:") for k in state):
         labels.append("Если свет или звук влияет на следующий поступок, используй одну из этих деталей, а не новый перечень декораций.")
     if not labels: return ""
     if any(k.startswith("item:") for k in state):
