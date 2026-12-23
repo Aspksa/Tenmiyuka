@@ -11,8 +11,19 @@ function Run-Check([string]$Project,[string[]]$Flags) {
 }
 try {
     [void][IO.Directory]::CreateDirectory($first)
-    foreach ($name in @('Tenmiyuka.bat','main.py','bootstrap','web','requirements.lock','package.json','package-lock.json')) {
-        Copy-Item -LiteralPath (Join-Path $root $name) -Destination $first -Recurse
+    foreach ($name in @('Tenmiyuka.bat','main.py','requirements.lock','package.json','package-lock.json')) {
+        [IO.File]::Copy((Join-Path $root $name),(Join-Path $first $name))
+    }
+    foreach ($directory in @('bootstrap','web')) {
+        [void][IO.Directory]::CreateDirectory((Join-Path $first $directory))
+        foreach ($file in Get-ChildItem -LiteralPath (Join-Path $root $directory) -File) {
+            [IO.File]::Copy($file.FullName,(Join-Path $first "$directory\$($file.Name)"))
+        }
+    }
+    foreach ($name in @('guard.ps1','guard-rescue.ps1')) {
+        $source=Join-Path $root "bootstrap\$name"
+        $copied=Join-Path $first "bootstrap\$name"
+        if ((Get-FileHash -LiteralPath $source).Hash -ne (Get-FileHash -LiteralPath $copied).Hash) { throw 'Test setup: copied guard hash mismatch' }
     }
     Push-Location $testRoot
     try {
