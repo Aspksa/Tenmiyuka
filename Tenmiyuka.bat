@@ -8,6 +8,7 @@ set "TENMIYUKA_OFFLINE=0"
 set "TENMIYUKA_SAFE_MODE=0"
 set "TENMIYUKA_GUARD_SHA=d54d174cf019459eb9dcb974e5b3472d2c46b489eacba694f5edb0ee33aeb684"
 set "TENMIYUKA_RECOVERY_SHA=04311fdc6c2cf2dbb4ba1fdeb6356745c22c4ae99bd7b62be0f4920da949efb4"
+set "TENMIYUKA_BOOT_ROOT=%~dp0"
 :args
 if "%~1"=="" goto start
 if /i "%~1"=="-CheckOnly" set "TENMIYUKA_CHECK_ONLY=1"
@@ -15,10 +16,9 @@ if /i "%~1"=="-ForcePortable" set "TENMIYUKA_FORCE_PORTABLE=1"
 if /i "%~1"=="-Offline" set "TENMIYUKA_OFFLINE=1"
 if /i "%~1"=="-SafeMode" set "TENMIYUKA_SAFE_MODE=1"
 if /i "%~1"=="-NoBrowser" set "TENMIYUKA_NO_BROWSER=1"
-shift
+shift /1
 goto args
 :start
-set "TENMIYUKA_BOOT_ROOT=%~dp0"
 set "PUSHED=0"
 pushd "%TENMIYUKA_BOOT_ROOT%" >nul 2>nul
 if errorlevel 1 goto launch
