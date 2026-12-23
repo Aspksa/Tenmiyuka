@@ -117,6 +117,24 @@ _CEREMONY = re.compile(r"^\*(?:Я )?(?:склоняю голову в (?:при�
                        r"(?P<greeting>(?:привет|доброе утро|добрый день|добрый вечер|здравствуй)\b[^*\n]{0,120})$",re.I)
 
 
+def _dedup_scene_paragraphs(answer):
+    # Only for a request for a prose/dialogue alternation. Keep quoted speech,
+    # verse, formatting, deliberate short repetition and all original separators.
+    if len(answer)>24000 or "\n\n" not in answer:
+        return answer
+    parts=re.split(r"(\n[ \t]*\n)",answer)
+    out=[parts[0]]
+    previous=parts[0]
+    for sep,paragraph in zip(parts[1::2],parts[2::2]):
+        prose=(70<=len(paragraph)<=1400 and
+               re.fullmatch(r"[А-ЯЁ][а-яА-ЯёЁ ,:;.!?…—–-]+[.!?…]",paragraph) and
+               len(paragraph.split())>=9)
+        if not (prose and paragraph==previous):
+            out.extend((sep,paragraph))
+        previous=paragraph
+    return "".join(out)
+
+
 def review_reply(question: str, answer: str, history=()) -> str:
     """Return original answer unless a narrow, verified persona mismatch applies."""
     if not isinstance(question, str) or not isinstance(answer, str) or len(question) > 160:
@@ -127,6 +145,10 @@ def review_reply(question: str, answer: str, history=()) -> str:
     q = re.sub(r"^тэнмиюка[, ]+", "", q, count=1)
     if _LITERAL.search(question):
         return answer
+    if q in ("сначала реплика, затем проза","сначала проза, затем короткий диалог"):
+        from scene_continuity import has_active_scene
+        if has_active_scene(history):
+            return _dedup_scene_paragraphs(answer)
     if _CASUAL_HELLO.fullmatch(q) and scene_intent("Дальше",history)!="continue":
         if greeting:=_CEREMONY.fullmatch(answer.strip()):
             return greeting["greeting"]

@@ -257,6 +257,106 @@ def _descriptive(clause):
         return facet,slot if one else slot+":"+obj,obj
     return None
 
+# Local literary motifs. Every fact must be explicitly narrated and approved;
+# in particular, transferring a key is not a meter of affection or real trust.
+PRIVATE_LABELS={
+    "public-private":"При дворе и наедине","pride-choice":"Гордость в поступках",
+    "court-tastes":"Одежда, украшения и атмосфера","object-memory":"Память вещей",
+    "story-writing":"Письма и дневники","trust-episode":"Эпизоды доверия",
+    "care-action":"Забота в поступках","shared-episode":"Подарки, прогулки и разговоры",
+    "shy-pride":"Смущение за гордостью","reconciliation":"Разногласия и примирения",
+    "story-language":"Свои фразы и обычаи",
+}
+LABELS.update(PRIVATE_LABELS)
+_CLOTH=set("плащ шаль ленту платье камзол мантию перчатки шарф жилет".split())
+_JEWEL=set("брошь кольцо подвеску браслет серьги ожерелье диадему булавку".split())
+_AMBIENCE=set("свет сумрак полумрак тишину полутень прохладу перезвон шелест".split())
+_DYN+=tuple((start,"court-tastes",slot,heads,False) for start,slot,heads in (
+    ("любит носить ","dress",_CLOTH),("предпочитает носить ","dress",_CLOTH),
+    ("из украшений выбирает ","jewel",_JEWEL),("из украшений предпочитает ","jewel",_JEWEL),
+    ("в своих покоях любит ","room",_AMBIENCE),("во дворце предпочитает ","room",_AMBIENCE),
+))
+# Only one of the dress/jewelry predicates is tried for each unambiguous prefix.
+_DYN+= (("предпочитает из украшений ","court-tastes","jewel",_JEWEL,False),)
+_PEERS={"подруге":"подруга","сестре":"сестра","наставнице":"наставница",
+        "с подругой":"подруга","с сестрой":"сестра","с наставницей":"наставница"}
+_VERSES=("горел фонарь","стоял туман","шумел дождь","звучала флейта","мерцали огни","светились окна",
+         "горели свечи","стихал ветер","звенели колокола","таял снег","цвели ирисы","погас последний огонь")
+_PLACES=("в саду","у башни","за рекой","над рекой","на пристани","на площади","у маяка",
+         "в галерее","на балконе","в долине","в библиотеке")
+_TIMES=("до рассвета","после совета","вечером","вчера","сегодня","на рассвете","весной","в тот вечер","на закате")
+_VERSE=re.compile(r"(?:"+_alt(_TIMES)+r" )?"+_alt(_PLACES)+r" "+_alt(_VERSES))
+_FIRST_PERSON=re.compile(r"(?:я )?"+_alt(("оставила","нашла","спрятала","сберегла","нарисовала"))+
+                         r" "+_alt(("карту","веточку вереска","кольцо","письмо","план дороги","фонарь","цветок"))+
+                         r"(?: "+_alt(_PLACES)+r")?")
+_DOC=re.compile(r"(написала в письме(?: подруге| сестре| наставнице)?|написала письмо (?:подруге|сестре|наставнице)|"
+                r"записала в дневнике|сделала запись в дневнике): (.+)")
+# Reusable actions/people/objects, not hardcoded entire author turns.
+_TO=_alt(("подруге","сестре","наставнице"))
+_WITH=_alt(("с подругой","с сестрой","с наставницей"))
+_ACTS=(
+ ("public-private","двор",r"при дворе "+_alt(("говорит скупо","говорит сдержанно","не снимает корону","держится прямо"))+
+  r",? а наедине "+_alt(("смеется без оглядки","шутит за чаем","говорит мягче","снимает корону","любит молчать"))),
+ ("pride-choice","выбор",r"из гордости "+_alt(("сама несет фонарь","сама попросила слова","вернула одолженный плащ","отказалась от почетного места","сама признала ошибку"))),
+ ("revealed-trait","постепенность",r"(?:лишь со временем|только после нескольких встреч) "+
+  _alt(("решилась запеть при подруге","показала подруге свои рисунки","начала смеяться при свидетелях","стала делиться сомнениями с сестрой"))),
+ ("object-memory","связь",r"глядя на (?P<object>"+_alt(("старый медальон","брошь","серебряное кольцо","засушенный лист","письмо","фонарь"))+
+  r"),? вспоминает (?P<recall>"+_alt(("прогулку в саду","тот вечер у моря","первый совет","разговор в библиотеке","первый бал","свою наставницу"))+r")"),
+ ("trust-episode","доверие",r"доверила (?P<peer>"+_TO+r") (?:"+_alt(("план библиотеки","свою карту","письмо для совета","свой дневник","хранить печать совета","выбор дороги"))+r")"),
+ ("trust-episode","граница",r"пока не решилась доверить (?P<peer>"+_TO+r") "+_alt(("план библиотеки","свою карту","свой дневник"))),
+ ("care-action","забота",r"(?:молча )?(?:"+_alt(("принесла","оставила","подала"))+r") (?P<peer>"+_TO+r") "+_alt(("теплый плед","чашку чая","сухой плащ","зажженный фонарь","воду"))),
+ ("shared-episode","подарок",r"подарила (?P<peer>"+_TO+r") "+_alt(("брошь","серебряное кольцо","фонарь","карту островов","книгу о море","веточку вереска"))),
+ ("shared-episode","прогулка",r"гуляла (?P<peer>"+_WITH+r") "+_alt(("в саду","у реки","по набережной","по старой галерее","под дождем"))),
+ ("shared-episode","разговор",r"говорила (?P<peer>"+_WITH+r") "+_alt(("о дороге","о детстве","о первом совете","о море","о старом письме"))),
+ ("shy-pride","смущение",r"смутилась,? но "+_alt(("поправила корону","не отвела взгляда","выпрямила спину","продолжила спор","спрятала улыбку за чашкой"))),
+ ("reconciliation","разногласие",r"поспорила (?P<peer>"+_WITH+r") "+_alt(("о карте","о дороге","из-за письма","о решении совета"))),
+ ("reconciliation","примирение",r"после спора "+_alt(("первой протянула руку","первой предложила чай","вернула письмо","принесла извинения"))+r" (?P<peer>"+_TO+r")"),
+ ("story-language","обычай",r"(?:по обычаю (?:после совета|перед дорогой|на прощание) "+
+  _alt(("оставляет фонарь у двери","зажигает две свечи","рисует звезду на карте","завязывает ленту на ветке"))+
+  r"|завела обычай (?:после совета|перед дорогой|на прощание) "+
+  _alt(("оставлять фонарь у двери","зажигать две свечи","рисовать звезду на карте","завязывать ленту на ветке"))+r")"),
+)
+_ACTS=tuple((f,k,re.compile(body)) for f,k,body in _ACTS)
+def _episode(clause):
+    for facet,kind,rx in _ACTS:
+        if m:=rx.fullmatch(clause):
+            peer=_PEERS.get(m.groupdict().get("peer"),"")
+            return facet,kind,peer,m.groupdict()
+    return None
+
+_MOTTO=re.compile(r"называет (?:"+_alt(("огни на берегу","первый снег","вечерний чай","стук дождя","прогулку на рассвете"))+
+                  r") (?:своим выражением|по-своему): ("+_alt(("тихая","лунная","серебряная","янтарная","звездная"))+
+                  r") ("+_alt(("дорога","песня","пауза","весточка","мелодия","нить","тропа"))+r")")
+def _private_descriptor(clause):
+    if doc:=_DOC.fullmatch(clause):
+        lines=re.split(r"[.;] +",doc[2])
+        if len(lines)<=2 and all(_VERSE.fullmatch(line) or _FIRST_PERSON.fullmatch(line) for line in lines):
+            return "story-writing","page:"+clause,clause
+    if _MOTTO.fullmatch(clause):return "story-language","words:"+clause,clause
+    if e:=_episode(clause):return e[0],e[1]+":"+clause,clause
+    return None
+
+def subkind(parsed):
+    if not parsed:return None
+    facet,slot,clause=parsed
+    if facet=="story-writing":return "diary" if "в дневнике:" in clause else "letter"
+    if facet=="court-tastes":return slot.split(":",1)[0]
+    if facet=="story-language":return "phrase" if slot.startswith("words:") else "custom"
+    if facet=="shared-episode" and (episode:=_episode(clause)):return episode[1]
+    return None
+
+# Seed the same public vocabulary of canonical examples as the earlier facets.
+# Every example is also a member of its productive grammar (same slot/value),
+# so direct and alternate author frames cannot form duplicate observations.
+for _example in (
+    "при дворе держится прямо, а наедине говорит мягче","из гордости вернула одолженный плащ",
+    "любит носить дорожный плащ","глядя на старый медальон, вспоминает свою наставницу",
+    "записала в дневнике: вечером у маяка стихал ветер","доверила наставнице свою карту",
+    "молча подала сестре воду","гуляла с подругой под дождем","смутилась, но поправила корону",
+    "поспорила с сестрой о дороге","по обычаю перед дорогой зажигает две свечи",
+):
+    _ATOMS[_example]=_private_descriptor(_example) or _descriptive(_example)
+
 def descriptor(normalized):
     """(facet, slot, value); only exact author's statement, never a question."""
     if not isinstance(normalized,str) or len(normalized)>240:return None
@@ -272,12 +372,13 @@ def descriptor(normalized):
         clause=match[1]
         if not clause.startswith(("мечтает ","хочет ","стремится ","считает ","любит ","связывает ",
                                   "больше всего любит ","интересуется ","держит ","не нарушает ","может ",
-                                  "должна ","после ","видит ","бережет ","бережно ","особенно ")):return None
+                                  "должна ","после ","видит ","бережет ","бережно ","особенно ",
+                                  "предпочитает ","из украшений ","во дворце ","в своих покоях ","при дворе ","глядя на ","называет ","по обычаю ")):return None
     else:return None
     # Narrow optional adverbs; same proposition has the same slot. Preserve
     # the complete original phrase and punctuation in storage and display.
     clause=re.sub(r"^мечтает (?:когда-нибудь |однажды )","мечтает ",clause)
-    return _ATOMS.get(clause) or _soul_descriptor(clause) or _descriptive(clause)
+    return _ATOMS.get(clause) or _soul_descriptor(clause) or _private_descriptor(clause) or _descriptive(clause)
 
 
 def _life_stage(quote):
@@ -318,6 +419,14 @@ def biography(con,cid="",secret=None):
         if not facet:continue
         entry=dict(facet=facet,label=LABELS[facet],text=quote,status="confirmed",
                     conversationId=tid,messageId=mid,memoryId=nid,version=version,observedAt=utc,lifeStage=_life_stage(quote))
+        if parsed and facet=="story-writing":
+            entry["writing"]={"kind":subkind(parsed),
+                              "body":quote.rsplit(":",1)[1].strip()}
+        if parsed and facet in PRIVATE_LABELS and (observed:=_episode(parsed[2])):
+            _,kind,peer,parts=observed
+            entry["episode"]={"kind":kind,"subject":peer or "Тэнмиюка"}
+            if facet=="object-memory":
+                entry["objectMemory"]={"object":parts["object"],"recall":parts["recall"]}
         if parsed and facet=="past-mystery":
             label,stage=_MYSTERIES[parsed[2]]
             entry["mystery"]={"thread":label,"stage":stage}
@@ -337,5 +446,18 @@ def biography(con,cid="",secret=None):
                 entry["sceneSource"]=dict(conversationId=tid,messageId=i,memoryId=k,version=v)
         if fields:entry["decision"]=fields
         result.append(entry)
+    # Sequence of explicit episodes, never a confidence/affection score. The
+    # order is that of authorship, not a fictional date. Group by same chat
+    # AND named participant, so an episode with the sister cannot explain a
+    # different person's trust, even in the same story. All rows have already
+    # passed the exact current receipt, source privacy and version checks.
+    prior={}
+    for entry in reversed(result):
+        if entry["facet"] not in {"trust-episode","reconciliation"}:continue
+        episode=entry["episode"]
+        key=(entry["conversationId"],entry["facet"],episode["subject"])
+        if key in prior:
+            episode["previousSource"]=prior[key]
+        prior[key]={k:entry[k] for k in ("conversationId","messageId","memoryId","version")}
     # Dates refer to authorship of the source, not a calendar date in fiction.
     return dict(entries=result[:24],limited=len(rows)>96 or len(result)>24)

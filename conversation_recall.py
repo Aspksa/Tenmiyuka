@@ -89,6 +89,22 @@ _BIO_CUES={
     "cherished-memory":r"(?:какими (?:воспоминаниями ты дорожишь|воспоминаниями дорожит тэнмиюка)|какие воспоминания (?:тебе дороги|дороги тэнмиюке)|расскажи о дорогих тебе воспоминаниях в нашей истории)",
 
 }
+# Only explicit literary questions may suggest these source-backed notes.
+# Asking a real person to send a letter, discussing fashion for work or asking
+# "ты мне доверяешь?" are not requests to retrieve fictional relationship history.
+_BIO_CUES.update({
+    "public-private":r"(?:чем тэнмиюка отличается при дворе и наедине|как тэнмиюка ведет себя (?:при дворе и наедине|наедине))",
+    "pride-choice":r"(?:как проявляется гордость тэнмиюки|в каких поступках видна гордость тэнмиюки)",
+    "court-tastes":r"(?:какую одежду (?:любит|предпочитает) тэнмиюка|какие украшения носит тэнмиюка|какую атмосферу любит тэнмиюка во дворце)",
+    "object-memory":r"(?:с какими вещами связаны воспоминания тэнмиюки|какие вещи дороги тэнмиюке в нашей истории)",
+    "story-writing":r"(?:покажи (?:письма и дневники|письма|дневник) тэнмиюки|что написала тэнмиюка в (?:письме|дневнике))",
+    "trust-episode":r"(?:как менялось доверие тэнмиюки в нашей истории|кому тэнмиюка доверилась в нашей истории)",
+    "care-action":r"(?:как тэнмиюка проявляет заботу в нашей истории|как проявляется нежность тэнмиюки)",
+    "shared-episode":r"(?:какие (?:подарки|прогулки|разговоры) были у тэнмиюки в нашей истории|какие общие эпизоды помнит тэнмиюка)",
+    "shy-pride":r"(?:как тэнмиюка скрывает смущение|как тэнмиюка повела себя когда смутилась)",
+    "reconciliation":r"(?:как тэнмиюка помирилась в нашей истории|какие разногласия были у тэнмиюки)",
+    "story-language":r"(?:какие свои выражения у тэнмиюки|какие (?:свои фразы|обычаи) есть у тэнмиюки в нашей истории)",
+})
 _BIO_FACETS=frozenset({"biography","childhood","coming-of-age","formative","milestone"})
 
 
@@ -98,6 +114,19 @@ def _facet_cue(s):
         # No unnamed "какие принципы?" without an explicit person.
         if re.fullmatch(pattern,s) and re.search(r"тэнмиюк|\b(?:твои|тебя|своих)\b",s):
             return "queen:"+facet
+    for cue,pattern in {
+        "story-writing/letter":r"(?:покажи письма тэнмиюки|что написала тэнмиюка в письме)",
+        "story-writing/diary":r"(?:покажи дневник тэнмиюки|что написала тэнмиюка в дневнике)",
+        "court-tastes/dress":r"какую одежду (?:любит|предпочитает) тэнмиюка",
+        "court-tastes/jewel":r"какие украшения носит тэнмиюка",
+        "court-tastes/room":r"какую атмосферу любит тэнмиюка во дворце",
+        "shared-episode/подарок":r"какие подарки были у тэнмиюки в нашей истории",
+        "shared-episode/прогулка":r"какие прогулки были у тэнмиюки в нашей истории",
+        "shared-episode/разговор":r"какие разговоры были у тэнмиюки в нашей истории",
+        "story-language/phrase":r"(?:какие свои выражения у тэнмиюки|какие свои фразы есть у тэнмиюки в нашей истории)",
+        "story-language/custom":r"какие обычаи есть у тэнмиюки в нашей истории",
+    }.items():
+        if re.fullmatch(pattern,s):return "queen:"+cue
     for facet,pattern in _BIO_CUES.items():
         if re.fullmatch(pattern,s):
             return "queen:"+facet
@@ -348,7 +377,9 @@ def _reviewed_notes(con, cue, secret):
 
 
 def _queen_notes(con,facet,secret):
-    from experience import character_facet
+    from experience import character_facet,_norm
+    from queen_biography import descriptor,subkind
+    facet,_,specific=facet.partition("/")
     # Decode the same finite author/proposal+endorsement forms used by experience;
     # neither a manually titled note nor the model's suggestion is proof of a trait.
     rows=con.execute("""SELECT n.id,e.quote,e.prior_quote FROM experience_candidates e
@@ -359,6 +390,7 @@ def _queen_notes(con,facet,secret):
     found=[]
     for key,quote,prior in rows:
         actual=character_facet(quote,prior)
+        if specific and subkind(descriptor(_norm(quote)))!=specific:continue
         if not (actual in _BIO_FACETS if facet=="life" else actual==facet):
             continue
         row=con.execute(NOTES+" WHERE n.id=?",(key,)).fetchone()

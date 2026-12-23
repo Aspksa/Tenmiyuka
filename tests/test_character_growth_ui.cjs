@@ -13,7 +13,9 @@ const confirmedBio={facet:'childhood',label:'Детство',text:'В детст
 evolution.profile.compass=[{label:'Честность',text:'Сохраняет правду даже в споре.'}];
 const mystery={...confirmedBio,facet:'past-mystery',text:'Кто оставил письмо в башне?',messageId:14,mystery:{thread:'Письмо в башне',stage:'question'}};
 const symbolic={...confirmedBio,facet:'tail-symbolism',text:'Тридцать хвостов — символ долга.',messageId:15};
-evolution.profile.biography={entries:[confirmedBio,mystery,symbolic,{...confirmedBio,facet:'dream',text:'Непринятая мечта',status:'pending'}],limited:false};
+const diaryPage={...confirmedBio,facet:'story-writing',messageId:16,text:'По замыслу Тэнмиюка записала в дневнике: До рассвета в саду горел фонарь.',writing:{kind:'diary',body:'До рассвета в саду горел фонарь. <img src=bad>'}};
+const relationship={...confirmedBio,facet:'trust-episode',messageId:17,text:'В нашей истории Тэнмиюка доверила подруге свою карту.',episode:{subject:'подруга',kind:'доверие',previousSource:{conversationId:cid,messageId:13,memoryId:trait,version:1}}};
+evolution.profile.biography={entries:[confirmedBio,mystery,symbolic,diaryPage,relationship,{...confirmedBio,facet:'dream',text:'Непринятая мечта',status:'pending'}],limited:false};
 const changeSource={...source,status:'confirmed',memoryId:trait,version:2};
 const secondSource={...changeSource,messageId:21};
 evolution.profile.development={
@@ -70,6 +72,11 @@ async function test(browser,width){
  // The chart never calls history/search/send. Empty dates remain gaps rather than zero quality.
  const soul=page.locator('[data-growth=soul]');
  assert(await soul.getByText('Кодекс и внутренний мир',{exact:true}).isVisible());
+ assert(await soul.getByText('Письма, дневники и вещи',{exact:true}).isVisible());
+ assert.equal(await soul.locator('.soulWriting').textContent(),diaryPage.writing.body);
+ assert(await soul.getByText('Отношения в художественной истории',{exact:true}).isVisible());
+ assert(await soul.getByText('Ранее подтверждённый эпизод · №13',{exact:true}).isVisible());
+
  assert(await soul.getByText('Письмо в башне · Вопрос открыт',{exact:true}).isVisible());
  assert(await soul.getByText(symbolic.text,{exact:true}).isVisible());
  assert(await soul.getByText('Летопись перемен',{exact:true}).isVisible());

@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import json
+import re
 from pathlib import Path
 import sqlite3
 import sys
@@ -77,6 +78,20 @@ MIGRATIONS = (
     HABIT_SOURCE_MIGRATION,
     SCOPE_REPAIR_MIGRATION,
     ("ALTER TABLE chat_requests ADD COLUMN rejection_code INTEGER CHECK(rejection_code IN (400,401,402,403,404,422,429))",),
+    (
+        """CREATE TABLE scene_bookmarks (
+            answer_id INTEGER PRIMARY KEY REFERENCES history_pair_index(answer_id) ON DELETE CASCADE,
+            cid TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE
+        )""",
+        "CREATE INDEX scene_bookmarks_chat ON scene_bookmarks(cid,answer_id)",
+        """CREATE TRIGGER scene_bookmark_scope AFTER UPDATE OF fiction,user_id,cid ON history_pair_index
+            WHEN NEW.fiction<>OLD.fiction OR NEW.user_id<>OLD.user_id OR NEW.cid<>OLD.cid
+            BEGIN DELETE FROM scene_bookmarks WHERE answer_id=OLD.answer_id; END""",
+        """CREATE TRIGGER scene_bookmark_model AFTER UPDATE OF model ON messages WHEN NEW.model<>OLD.model BEGIN
+            DELETE FROM scene_bookmarks WHERE answer_id=OLD.id OR answer_id IN
+               (SELECT answer_id FROM history_pair_index WHERE user_id=OLD.id);
+        END""",
+    ),
 )
 VERSION = len(MIGRATIONS)
 
@@ -127,6 +142,7 @@ class Database:
         db.execute("SELECT key,value_json,updated_utc FROM settings LIMIT 0")
         db.execute("SELECT conversation_id,role,content,model FROM messages LIMIT 0")
         db.execute("SELECT id,title,updated_utc FROM conversations LIMIT 0")
+        db.execute("SELECT answer_id,cid FROM scene_bookmarks LIMIT 0")
         db.execute("SELECT request_id,fingerprint,owner,status,answer_id,rejection_code FROM chat_requests LIMIT 0")
         db.execute("SELECT id,version,kind,text,source_id,updated_utc FROM memory_notes LIMIT 0")
         db.execute("SELECT word,note_id FROM memory_words LIMIT 0")
@@ -267,7 +283,84 @@ class Database:
                                ORDER BY id DESC LIMIT ?""", (cid, limit or -1)).fetchall()
             return [dict({"role": role, "content": content, "model": model}, **({"messageId": mid} if include_ids else {})) for role,content,model,mid in reversed(rows)]
 
-    def history_page(self, cid, limit, *, before=None, after=None, around=None, include_ids=False):
+    # The only stored bookmark fields are the foreign keys. Do not copy prose or
+    # create any memory, feedback, vector, lesson or request on a bookmark tap.
+    _SCENE_SOURCE = """ JOIN messages a ON a.id=h.answer_id AND a.conversation_id=h.cid AND a.role='assistant'
+        JOIN messages u ON u.id=h.user_id AND u.conversation_id=h.cid AND u.role='user' AND u.model=a.model
+        AND u.id=(SELECT max(p.id) FROM messages p WHERE p.conversation_id=h.cid AND p.id<a.id)
+        JOIN conversations c ON c.id=h.cid """
+    _SCENE_FIELDS = """h.answer_id,h.cid,c.title,u.content,a.content,
+        EXISTS(SELECT 1 FROM history_pair_index old JOIN messages oa ON oa.id=old.answer_id AND oa.model=a.model
+            WHERE old.answer_id=(SELECT max(prev.id) FROM messages prev WHERE prev.conversation_id=h.cid AND prev.id<u.id)
+              AND old.fiction=1 AND old.cid=h.cid)"""
+
+    # Reader's explicit author slate, not a quoted example or an instruction
+    # merely containing the word "сцена". Require the entire prompt to match.
+    _SCENE_SLATE = re.compile(
+        r"сцена[ \t]*[:：][ \t]*(?:в саду|в библиотеке|в тронном зале|в кузне|в покоях|на площади|в деревне)[.!]?"
+        r"(?:[ \t]*\r?\n[ \t]*(?:время сцены|время в сцене)[ \t]*[:：][ \t]*"
+        r"(?:утро|день|вечер|ночь|рассвет|закат|(?:[01]\d|2[0-3]):[0-5]\d)[.!]?)?", re.I)
+
+    @staticmethod
+    def _scene_visible(row, secret):
+        from local_retrieval import _private, fiction_text
+        from dialogue_context import _scene_follow, _user_cue, scene_intent
+        _,_,title,user,answer,previous=row[:6]
+        if any(_private(value,secret) for value in (title,user,answer)): return False
+        mode=scene_intent(user)
+        if mode=="stop": return False
+        # A model spontaneously narrating on an ordinary question isn't a
+        # user-authored scene. A clear continuation must follow a fictional pair.
+        return (mode=="start" or bool(Database._SCENE_SLATE.fullmatch(user.strip())) or fiction_text(user) or
+                previous and _scene_follow(_user_cue(user)) and _user_cue(user) not in {"да","нет","угу","ну"})
+
+    @classmethod
+    def _scene_flags(cls, db, cid, messages, secret):
+        ids=[m["messageId"] for m in messages if m["role"]=="assistant" and "messageId" in m]
+        if not ids: return
+        sql=("SELECT "+cls._SCENE_FIELDS+", b.answer_id FROM history_pair_index h "+cls._SCENE_SOURCE+
+             " LEFT JOIN scene_bookmarks b ON b.answer_id=h.answer_id AND b.cid=h.cid WHERE h.fiction=1 AND h.cid=? AND h.answer_id IN ("+
+             ",".join("?" for _ in ids)+")")
+        flags={row[0]:row[6] is not None for row in db.execute(sql,(cid,*ids)) if cls._scene_visible(row,secret)}
+        for m in messages:
+            if m.get("messageId") in flags:
+                m.update(sceneBookmarkable=True,sceneBookmarked=flags[m["messageId"]])
+
+    def scene_bookmark(self,cid,mid,marked,secret=None):
+        with self._write() as db:
+            if marked:
+                sql="SELECT "+self._SCENE_FIELDS+" FROM history_pair_index h "+self._SCENE_SOURCE+" WHERE h.answer_id=? AND h.cid=? AND h.fiction=1"
+                row=db.execute(sql,(mid,cid)).fetchone()
+                if not row or not self._scene_visible(row,secret):raise KeyError("Unknown scene")
+                db.execute("INSERT INTO scene_bookmarks(answer_id,cid) VALUES (?,?) ON CONFLICT(answer_id) DO NOTHING",(mid,cid))
+            else:
+                db.execute("DELETE FROM scene_bookmarks WHERE answer_id=? AND cid=?",(mid,cid))
+        return {"conversationId":cid,"messageId":mid,"marked":marked}
+
+    def scene_bookmarks(self,cid,limit,before=None,secret=None):
+        # Keyset scan with a cap even where titles have become private. A page
+        # may be empty but still supply a cursor past the discarded rows.
+        scan=max(32,limit*2)
+        args=[]; clauses=["h.fiction=1"]
+        if cid:clauses.append("b.cid=?");args.append(cid)
+        if before is not None:clauses.append("b.answer_id<?");args.append(before)
+        sql=("SELECT "+self._SCENE_FIELDS+" FROM scene_bookmarks b JOIN history_pair_index h ON h.answer_id=b.answer_id AND h.cid=b.cid "+
+             self._SCENE_SOURCE+" WHERE "+" AND ".join(clauses)+" ORDER BY b.answer_id DESC LIMIT ?")
+        with self._connect() as db:
+            rows=db.execute(sql,(*args,scan+1)).fetchall()
+        entries=[];cursor=None;more=False
+        for row in rows[:scan]:
+            if self._scene_visible(row,secret):
+                if len(entries)==limit:
+                    more=True;break
+                aid,tid,title,_,answer,_=row
+                line=answer.strip().split("\n",1)[0].strip()
+                entries.append({"conversationId":tid,"messageId":aid,"title":title,"sceneTitle":line[:72]+("…" if len(line)>72 else "")})
+            cursor=row[0]
+        more=more or len(rows)>scan
+        return {"entries":entries,"more":more,"nextBeforeId":cursor if more else None}
+
+    def history_page(self, cid, limit, *, before=None, after=None, around=None, include_ids=False, scene_marks=False, secret=None):
         """Stable keyset windows. A source from another thread never resolves here."""
         with self._connect() as db:
             db.execute("BEGIN")
@@ -287,20 +380,24 @@ class Database:
                 rows = db.execute(select+" ORDER BY id DESC LIMIT ?",(cid,limit)).fetchall()[::-1]
             older = rows[0][0] if rows and db.execute("SELECT 1 FROM messages WHERE conversation_id=? AND id<? LIMIT 1",(cid,rows[0][0])).fetchone() else None
             newer = rows[-1][0] if rows and db.execute("SELECT 1 FROM messages WHERE conversation_id=? AND id>? LIMIT 1",(cid,rows[-1][0])).fetchone() else None
-            return {"messages":[dict(role=r,content=c,model=m,**({"messageId":i} if include_ids else {})) for i,r,c,m in rows],
-                    "hasMore":older is not None,"nextBeforeId":older,"nextAfterId":newer}
+            entries=[dict(role=r,content=c,model=m,**({"messageId":i} if include_ids else {})) for i,r,c,m in rows]
+            if scene_marks and include_ids:self._scene_flags(db,cid,entries,secret)
+            return {"messages":entries,"hasMore":older is not None,"nextBeforeId":older,"nextAfterId":newer}
 
-    def request_turn(self, rid):
+    def request_turn(self, rid, *, scene_marks=False,secret=None):
         """Exact pair for this durable request, even after later turns and restarts."""
         with self._connect() as db:
-            rows=db.execute("""SELECT m.id,m.role,m.content,m.model FROM chat_requests r
+            db.execute("BEGIN")
+            rows=db.execute("""SELECT m.id,m.role,m.content,m.model,m.conversation_id FROM chat_requests r
                 JOIN messages a ON a.id=r.answer_id JOIN messages m ON m.conversation_id=a.conversation_id
                 AND m.id<=a.id WHERE r.request_id=? AND r.status='complete'
                 ORDER BY m.id DESC LIMIT 3""",(rid,)).fetchall()
             if len(rows)<2 or rows[0][1]!="assistant" or rows[1][1]!="user": return None
             def entry(row):
                 return {"messageId":row[0],"role":row[1],"content":row[2],"model":row[3]}
-            return {"assistant":entry(rows[0]),"user":entry(rows[1]),"previousId":rows[2][0] if len(rows)>2 else None}
+            assistant=entry(rows[0])
+            if scene_marks:self._scene_flags(db,rows[0][4],[assistant],secret)
+            return {"assistant":assistant,"user":entry(rows[1]),"previousId":rows[2][0] if len(rows)>2 else None}
 
     def last_message_time(self, cid):
         """One local timestamp for already-selected conversation continuity."""

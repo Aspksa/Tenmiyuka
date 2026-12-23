@@ -117,7 +117,7 @@
     quote.setAttribute('aria-label',caption);
     return quote;
   }
-  const soulFacetLabels={biography:'Биография',childhood:'Детство', 'coming-of-age':'Взросление',formative:'Становление характера',dream:'Мечта',aspiration:'Стремление',tradition:'Традиция', 'favorite-place':'Любимое место','favorite-music':'Любимая музыка','favorite-book':'Любимая книга','favorite-activity':'Любимое занятие',symbol:'Символ',association:'Ассоциация',reflection:'Размышление',milestone:'Важная веха',belief:'Убеждение',lesson:'Урок героини','revealed-trait':'Новая грань характера',decision:'Решение','decision-outcome':'Последствие', 'honor-code':'Кодекс чести','power-cost':'Цена могущества','past-mystery':'Тайна прошлого','tail-symbolism':'Символика хвостов','inner-conflict':'Внутреннее противоречие','cherished-memory':'Дорогое воспоминание'};
+  const soulFacetLabels={biography:'Биография',childhood:'Детство', 'coming-of-age':'Взросление',formative:'Становление характера',dream:'Мечта',aspiration:'Стремление',tradition:'Традиция', 'favorite-place':'Любимое место','favorite-music':'Любимая музыка','favorite-book':'Любимая книга','favorite-activity':'Любимое занятие',symbol:'Символ',association:'Ассоциация',reflection:'Размышление',milestone:'Важная веха',belief:'Убеждение',lesson:'Урок героини','revealed-trait':'Новая грань характера',decision:'Решение','decision-outcome':'Последствие', 'honor-code':'Кодекс чести','power-cost':'Цена могущества','past-mystery':'Тайна прошлого','tail-symbolism':'Символика хвостов','inner-conflict':'Внутреннее противоречие','cherished-memory':'Дорогое воспоминание','public-private':'При дворе и наедине','pride-choice':'Гордость в поступках','court-tastes':'Одежда, украшения и атмосфера','object-memory':'Память вещей','story-writing':'Письма и дневники','trust-episode':'Эпизод доверия','care-action':'Забота в поступках','shared-episode':'Совместное событие','shy-pride':'Смущение за гордостью','reconciliation':'Разногласия и примирения','story-language':'Свои фразы и обычаи'};
   function suggestion(e) {
     const row = elem('article'); row.className = 'experienceCard';
     const specifics={topic:'Открытая тема',joke:'Своя шутка',expression:'Наше выражение',moment:'Важный момент',scene:'Событие художественной сцены','scene-tradition':'Традиция из общей сцены','scene-decision':'Решение королевы','scene-outcome':'Последствие решения',character:'Художественный вкус Тэнмиюки',knowledge:'Знание из разговора','style-error':'Замеченная ошибка общения','tone-reaction':'Реакция на тон','topic-reaction':'Реакция на тему','emotion-context':'Эмоция в прошлом разговоре','topic-interest':'Интерес к теме','observed-habit':'Новая привычка из опыта',success:'Что помогло',failure:'Что не помогло'};
@@ -361,7 +361,7 @@
       checkpointText.textContent=data?.checkpoint?.text || 'Активной сохранённой сцены нет.';
       const states={active:'активна',paused:'отложена',closed:'завершена'};
       const lines=Array.isArray(data?.lines)?data.lines.filter(l=>typeof l.name==='string' && states[l.status]):[];
-      sceneLines.textContent=lines.length?'Линии: '+lines.map(l=>l.name+' ('+states[l.status]+')').join(' · '):'';
+      sceneLines.textContent=lines.length?'Линии: '+lines.map(l=>l.name+' ('+[states[l.status],typeof l.place==='string'?l.place:'',typeof l.timeOfDay==='string'?l.timeOfDay:''].filter(Boolean).join(' · ')+')').join(' · '):'';
     }catch(e){if(ticket===checkpointGeneration)checkpointText.textContent=e.message || 'Контрольная точка недоступна.';}
   }
   checkpointBox.addEventListener('toggle',()=>void refreshCheckpoint());
@@ -624,7 +624,7 @@
       }
       folded.append(base);
     }
-    const sections=[['Кодекс и внутренний мир',['honor-code','power-cost','tail-symbolism','inner-conflict']],['Нераскрытые и раскрытые тайны',['past-mystery']],['Жизнь и становление',['biography','childhood','coming-of-age','formative','milestone']],
+    const sections=[['Королева при дворе и наедине',['public-private','pride-choice','court-tastes','shy-pride']],['Отношения в художественной истории',['trust-episode','care-action','shared-episode','reconciliation','story-language']],['Письма, дневники и вещи',['story-writing','object-memory']],['Кодекс и внутренний мир',['honor-code','power-cost','tail-symbolism','inner-conflict']],['Нераскрытые и раскрытые тайны',['past-mystery']],['Жизнь и становление',['biography','childhood','coming-of-age','formative','milestone']],
       ['Мечты и убеждения',['dream','aspiration','belief','revealed-trait']],
       ['То, что ей дорого',['tradition','favorite-place','favorite-music','favorite-book','favorite-activity','symbol','association','cherished-memory']],
       ['Размышления и решения',['reflection','lesson','decision','decision-outcome']]];
@@ -643,7 +643,13 @@
         const stamp=typeof row.observedAt==='string'?new Date(row.observedAt):null;
         const when=stamp&&Number.isFinite(stamp.valueOf())?'Запись '+stamp.toLocaleDateString('ru-RU')+' · ':'';
         const stage=Object.hasOwn(stages,row.lifeStage)?stages[row.lifeStage]+' · ':'';
-        const card=growthCard(soulFacetLabels[row.facet],stage+when+'Принято · версия '+row.version,row.text,[row]);
+        const writing=row.facet==='story-writing'&&['letter','diary'].includes(row.writing?.kind)&&typeof row.writing.body==='string';
+        const card=growthCard(writing?(row.writing.kind==='letter'?'Письмо':'Дневник'):soulFacetLabels[row.facet],
+          stage+when+'Принято · версия '+row.version,writing?'':row.text,[row]);
+        if(writing){const page=elem('blockquote',row.writing.body);page.className='soulWriting';card.append(page);}
+        if(row.episode?.previousSource&&Number.isSafeInteger(row.episode.previousSource.messageId)&&row.episode.previousSource.messageId>0)
+          card.append(sourceControl('Ранее подтверждённый эпизод · №'+row.episode.previousSource.messageId,row.episode.previousSource));
+
         if(row.facet==='past-mystery'&&typeof row.mystery?.thread==='string'){
           const phases={question:'Вопрос открыт',clue:'Подтверждённая подсказка',revelation:'Раскрыто автором'};
           if(Object.hasOwn(phases,row.mystery.stage)){

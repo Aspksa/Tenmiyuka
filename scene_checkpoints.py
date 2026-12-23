@@ -9,7 +9,8 @@ from uuid import uuid4
 
 from cloudru import ChatError
 import scene_continuity as stage
-from scene_threads import AUDIENCES, CARE, CAUSES, DIRECTOR, EXCHANGE, EXCHANGE_SLOTS, MEETING_RESULTS, MEETINGS, NAMES, NEXT_MEETING, line_command
+from scene_threads import AUDIENCES, CARE, CAUSES, EXCHANGE, EXCHANGE_SLOTS, MEETING_RESULTS, MEETINGS, NAMES, NEXT_MEETING
+from scene_continuity import DIRECTOR, line_command
 
 CHECKPOINT_MIGRATION = (
     """CREATE TABLE scene_checkpoints (
@@ -75,7 +76,9 @@ def _vocabulary():
         allowed.setdefault("queen:"+slot,set()).add(value)
     for slot in EXCHANGE_SLOTS:
         allowed[slot]=set(EXCHANGE)
-    allowed["queen:before"]=set(allowed["queen:reaction"])
+    for key in ("queen:before","queen:authored","queen:last_meeting"):
+        allowed[key]=set(allowed["queen:reaction"])
+    allowed["scene:time"]=set(stage._TIME.values())
     for slot, item in stage._GARMENTS.values():
         for actor in stage._WHO:
             allowed["wear:"+actor+":"+slot] = {item} | {item+" (цвет: "+color+")" for color in stage._COLOR_LABEL.values()}
@@ -153,7 +156,7 @@ def record_checkpoint(conn,cid,user_id,answer_id,text,answer,*,secret=None):
         return
     line=stage._line(text)
     cmd=line_command(line) if not (stage._RESET.search(line) or stage._ALT.search(line) or stage._BANNED_CLAUSE.search(line)) else None
-    if line.startswith("новая сцена") or (not cmd and line.rstrip(" .!?") not in DIRECTOR and stage._START.match(line) and not line.startswith(("в нашей сцене","в этой сцене","в сцене"))):
+    if line.rstrip(" .!?") in stage._OPENING or line.startswith("новая сцена") or (not cmd and line.rstrip(" .!?") not in DIRECTOR and stage._START.match(line) and not line.startswith(("в нашей сцене","в этой сцене","в сцене"))):
         seed=None
     if row and seed is None:
         # Cascades to named timelines too (including after a gap/corruption).
@@ -168,6 +171,21 @@ def record_checkpoint(conn,cid,user_id,answer_id,text,answer,*,secret=None):
             if _branch(current,row)!=seed:
                 raise ValueError("Invalid active scene line")
             active_line,line_first=current[0],current[2]
+    signal=line.rstrip(" .!?")
+    if existing and active_line and signal in stage._ENDING|stage._PAUSE and stage._assistant_line(answer):
+        # Store a pause only for an explicitly named line. Closing discards
+        # its anchors; neither operation transfers state to a fresh episode.
+        if signal in stage._PAUSE:
+            conn.execute("UPDATE scene_lines SET status='paused' WHERE cid=? AND name=?",(cid,active_line))
+        else:
+            conn.execute("UPDATE scene_lines SET status='closed',state_json='{}',events_json='[]',last_id=? WHERE cid=? AND name=?",(answer_id,cid,active_line))
+        active_line,seed=None,None
+        text,answer="В нашей сцене","Хорошо."
+    elif existing and lines and not current and not cmd and not any(seed) and (
+            stage._FOLLOW.fullmatch(signal) or signal in DIRECTOR) and conn.execute(
+                "SELECT 1 FROM scene_lines WHERE cid=? LIMIT 1",(cid,)).fetchone():
+        # A bare continuation is not consent to choose a paused branch.
+        text,answer="В нашей сцене","Хорошо."
     action=None
     if cmd and lines and (existing or (cmd[2] and cmd[0]=="open")):
         action,name,_,body=cmd
@@ -268,7 +286,10 @@ class SceneCheckpoints:
                     type(item[2]) is not int or type(item[3]) is not int or not row[0]<=item[2]<item[3]<=row[1] or
                     (item[1]!="closed" and _branch(item,row) is None)):
                     return []
-                result.append({"name":item[0],"status":item[1],"firstMessageId":item[2],"lastMessageId":item[3]})
+                data=_branch(item,row)
+                state=data[0] if data else {}
+                result.append({"name":item[0],"status":item[1],"firstMessageId":item[2],"lastMessageId":item[3],
+                               "place":state.get("place",""),"timeOfDay":state.get("scene:time","")})
             return result
 
     def preview(self,cid,text=None):
@@ -302,7 +323,7 @@ class SceneCheckpoints:
                 # A cut advances time. A preview at the boundary can carry the
                 # last established outcome, not stale props, outfits or consent.
                 active, state, events=stage._stage(text, (), seed=anchors)
-                if not active or not (state.get("meeting:previous") or state.get("exchange")):
+                if not active or not (state.get("meeting:previous") or state.get("exchange") or state.get("queen:last_meeting")):
                     return {"checkpoint":None}
                 anchors=(state,events)
             if text is not None:

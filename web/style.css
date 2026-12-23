@@ -300,3 +300,66 @@ dialog{background:#1b191a;border:1px solid #4b3b2b;border-radius:18px;box-shadow
 @media (max-width:780px){#activeModel{font-size:.72rem;max-width:40%;min-height:32px}#memoryLedger .growthSource{min-height:36px}}
 /* Leave room for the floating jump-to-latest control above the composer. */
 #newerPage:not([hidden]){margin-bottom:52px}
+
+/* Quiet reading: preserve the existing grid and chat geometry in normal mode. */
+#readerToggle{color:#cdb48f;border:1px solid transparent;gap:7px;min-height:42px}
+#readerToggle svg{color:#d8b27b}
+#readerToggle[aria-pressed=true]{color:var(--gold);background:#d7ad7212;border-color:#6b563d}
+#readerStatus{font-size:.77rem;line-height:1.55;color:#f5ae94;padding:5px 8px;overflow-wrap:anywhere}
+body.readerMode header,body.readerMode #side,body.readerMode #new,body.readerMode #sendForm,body.readerMode #draftStatus,body.readerMode footer,body.readerMode #notice,body.readerMode #recoveryBar{display:none!important}
+body.readerMode main{display:grid;grid-template-columns:minmax(0,1fr)}
+body.readerMode .chat{background:radial-gradient(ellipse at 50% 0%,#30271d32,transparent 58%),var(--bg)}
+body.readerMode nav{min-height:58px;padding-block:9px}
+body.readerMode #messages{width:min(870px,100%);padding-inline:clamp(18px,5vw,56px);gap:30px}
+body.readerMode .compose{padding:0 16px}
+body.readerMode #messages article.assistant .bookProse{max-inline-size:min(100%,65ch);line-height:1.83}
+body.readerMode #messages .speakerModel{display:none}
+body.readerMode #messages article.user{background:#24211f;border-color:#393127}
+body.readerMode #messages article.assistant .speaker{margin-bottom:12px}
+#messages article.assistant .bookProse{line-height:1.8;text-wrap:pretty;letter-spacing:0}
+#messages .bookThought{color:#d3bc9c;font-style:italic}
+.sceneDivider{width:100%;max-inline-size:min(100%,64ch);gap:12px;margin:6px 0 15px;color:#d0b58a;letter-spacing:.025em}
+.sceneDivider::after{flex:1 1 4em;max-width:14rem;border:0;height:1px;background:linear-gradient(90deg,#8b704b,#6c573026)}
+#messages .documentCaption{display:block;color:#bda785;font:.75rem/1.5 "Segoe UI",system-ui,sans-serif;letter-spacing:.045em;margin:4px 0 9px}
+#messages article.assistant .bookDocument{border-block:1px solid #6c57354d;padding-block:14px 16px;margin-block:0;max-inline-size:min(100%,59ch);color:#e9dfce}
+#messages article.assistant .bookLetter{font-style:italic}
+#messages article.assistant .bookDiary{border-inline-start:2px solid #9a794b66;padding-inline-start:clamp(12px,2vw,20px)}
+#messages .sceneBookmark{margin-inline-start:auto;border:1px solid transparent;color:#a89c87;width:34px;height:34px;padding:7px;min-width:34px;border-radius:9px}
+#messages .sceneBookmark svg{width:18px;height:18px;padding:0;border:0;background:none;stroke-width:1.55}
+#messages .sceneBookmark[aria-pressed=true]{color:var(--gold);border-color:#6b563d;background:#cda06110}
+#messages .sceneBookmark[aria-pressed=true] svg{fill:#dfb46c26}
+#messages .sceneBookmark:focus-visible{outline-offset:1px}
+#sceneMarks{margin-top:13px;border-top:1px solid #493c2d;border-bottom:1px solid #3c332a;padding:6px 0}
+#sceneMarks summary{color:#d8bd94;padding:7px 3px}
+#sceneMarksStatus{font-size:.78rem;color:var(--muted);margin:2px 3px 6px}
+#sceneMarksList{display:grid;gap:5px}
+#sceneMarks .sceneMarkRow{display:grid;gap:3px;text-align:left;justify-content:stretch;min-height:48px;width:100%;border:1px solid #3e352c;padding:8px 10px;overflow-wrap:anywhere}
+#sceneMarks .sceneMarkRow strong{font-size:.88rem;color:#e5d4ba;font-weight:550}
+#sceneMarks .sceneMarkRow small{font-size:.73rem;color:var(--muted);line-height:1.4}
+#sceneMarksMore{color:var(--gold);margin-block:5px}
+@media (max-width:780px){
+  #readerToggle{min-width:42px;width:42px;padding:0}
+  #readerToggle span{display:none}
+  #messages .sceneBookmark{width:40px;height:40px;min-width:40px}
+  body.readerMode #messages{padding-inline:clamp(15px,4vw,25px)}
+  body.readerMode nav{min-height:56px}
+  .sceneDivider{gap:9px}
+}
+@media (prefers-reduced-motion:no-preference){
+  #messages .sceneArrival .sceneDivider{animation:sceneSeamIn .24s ease-out 1}
+  @keyframes sceneSeamIn{from{opacity:.55}to{opacity:1}}
+}
+@media (forced-colors:active){
+  .sceneDivider::after{background:GrayText}
+  #messages .sceneBookmark[aria-pressed=true]{border:1px solid Highlight;color:Highlight}
+  #messages article.assistant .bookDocument{border-color:GrayText;color:CanvasText}
+}
+#memoryLedger .soulWriting{font:400 1rem/1.65 Georgia,"Times New Roman",serif;color:#e5d7c1;border-inline-start:1px solid #9a794b;padding:9px 13px;margin:9px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+@media (min-width:781px) and (max-width:1030px){
+  nav{padding-inline:16px;gap:7px}
+  #readerToggle span,#historyButton span,#new span{display:none}
+  #readerToggle,#historyButton,#new{width:42px;padding:0}
+}
+/* Reader navigation has its own strip: it never covers the line being read. */
+body.readerMode .compose{min-height:40px;padding-block:2px 3px}
+body.readerMode .jumpLatest{position:static;transform:none;margin:0 auto;min-height:34px;padding:5px 12px;box-shadow:none;background:transparent;border-color:#51432f}

@@ -8,8 +8,38 @@ here is evidence about the user's life, actual location or the model's body.
 import re
 from collections import deque
 from dialogue_context import scene_intent
-from scene_threads import (AUDIENCES, CARE, CAUSES, DIRECTOR, MEETINGS, NEXT_MEETING, QUEEN_BEATS,
-                           EXCHANGE, EXCHANGE_SLOTS, OUTSIDE_VIEW, REPRISE, exchanges, set_exchanges, update_exchange, agreement, line_command, meeting_hint, next_beat, undercurrent)
+from scene_threads import (AUDIENCES, CARE, CAUSES, DIRECTOR as _DIRECTOR, MEETINGS, NEXT_MEETING, QUEEN_BEATS,
+                           EXCHANGE, EXCHANGE_SLOTS, OUTSIDE_VIEW, REPRISE, exchanges, set_exchanges, update_exchange, agreement, line_command as _line_command, meeting_hint, next_beat, undercurrent)
+
+
+# Author controls only. Outside an established scene these are not invitations
+# to roleplay. Directions are never themselves evidence that something happened.
+_ENDING = {"мягко заверши сцену", "напиши последнюю реплику и заверши сцену", "закончи сцену на тихой ноте"}
+_PAUSE = {"поставь эту сцену на паузу", "приостанови эту сцену"}
+_OPENING = {"начни сцену без пролога", "начни новую сцену с действия"}
+_THOUGHT = "Отдельной строкой: Тэнмиюка подумала: «…». Это только её невысказанная мысль; в диалоге другие её не слышат."
+_DIRECTION = {
+    "сначала реплика, затем проза": "Сначала одна прямая реплика Тэнмиюки с тире; затем связный абзац о том, что изменилось после этих слов. Не пересказывай реплику.",
+    "сначала проза, затем короткий диалог": "Сначала один абзац действия, затем одна короткая реплика Тэнмиюки в ответ на это изменение. Не придумывай ответ собеседника.",
+    "покажи сцену через тишину": "Выбери один звук, который уже стих, или оставь один такт без ответа. Не считай молчание согласием.",
+    "покажи сцену через свет": "Свяжи одну видимую деталь с источником света. Не объявляй, что стало темно, если погас только один источник.",
+    "покажи сцену через движение": "Один шаг Тэнмиюки должен изменить доступную ей деталь или расстояние. Не передвигай заодно другого персонажа.",
+    "покажи сцену через звук": "Пусть один слышимый звук изменит её следующую реплику; не угадывай его источник, если он ещё не показан.",
+    "отдели мысль королевы от реплики": _THOUGHT+" Реплику вслух начни с тире.",
+    "оставь только мою авторскую мысль": "Передай только уже написанную автором мысль его персонажа. Если её нет, оставь место автору; не сочиняй его внутренний голос.",
+}
+DIRECTOR = {**_DIRECTOR, **_DIRECTION,
+            **dict.fromkeys(_ENDING, "Последний такт: закончи начатую фразу и одно действие королевы. Последняя строка завершает этот эпизод, без нового события, вопроса или обещания продолжения."),
+            **dict.fromkeys(_PAUSE, "Автор поставил сцену на паузу. Никакого нового действия или реплики персонажа.")}
+_TIME = {"наступило утро":"утро","наступил день":"день","наступил вечер":"вечер","наступила ночь":"ночь",
+         "раннее утро":"утро","поздний вечер":"вечер","глубокая ночь":"ночь"}
+# Explicit author labels in the reader and local checkpoint share these dayparts.
+_TIME.update({prefix+day:day for prefix in ("время сцены: ","время в сцене: ") for day in ("утро","день","вечер","ночь","рассвет","закат")})
+
+
+def line_command(line):
+    # A specific paused line, never an arbitrary last conversation.
+    return _line_command(re.sub(r"^вернись к (?:прерванной|отложенной) линии ", "вернемся к линии ",line))
 
 
 _MAX_PAIRS = 10
@@ -69,7 +99,7 @@ _BANNED_CLAUSE = re.compile(r"\b(?:если|может|например|пред
 _ALT = re.compile(r"\b(?:или|либо)\b")
 _PLACE = re.compile(r"(?:мы(?: оба)?(?: были| стояли| сидели| находимся| оказались)? |место действия[: —-]+)?("
                     +"|".join(_PLACES)+r")")
-_MOVE = re.compile(r"мы (?:переходим|перешли|вышли|вошли|идем) ("+"|".join(_DESTINATIONS)+r")")
+_MOVE = re.compile(r"мы (?:переходим|перешли|вышли|вошли|вернулись|возвращаемся|идем) ("+"|".join(_DESTINATIONS)+r")")
 _SOLO_MOVE = re.compile(r"(?:я|ты|тэнмиюка|королева) (?:переш[её]л|перешла|вышел|вышла|вошел|вошла|ушел|ушла)\b")
 _POSE = re.compile(r"(я|ты|тэнмиюка|королева) ("+"|".join(_POSES)+r")(?: ("+"|".join(_POSITIONS)+r"))?")
 _CLEAR = re.compile(r"^(?:нет[, ]+)?(?:(?:мы|я|ты|королева|тэнмиюка) (?:уже |вовсе )?не\b|не там\b)")
@@ -174,6 +204,7 @@ def _details(clause, role):
         return ("room:"+key, value)
     who,_,action = clause.partition(" ")
     if role=="user":
+        if clause in _TIME: return ("scene:time",_TIME[clause])
         if clause in EXCHANGE: return ("exchange",clause)
         if clause in AUDIENCES: return ("audience",AUDIENCES[clause])
         if clause in NEXT_MEETING:
@@ -401,9 +432,11 @@ def _stage(text, history, *, seed=None):
                 # or keep a previous acceptance open. Only last explicit outcome.
                 previous=state.get("meeting:result")
                 previous_care=state.get("meeting:care")
+                authored=state.get("queen:authored")
                 open_questions=exchanges(state,unresolved=True)
                 clear()
                 set_exchanges(state,open_questions)
+                if authored: state["queen:last_meeting"]=authored
                 if previous: state["meeting:previous"]=previous
                 elif previous_care: state["meeting:previous"]="Тэнмиюка "+previous_care
             elif kind=="queen:invitation":
@@ -426,11 +459,17 @@ def _stage(text, history, *, seed=None):
                 before=state.get("queen:reaction")
                 if before and before!=reaction: state["queen:before"]=before
                 state["queen:reaction"]=reaction
+                if role=="user": state["queen:authored"]=reaction
+                elif before!=reaction: state.pop("queen:authored",None)
                 if reason: state["queen:reason"]=reason
                 elif before!=reaction: state.pop("queen:reason",None)
             elif kind in ("separated","place"):
                 if kind=="separated" or state.get("place")!=value:
                     old=state.get("place")
+                    if old:
+                        state.pop("queen:before",None)
+                        if state.get("queen:reaction")!=state.get("queen:authored"):
+                            state.pop("queen:reaction",None); state.pop("queen:reason",None)
                     state.pop("queen:visible",None)  # gaze/pause belonged to the previous shot
                     if old:
                         # Keep at most two explicitly established rooms off-camera;
@@ -439,7 +478,7 @@ def _stage(text, history, *, seed=None):
                             if key.startswith("room:") or (key.startswith("item:") and val not in _WHO):
                                 state["away|"+old+"|"+key]=val
                     for key in list(state):
-                        if not (key.startswith(("away|","wear:","condition:","ambiguous:","queen:","meeting:")) or key in EXCHANGE_SLOTS or
+                        if not (key.startswith(("away|","wear:","condition:","ambiguous:","queen:","meeting:")) or key=="scene:time" or key in EXCHANGE_SLOTS or
                                 (key.startswith("item:") and state[key] in _WHO)):
                             del state[key]
                     if kind=="place":
@@ -489,6 +528,8 @@ def _stage(text, history, *, seed=None):
             # Ephemeral transfer cannot consult/smuggle older saved lines. Their
             # anchors are available only in the separately confirmed checkpoint.
             clear(); active=True; current_line=name; apply(_scan(body,"user"),"user"); return
+        if line.rstrip(" .!?") in _OPENING:
+            clear(); active=True; return
         if directing and not active:
             clear(); return
         start=None if directing else _START.match(line)
@@ -503,6 +544,10 @@ def _stage(text, history, *, seed=None):
             active=True
         current=_scan(line,"user")
         signal=line.rstrip(" .!?")
+        if signal in OUTSIDE_VIEW:
+            # The author switched to an external camera: do not hand an inner
+            # reaction across a later cut unless the author restates it.
+            state.pop("queen:authored",None)
         reading=bool(signal in DIRECTOR or _READING.fullmatch(signal) or _LENS.fullmatch(signal) or _ASK.fullmatch(signal))
         if active and (start or reading or intent in ("start","continue") or current or _FOLLOW.fullmatch(signal) or signal in _GESTURES):
             empty_beats=0 if current or start else empty_beats+1
@@ -514,6 +559,8 @@ def _stage(text, history, *, seed=None):
 
     for u,a in _pairs(history):
         admin=user_turn(u)=="administrative"
+        if active and _line(u).rstrip(" .!?") in (_ENDING|_PAUSE):
+            clear(); active=False
         if active and not admin:
             reply=_assistant_line(a)
             if not reply:
@@ -537,6 +584,8 @@ def has_active_scene(history):
 def anchor_labels(state,events):
     """Render only validated, finite anchors (no raw user/model strings)."""
     labels=[]
+    if state.get("scene:time"): labels.append("Время внутри сцены: "+state["scene:time"]+".")
+    if state.get("queen:last_meeting"): labels.append("В прошлой встрече этой линии автор описал: Тэнмиюка "+state["queen:last_meeting"]+". Нынешние чувства и согласие из этого не следуют.")
     if "place" in state: labels.append("Место: "+state["place"]+".")
     for actor,who in (("user","Персонаж пользователя"),("assistant","Тэнмиюка")):
         if actor in state: labels.append(who+" в сцене "+state[actor]+".")
@@ -593,7 +642,7 @@ def _recent_anchors(history):
 
 def shot_state(state,signal):
     """External camera cannot see an inner state. Keep the durable state intact."""
-    hidden=(("queen:reaction","queen:before","queen:reason","queen:choice") if signal in OUTSIDE_VIEW
+    hidden=(("queen:reaction","queen:before","queen:reason","queen:choice","queen:last_meeting") if signal in OUTSIDE_VIEW
             else () if signal=="покажи эмоциональный переход" else ("queen:before",))
     return {k:v for k,v in state.items() if k not in hidden}
 
@@ -608,6 +657,14 @@ def scene_hint(text, history=()):
     if cmd and cmd[0]=="resume":
         labels.append("Возврат к выбранной сюжетной линии «"+cmd[1]+"». Используй только сведения именно этой линии. Если в доступном контексте нет ни одного её факта, не подставляй другую линию: попроси напомнить одну опорную деталь.")
     if signal in DIRECTOR: labels.append(DIRECTOR[signal])
+    if signal in _OPENING:
+        labels.append("Начни с действия в новом кадре, без пересказа, представления персонажей и деталей прежней сцены.")
+    if signal in ("покажи мысли королевы","повтори этот момент глазами королевы"):
+        labels.append(_THOUGHT)
+    if signal in ("покажи сцену через звук","покажи сцену через тишину") and state.get("room:sound")=="шаги стихли":
+        labels.append("Шагов уже не слышно: можно прервать прислушивание, но не утверждай, что человек ушёл.")
+    if signal=="покажи сцену через свет" and state.get("room:lamp")=="фонарь погас":
+        labels.append("Фонарь уже погас. Надпись в его свете теперь не прочесть; другой свет нужно показать отдельно.")
     contextual=undercurrent(state,signal) or meeting_hint(state,signal)
     if contextual: labels.append(contextual)
     consequence=""

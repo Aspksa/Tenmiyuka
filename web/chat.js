@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 let token, state, models = [], selected = '', current = '', busy = false, connected = false;
 let permission = '', loading = false, localBusy = false, sendInFlight = false;
 let historyPage={nextBeforeId:null,nextAfterId:null};
+let readingMode=false,readerPanelWasOpen=false,bookmarkWriting=false;
 // Drafts live beside the histories in the local database, not in this origin's
 // localStorage: the BAT may choose a new port on every launch.
 let draft = null, saveTask = null, saveTimer = 0, saveError = '', recoveryState = '';
@@ -71,6 +72,34 @@ function panel(open) {
   document.querySelector('.chat').inert = mobile() && panelOpen;
   if (!panelOpen && (mobile() || $('side').contains(document.activeElement))) $('panel').focus();
 }
+// Anchor a visible message when changing the reading measure, not a raw
+// scroll position that may point to a different paragraph after reflow.
+function setReaderMode(enabled){
+  enabled=Boolean(enabled);if(readingMode===enabled)return;
+  const scroll=$('scroll'),rect=scroll.getBoundingClientRect(),atEnd=nearBottom();
+  const anchor=[...$('messages').children].find(el=>el.getBoundingClientRect().bottom>rect.top);
+  const displaced=anchor?anchor.getBoundingClientRect().top-rect.top:null;
+  if(enabled){readerPanelWasOpen=panelOpen;panel(false);}
+  readingMode=enabled;document.body.classList.toggle('readerMode',enabled);
+  $('readerToggle').setAttribute('aria-pressed',String(enabled));
+  $('readerToggle').setAttribute('aria-label',enabled?'Выйти из режима чтения':'Режим чтения');
+  $('readerToggle').title=enabled?'Вернуться к переписке':'Режим чтения';
+  $('readerToggle').querySelector('span').textContent=enabled?'К чату':'Чтение';
+  if(!enabled)panel(!mobile()&&readerPanelWasOpen);
+  // Layout has changed synchronously; preserve the first visible article.
+  if(atEnd)toLatest();else if(anchor&&displaced!==null&&anchor.isConnected){
+    scroll.scrollTop+=anchor.getBoundingClientRect().top-scroll.getBoundingClientRect().top-displaced;latestState();
+  }
+}
+$('readerToggle').onclick=async()=>{
+  await run(async()=>{
+    const desired=!readingMode;
+    if(!state.safe){await flushDraft();const r=await request('scene-reader',{enabled:desired});
+      if(r?.enabled!==desired)throw Error('Не удалось сохранить режим чтения.');state.sceneReader=r.enabled;}
+    setReaderMode(desired);
+  },'readerStatus');
+  $('readerToggle').focus({preventScroll:true});
+};
 function setup() {
   panel(true);
   $('side').scrollTop = 0;
@@ -94,6 +123,11 @@ function controls() {
   $('attach').disabled = busy || blocked();
   $('new').disabled = busy || localBusy || !state;
   $('historyButton').disabled = localBusy || !state || (busy&&!sendInFlight);
+  $('readerToggle').hidden=state?.sceneBookmarks!==true;
+  $('readerToggle').disabled=busy||localBusy||!state;
+  $('sceneMarks').hidden=state?.sceneBookmarks!==true;
+  for(const pin of $('messages').querySelectorAll('.sceneBookmark'))pin.disabled=bookmarkWriting||Boolean(state?.safe)||localBusy||(busy&&!sendInFlight);
+
   $('replace').disabled = busy || blocked();
   $('forget').disabled = localBusy || !state || state.safe || (busy&&!sendInFlight);
   $('activeModel').textContent = ready ? selected.split('/').pop() : '';
@@ -312,22 +346,29 @@ function readingScene(prompt,previous) {
   const cue=prompt.trim().toLocaleLowerCase('ru').replace(/ё/g,'е');
   const literal=/^(?:процитируй|скопируй дословно|повтори дословно|покажи дословно|проверь код|объясни код|напиши код|переведи код)(?=[:.,!\s]|$)/u.test(cue);
   if(literal)return {literal:true};
-  const start=/^(?:сцена\s*[:：]|(?:напиши|продолжи|продолжай|пиши|опиши|покажи) (?:новую |эту |нашу |следующую |длинную )?(?:сцену|главу)(?=[:.,!\s]|$))/u.test(cue);
-  // A location is a whole, author-supplied label, not a guess from an
-  // incidental mention ("я не в саду") or an assistant-generated setting.
-  const first=prompt.trim().split(/\r?\n/,2);
-  const label=/^(?:место(?: сцены)?|локация)\s*[:：]\s*([\p{L}][\p{L}\p{M} ’'-]{0,47})\s*[.!]?$/iu;
-  const place=(start && first[1] && label.exec(first[1]) || label.exec(first[0]))?.[1]?.trim() || '';
+  const tech=/(?:^|[^\p{L}])(?:unity|blender|obs|godot|блендер|код|рендер|скрипт|интерфейс|редактор)(?=$|[^\p{L}])/u.test(cue);
+  const artifact=/^(?:в нашей (?:сцене|истории)[,: ]+)(?:напиши|покажи|прочитай|открой) (?:личное )?(письмо|запись в дневнике)(?=[:.,!\s]|$)/u.exec(cue);
+  const start=!tech&&Boolean(artifact||/^(?:сцена\s*[:：]|в нашей сцене(?=[:.,!\s]|$)|(?:давай )?(?:сыграем|разыграем|представим) (?:нашу |новую )?сцену(?=[:.,!\s]|$)|(?:напиши|продолжи|продолжай|пиши|опиши|покажи) (?:новую |эту |нашу |следующую |длинную )?(?:сцену|главу)(?=[:.,!\s]|$))/u.test(cue));
+  // Only author-supplied setting labels, never a guess from model text or
+  // incidental mention. The clock describes the fictional story, not the device.
+  const first=prompt.trim().split(/\r?\n/,5);
+  const placeLabel=/^(?:место(?: сцены)?|локация)\s*[:：]\s*([\p{L}][\p{L}\p{M} ’'-]{0,47})\s*[.!]?$/iu;
+  const timeLabel=/^(?:время сцены|время в сцене)\s*[:：]\s*(утро|день|вечер|ночь|рассвет|закат|(?:[01]\d|2[0-3]):[0-5]\d)\s*[.!]?$/iu;
+  const findLabel=pattern=>{const lines=start?first:first.slice(0,1);return lines.map(line=>pattern.exec(line)).find(Boolean)?.[1]?.trim()||'';};
+  const place=findLabel(placeLabel),rawTime=findLabel(timeLabel);
+  const time=rawTime?rawTime.charAt(0).toLocaleUpperCase('ru')+rawTime.slice(1).toLocaleLowerCase('ru'):'';
   const locations={'в саду':'Сад','в библиотеке':'Библиотека','в тронном зале':'Тронный зал',
     'в кузне':'Кузня','в покоях':'Покои','на площади':'Площадь','в деревне':'Деревня'};
-  const exact=/^(?:сцена\s*[:：]\s*|теперь мы |мы оказались )(в саду|в библиотеке|в тронном зале|в кузне|в покоях|на площади|в деревне)[.!]?$/u.exec(cue);
-  const setting=place || (exact ? locations[exact[1]] : '');
-  const next=Boolean(previous?.active) && (/^(?:и (?:что )?дальше|дальше|а дальше|что дальше|продолж(?:и|ай|аем|им)|ещ[её](?: немного)?)(?:[\s.!?…]+)?$/u.test(cue) || Boolean(setting));
+  const exact=/^(?:(?:сцена|(?:давай )?сыграем сцену)\s*[:：]\s*|теперь мы |мы оказались |мы перешли |мы вернулись )(в саду|в библиотеке|в тронном зале|в кузне|в покоях|на площади|в деревне|в сад|в библиотеку|в тронный зал|в кузню|в деревню)[.!]?$/u.exec(first[0].toLocaleLowerCase('ru').replace(/ё/g,'е'));
+  const destinations={'в сад':'Сад','в библиотеку':'Библиотека','в тронный зал':'Тронный зал','в кузню':'Кузня','в деревню':'Деревня'};
+  const setting=place || (exact ? locations[exact[1]]||destinations[exact[1]] : '');
+  const next=Boolean(previous?.active) && !tech&&(/^(?:и (?:что )?дальше|дальше|а дальше|что дальше|продолж(?:и|ай|аем|им)|ещ[её](?: немного)?)(?:[\s.!?…]+)?$/u.test(cue) || Boolean(setting||time));
   if(!start && !next)return {};
-  const location=setting || (next ? previous.location : '');
+  const location=setting || (next || artifact ? previous?.location || '' : '');
+  const timeOfDay=time || (next || artifact ? previous?.timeOfDay || '' : '');
   const boundary=!previous?.active || Boolean(setting && setting!==previous.location) ||
-    /^(?:напиши|опиши|покажи) (?:новую|следующую) (?:сцену|главу)/u.test(cue);
-  return {active:true,location,boundary};
+    Boolean(time&&time!==previous.timeOfDay)||/^(?:напиши|опиши|покажи) (?:новую|следующую) (?:сцену|главу)/u.test(cue);
+  return {active:true,location,timeOfDay,boundary,document:artifact?(artifact[1]==='письмо'?'letter':'diary'):null};
 }
 // A restrained text-only Markdown presentation. Keep original characters in
 // textContent/native selection; never parse HTML, links, or arbitrary scripts.
@@ -359,7 +400,10 @@ function renderAnswer(node,text,scene={}) {
   const ranges=actionRanges(text);
   const lines=bookLines(text,ranges.length,explicitScene);
   if(!ranges.length && !lines){if(!explicitScene&&renderWorkMarkdown(node,text))return;node.textContent=text;return;}
-  if(lines)node.classList.add('bookProse');
+  if(lines){
+    node.classList.add('bookProse');
+    if(scene.document==='letter'||scene.document==='diary')node.classList.add('bookDocument',scene.document==='letter'?'bookLetter':'bookDiary');
+  }
   const fragment=document.createDocumentFragment();
   const marker=char=>{
     const m=document.createElement('span'); m.className='stageMark';
@@ -395,6 +439,40 @@ function latestState(){ $('jumpLatest').hidden=!$('messages').children.length ||
 function toLatest(){ const el=$('scroll');el.scrollTop=el.scrollHeight;latestState(); }
 $('scroll').addEventListener('scroll',latestState,{passive:true});
 $('jumpLatest').onclick=()=>{if(historyPage.nextAfterId&&current){void run(async()=>{await openThread(current);$('scroll').focus({preventScroll:true});});}else{toLatest();$('scroll').focus({preventScroll:true});}};
+function pinState(pin,marked){
+  pin.setAttribute('aria-pressed',String(marked));
+  pin.setAttribute('aria-label',marked?'Убрать сцену из закладок':'Добавить сцену в закладки');
+  pin.title=pin.getAttribute('aria-label');
+}
+function decorateStored(item,row,id){
+  const stored=renderedRows.get(item);
+  if(Number.isSafeInteger(row?.messageId)&&row.messageId>0)item.dataset.messageId=String(row.messageId);
+  if(!stored)return;
+  stored.sceneBookmarkable=row?.sceneBookmarkable===true;
+  stored.sceneBookmarked=row?.sceneBookmarked===true;
+  const existing=item.querySelector('.sceneBookmark');
+  if(state?.sceneBookmarks!==true||row?.role!=='assistant'||!stored.sceneBookmarkable||!Number.isSafeInteger(row.messageId)||!id){
+    existing?.remove();return;
+  }
+  if(existing){pinState(existing,stored.sceneBookmarked);return;}
+  const pin=document.createElement('button');pin.type='button';pin.className='sceneBookmark';
+  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),use=document.createElementNS(ns,'use');
+  svg.setAttribute('aria-hidden','true');use.setAttribute('href','#bookmarkIcon');svg.append(use);pin.append(svg);
+  pinState(pin,stored.sceneBookmarked);
+  pin.disabled=bookmarkWriting||Boolean(state.safe)||localBusy||(busy&&!sendInFlight);
+  pin.onclick=async()=>{
+    if(state?.safe||bookmarkWriting||localBusy||(busy&&!sendInFlight)||!item.isConnected||current!==id)return;
+    const marked=pin.getAttribute('aria-pressed')!=='true';
+    bookmarkWriting=true;controls();note('','readerStatus');
+    try{
+      const data=await request('scene-bookmark',{id,messageId:row.messageId,marked});
+      if(data?.conversationId!==id||data.messageId!==row.messageId||data.marked!==marked)throw Error('Закладка не подтверждена.');
+      if(item.isConnected&&current===id){stored.sceneBookmarked=data.marked;pinState(pin,data.marked);}
+    }catch(error){note(error.message||'Не удалось сохранить закладку.','readerStatus');}
+    finally{bookmarkWriting=false;controls();}
+  };
+  item.querySelector('.speaker')?.append(pin);
+}
 function message(role, text, model = '', follow=true) {
   $('welcome').hidden = true;
   const item = document.createElement('article');
@@ -418,7 +496,12 @@ function message(role, text, model = '', follow=true) {
       renderAnswer(content,text,scene);
       if(scene.boundary && content.classList.contains('bookProse')){
         const heading=document.createElement('span');heading.className='sceneDivider';
-        heading.dataset.label=scene.location || 'Сцена';heading.setAttribute('aria-hidden','true');item.prepend(heading);
+        heading.dataset.label=[scene.location||'Сцена',scene.timeOfDay].filter(Boolean).join(' · ');
+        heading.setAttribute('role','separator');heading.setAttribute('aria-label',heading.dataset.label);item.prepend(heading);
+      }
+      if(content.classList.contains('bookDocument')){
+        const caption=document.createElement('span');caption.className='documentCaption';
+        caption.textContent=scene.document==='letter'?'Письмо из истории':'Запись в дневнике';item.append(caption);
       }
     }else content.textContent=text;
   }
@@ -497,14 +580,14 @@ async function setThread(id, messages = [], local = null, keepView=false) {
   while(preserve && keep<messages.length && keep<list.childElementCount){
     const el=list.children[keep], old=renderedRows.get(el), row=messages[keep];
     if(!old || old.role!==row.role || old.text!==row.content || old.model!==(row.model||''))break;
-    if(Number.isSafeInteger(row.messageId))el.dataset.messageId=String(row.messageId);
+    decorateStored(el,row,id);
     keep++;
   }
   while(list.childElementCount>keep)list.lastElementChild.remove();
   $('welcome').hidden = messages.length > 0;
   for (let i=keep;i<messages.length;i++) {
     const row=messages[i],item=message(row.role,row.content,row.model,false);
-    if (Number.isSafeInteger(row.messageId)) item.dataset.messageId=String(row.messageId);
+    decorateStored(item,row,id);
   }
   $('text').value = draft.text;
   $('text').rows = Math.min(7,Math.max(2,draft.text.split('\n').length));
@@ -522,13 +605,13 @@ function setPage(data={}){
 }
 async function readHistory(id,anchor=null,withIds=false,extra={}){
   if(!id)return {messages:[]};
-  const body=state?.historyPaging===true?{id,includeIds:true,limit:40,...(anchor!==null?{aroundId:anchor}:{}),...extra}:anchor===null&&!withIds?{id}:{id,includeIds:true};
+  const body=state?.historyPaging===true?{id,includeIds:true,limit:40,...(state?.sceneBookmarks===true?{sceneMarks:true}:{}),...(anchor!==null?{aroundId:anchor}:{}),...extra}:anchor===null&&!withIds?{id}:{id,includeIds:true};
   return request('history',body);
 }
 function visibleHistory(){
   return [...$('messages').children].map(el=>{
     const row=renderedRows.get(el);const id=Number(el.dataset.messageId);
-    return row&&Number.isSafeInteger(id)&&id>0&&['assistant','user'].includes(row.role)?{messageId:id,role:row.role,model:row.model,content:row.text}:null;
+    return row&&Number.isSafeInteger(id)&&id>0&&['assistant','user'].includes(row.role)?{messageId:id,role:row.role,model:row.model,content:row.text,...(state?.sceneBookmarks===true&&row.role==='assistant'?{sceneBookmarkable:row.sceneBookmarkable,sceneBookmarked:row.sceneBookmarked}:{})}:null;
   }).filter(Boolean);
 }
 async function openThread(id, anchor = null, keepView=false, withIds=false) {
@@ -549,7 +632,7 @@ async function pageMore(direction){
   if(current!==id||!Array.isArray(data.messages))return;
   const rows=[...new Map([...old,...data.messages].map(r=>[r.messageId,r])).values()].sort((a,b)=>a.messageId-b.messageId);
   const scroll=$('scroll'),height=scroll.scrollHeight,top=scroll.scrollTop,previous={...historyPage};
-  $('messages').replaceChildren();for(const row of rows){const item=message(row.role,row.content,row.model,false);item.dataset.messageId=String(row.messageId);}
+  $('messages').replaceChildren();for(const row of rows){const item=message(row.role,row.content,row.model,false);decorateStored(item,row,id);}
   setPage(direction==='older'?{nextBeforeId:data.nextBeforeId,nextAfterId:previous.nextAfterId}:{nextBeforeId:previous.nextBeforeId,nextAfterId:data.nextAfterId});
   scroll.scrollTop=direction==='older'?top+scroll.scrollHeight-height:top;latestState();
 }
@@ -610,12 +693,18 @@ async function applyResult(result, sent=null) {
     validRow(turn.user,'user')&&validRow(turn.assistant,'assistant')&&turn.assistant.content===result.answer&&turn.previousId===previous&&turn.user.messageId>=(previous||0)+1&&turn.assistant.messageId>turn.user.messageId){
     await setThread(result.id,[...priorRows,turn.user,turn.assistant],null,true);
   }else await openThread(result.id,null,true,Boolean(labels));
+  if(sent&&turn?.assistant?.messageId&&!matchMedia('(prefers-reduced-motion:reduce)').matches){
+    const row=[...$('messages').children].find(el=>el.dataset.messageId===String(turn.assistant.messageId));
+    if(row&&sceneDisplay.get(row)?.boundary&&row.querySelector('.sceneDivider')){
+      row.classList.add('sceneArrival');row.addEventListener('animationend',()=>row.classList.remove('sceneArrival'),{once:true});
+    }
+  }
   showTurnSignals(result.id,labels,result.answer);
   note('Ответ сохранён в истории.');
 }
 async function checkResult() {
   if (!draft?.requestId) return;
-  const status = await request('request-status',{requestId:draft.requestId});
+  const status = await request('request-status',{requestId:draft.requestId,...(state?.sceneBookmarks===true?{sceneMarks:true}:{})});
   recoveryState = status.status;
   if (status.status === 'complete' && status.result) {
     if (!state.safe) return applyResult(status.result);
@@ -671,6 +760,40 @@ function historyList() {
     list.append(row);
   }
 }
+let marksTicket=0,marksCursor=null;
+function resetMarks(){
+  ++marksTicket;marksCursor=null;$('sceneMarks').open=false;
+  $('sceneMarksList').replaceChildren();$('sceneMarksMore').hidden=true;$('sceneMarksStatus').textContent='';
+}
+async function loadMarks(more=false){
+  if(state?.sceneBookmarks!==true||!$('history').open||!$('sceneMarks').open)return;
+  const ticket=++marksTicket, beforeId=more?marksCursor:null;
+  if(more&&!beforeId)return;
+  if(!more)$('sceneMarksList').replaceChildren();
+  $('sceneMarksStatus').textContent='Загружаю закладки…';$('sceneMarksMore').hidden=true;
+  const valid=()=>ticket===marksTicket&&$('history').open&&$('sceneMarks').open;
+  try{
+    const data=await request('scene-bookmarks',{limit:24,...(beforeId?{beforeId}:{})});
+    if(!valid())return;
+    if(!Array.isArray(data?.entries)||data.entries.length>24)throw Error('Закладки недоступны.');
+    const nodes=[];
+    for(const entry of data.entries){
+      if(typeof entry?.conversationId!=='string'||!Number.isSafeInteger(entry.messageId)||entry.messageId<=0||typeof entry.title!=='string')continue;
+      const button=document.createElement('button');button.type='button';button.className='sceneMarkRow';
+      const text=document.createElement('strong');text.textContent=entry.sceneTitle||entry.title;
+      const detail=document.createElement('small');detail.textContent=(entry.sceneTitle?entry.title+' · ':'')+'Сообщение №'+entry.messageId;
+      button.append(text,detail);button.disabled=sendInFlight;
+      button.onclick=()=>{$('history').close();void run(()=>openThread(entry.conversationId,entry.messageId));};
+      nodes.push(button);
+    }
+    $('sceneMarksList').append(...nodes);
+    marksCursor=data.more===true&&Number.isSafeInteger(data.nextBeforeId)&&data.nextBeforeId>0&&(!beforeId||data.nextBeforeId<beforeId)?data.nextBeforeId:null;
+    $('sceneMarksMore').hidden=!marksCursor;
+    $('sceneMarksStatus').textContent=$('sceneMarksList').children.length?'Закладки на этом компьютере.':marksCursor?'На этой странице нет доступных сцен.':'Пока нет избранных сцен.';
+  }catch(error){if(valid())$('sceneMarksStatus').textContent=error.message||'Закладки недоступны.';}
+}
+$('sceneMarks').addEventListener('toggle',()=>{if($('sceneMarks').open)void loadMarks();else ++marksTicket;});
+$('sceneMarksMore').onclick=()=>void loadMarks(true);
 let historySearchTicket=0, historySearchTimer=0;
 function historySearchState(value='') { $('historySearchStatus').textContent=value; }
 function queueHistorySearch(){
@@ -701,10 +824,10 @@ function queueHistorySearch(){
   },240);
 }
 $('historySearch').oninput=queueHistorySearch;
-$('history').addEventListener('close',()=>{++historySearchTicket;clearTimeout(historySearchTimer);$('threads').replaceChildren();});
+$('history').addEventListener('close',()=>{++historySearchTicket;clearTimeout(historySearchTimer);$('threads').replaceChildren();resetMarks();});
 $('historyButton').onclick = () => runLocal(async () => {
   state.chats = (await request('state')).chats;
-  $('historySearch').value='';historySearchState();historyList();
+  $('historySearch').value='';historySearchState();historyList();resetMarks();
   $('history').showModal();
 });
 $('closeHistory').onclick = () => $('history').close();
@@ -764,7 +887,7 @@ $('sendForm').onsubmit = async event => {
     const raw=$('text').value, text=raw.trim(), sources=files();
     // One device offset (minutes east of UTC) for this user-initiated send and its local preview.
     const offsetMinutes=-new Date().getTimezoneOffset();
-    const body = {id:current, model:selected, text, offsetMinutes, project:$('project').checked, files:sources, confirmed:true};
+    const body = {id:current, model:selected, text, offsetMinutes, project:$('project').checked, files:sources, confirmed:true,...(state?.sceneBookmarks===true?{sceneMarks:true}:{})};
     const manual=memory()?.payload() || {}, memoryPreview=memory()?.preview() || '';
     const enabled=$('autoRecall').checked;
     const stream=state.streaming===true && $('streamAnswer').checked;
@@ -863,8 +986,8 @@ $('attach').onclick = () => {
   $('files').scrollIntoView({block:'start'});
 };
 $('choices').onchange = controls;
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && !document.querySelector('dialog[open]') && panelOpen && mobile()) panel(false); });
-matchMedia('(max-width:780px)').addEventListener('change', () => panel(!mobile()));
+document.addEventListener('keydown', e => { if (e.key !== 'Escape'||document.querySelector('dialog[open]'))return;if(readingMode&&!busy&&!localBusy){$('readerToggle').click();return;}if(panelOpen&&mobile())panel(false); });
+matchMedia('(max-width:780px)').addEventListener('change', () => panel(!readingMode&&!mobile()));
 async function health() {
   const result = await (await fetch('/health',{cache:'no-store'})).json();
   if (token && token !== result.instance) { location.reload(); return; }
@@ -901,6 +1024,7 @@ async function start() {
   const id = resume?.id ?? state.chats[0]?.id ?? '';
   const data=await readHistory(id);setPage(data);await setThread(id,data.messages,resume);
   if (draft.requestId) await run(checkResult);
+  if(state.sceneBookmarks===true&&state.sceneReader===true)setReaderMode(true);
   controls();
   if (state.key !== 'none' && !blocked()) await run(refresh, 'cloudError');
 }
