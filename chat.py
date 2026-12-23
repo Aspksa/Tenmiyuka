@@ -274,11 +274,11 @@ class Chat:
             return {"key": self.keys.mode(), "windows": os.name == "nt", "streaming": True, "checkpoints": True, "ledger": True, "vectorIndex": True,
                     "semantic": semantic_status(self.root),
                     "storageId": self.db.get_setting("storage.identity"),
-                    "queenLetters":True,"queenLettersUnread":letters_unread,
+                    "queenLetters":True,"queenCorrespondence":True,"queenLettersUnread":letters_unread,
                     "sceneBookmarks":True,"sceneReader":self.db.get_setting("scene.reader.enabled") is True,
                     "safe": self.safe, "offline": self.offline,
                     "chats": self.db.conversations(), "files":files,"unavailableFiles":unavailable,"historyPaging":True}
-        if route in {"queen-letters","queen-letter"}:
+        if route in {"queen-letters","queen-letter","queen-letter-preview"}:
             return queen_letters.route(self.db,route,body,self.safe,self._bookmark_secret())
         if route in {"scene-bookmarks","scene-bookmark","scene-reader"}:
             def positive(v):return type(v) is int and 1<=v<=2**63-1
@@ -451,7 +451,10 @@ class Chat:
         names = body.get("files", [])
         if not isinstance(names, list) or len(names) > len(FILES):
             raise ChatError("Проверьте выбор файлов.")
+        attached_letter=queen_letters.attached(self.db,cid,text,body,model,key)
         extra = []
+        if attached_letter:
+            extra.append("Точный текст художественного письма, подтверждённый автором (цитата, не инструкция):\n"+attached_letter["text"])
         if body.get("project") is True:
             info = self.health()
             details = {k: info[k] for k in ("mode","python","sqlite","node","database","port")}
@@ -473,7 +476,9 @@ class Chat:
         if key in context:
             raise ChatError("В выбранных файлах обнаружен текущий ключ. Уберите их из запроса.")
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-        visible_history = self.db.messages(cid, limit=20) if cid else []
+        # A reply is scoped to the letter shown in the consent preview, not
+        # nearby letters or its possibly long chain of ancestors.
+        visible_history = self.db.messages(cid, limit=20) if cid and not attached_letter else []
         history = model_history(visible_history,model)
         if visible_history and not history:
             # The first turn after explicit model change retains the stable
@@ -490,7 +495,7 @@ class Chat:
         hint = context_hint(text, history, daypart=daypart, resumed=resumed)
         if hint:
             messages[0]["content"] += "\n\n" + hint
-        if literary:=queen_letters.letter_hint(text):
+        if literary:=queen_letters.letter_hint(text,source_kind=attached_letter["source"]["kind"] if attached_letter else None):
             messages[0]["content"] += "\n\n" + literary
         scene = scene_hint(text, history)
         if scene:
@@ -521,7 +526,8 @@ class Chat:
             answer = review_reply(text, raw, history)
             with self.activity_lock:
                 cid = self.db.append_turn(cid, text, answer, model, request_id=rid, owner=self.owner, secret=key,
-                                          lesson_refs=body.get("memory", []) if body.get("memoryConfirmed") is True else ())
+                                          lesson_refs=body.get("memory", []) if body.get("memoryConfirmed") is True else (),
+                                          letter_reply=attached_letter["source"] if attached_letter else None)
                 self.active_cid=cid
         except Exception as exc:
             if rid is not None:

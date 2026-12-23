@@ -17,6 +17,7 @@
 <symbol id="bookmarkIcon" viewBox="0 0 24 24"><path d="M6 4h12v17l-6-4-6 4z"/></symbol>
 <symbol id="envelopeIcon" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 7 9-7"/></symbol>
 <symbol id="letterStar" viewBox="0 0 24 24"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2-5.5-2.9-5.5 2.9 1-6.2L3 9.6l6.2-.9z"/></symbol>
+<symbol id="letterReplyIcon" viewBox="0 0 24 24"><path d="m10 5-7 6 7 6v-4h5a6 6 0 0 1 6 6v-1a9 9 0 0 0-9-9h-2Z"/></symbol>
 <symbol id="cloud" viewBox="0 0 24 24"><path d="M6 18h12a4.5 4.5 0 1 0-1.3-8.8A6 6 0 0 0 5 10a4 4 0 0 0 1 8Z"/></symbol>
 <symbol id="refresh" viewBox="0 0 24 24"><path d="M4 10a8 8 0 0 1 14-4l2 3m0-6v6h-6M20 14a8 8 0 0 1-14 4l-2-3m0 6v-6h6"/></symbol>
 <symbol id="up" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
@@ -95,7 +96,7 @@
 </aside>
 </main>
 <dialog id="history"><div class="row"><h2>История диалогов</h2><button id="closeHistory" class="icon" aria-label="Закрыть"><svg><use href="#close"/></svg></button></div><label class="historySearchLabel" for="historySearch">Поиск по переписке</label><input id="historySearch" type="search" maxlength="400" placeholder="Слова, тема или дата…" autocomplete="off"><p id="historySearchStatus" role="status" aria-live="polite"></p><details id="sceneMarks" hidden><summary>Избранные сцены</summary><p id="sceneMarksStatus" role="status"></p><div id="sceneMarksList"></div><button id="sceneMarksMore" type="button" hidden>Ещё сцены</button></details><div id="threads"></div></dialog>
-<dialog id="lettersDialog" aria-labelledby="lettersTitle"><div class="row"><h2 id="lettersTitle"><svg aria-hidden="true"><use href="#envelopeIcon"/></svg>Письма королевы</h2><button id="closeLetters" class="icon" aria-label="Закрыть письма"><svg><use href="#close"/></svg></button></div><p class="lettersIntro">Личные и официальные послания из вашей переписки.</p><div class="lettersFilter"><label for="lettersFilter">Показать</label><select id="lettersFilter"><option value="all">Все письма</option><option value="favorites">Избранные</option></select></div><p id="lettersListStatus" role="status"></p><div id="lettersList"></div><button id="lettersMore" type="button" hidden>Ещё письма</button></dialog>
+<dialog id="lettersDialog" aria-labelledby="lettersTitle"><div class="row"><h2 id="lettersTitle"><svg aria-hidden="true"><use href="#envelopeIcon"/></svg>Письма королевы</h2><button id="closeLetters" class="icon" aria-label="Закрыть письма"><svg><use href="#close"/></svg></button></div><p class="lettersIntro">Личные и официальные послания из вашей переписки.</p><div class="lettersFilter"><label for="lettersFilter">Показать</label><select id="lettersFilter"><option value="all">Все письма</option><option value="unread">Непрочитанные</option><option value="favorites">Избранные</option></select></div><p id="lettersListStatus" role="status"></p><div id="lettersList"></div><button id="lettersMore" type="button" hidden>Ещё письма</button></dialog>
 <dialog id="recallDialog" aria-labelledby="recallTitle" aria-describedby="recallSummary">
 <h2 id="recallTitle">Что отправится в Cloud.ru</h2>
 <p id="recallSummary"></p>

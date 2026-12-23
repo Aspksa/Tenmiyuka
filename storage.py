@@ -94,6 +94,7 @@ MIGRATIONS = (
         END""",
     ),
     queen_letters.LETTER_MIGRATION,
+    queen_letters.CORRESPONDENCE_MIGRATION,
 )
 VERSION = len(MIGRATIONS)
 
@@ -146,6 +147,7 @@ class Database:
         db.execute("SELECT id,title,updated_utc FROM conversations LIMIT 0")
         db.execute("SELECT answer_id,cid FROM scene_bookmarks LIMIT 0")
         db.execute("SELECT answer_id,user_id,cid,kind,seen,favorite FROM queen_letters LIMIT 0")
+        db.execute("SELECT answer_id,source_id FROM queen_letter_replies LIMIT 0")
         db.execute("SELECT request_id,fingerprint,owner,status,answer_id,rejection_code FROM chat_requests LIMIT 0")
         db.execute("SELECT id,version,kind,text,source_id,updated_utc FROM memory_notes LIMIT 0")
         db.execute("SELECT word,note_id FROM memory_words LIMIT 0")
@@ -428,7 +430,7 @@ class Database:
             db.execute("""UPDATE chat_requests SET status='unknown',rejection_code=?
                           WHERE request_id=? AND owner=? AND status='pending'""", (rejection_code,rid,owner))
 
-    def append_turn(self, cid, text, answer, model, *, request_id=None, owner=None, secret=None, lesson_refs=()):
+    def append_turn(self, cid, text, answer, model, *, request_id=None, owner=None, secret=None, lesson_refs=(), letter_reply=None):
         now = utc_now()
         with self._write() as db:
             previous = None
@@ -493,7 +495,7 @@ class Database:
                     (answer_id, request_id, owner)).rowcount != 1:
                     raise StorageError("Lost local request reservation.")
                 try:
-                    queen_letters.record(db,cid,user_id,answer_id,text,answer,secret=secret)
+                    queen_letters.record(db,cid,user_id,answer_id,text,answer,secret=secret,reply=letter_reply)
                 except (ValueError,TypeError,sqlite3.Error) as exc:
                     # Do not discard a committed literary answer over a reading badge.
                     print("Local letter not marked: " + type(exc).__name__, file=sys.stderr)

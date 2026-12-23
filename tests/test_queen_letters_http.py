@@ -48,7 +48,7 @@ class Letters(TestCase):
     def test_exact_commit_archive_notifications_replay_restart(self):
         out,b,msgs=self.send();cid=out['id'];a=out['turn']['assistant'];mid=a['messageId']
         self.assertEqual(a['content'],PERSONAL)
-        self.assertEqual(a['queenLetter'],dict(kind='personal',read=False,favorite=False))
+        self.assertEqual({k:a['queenLetter'][k] for k in ('kind','read','favorite')},dict(kind='personal',read=False,favorite=False))
         self.assertEqual(msgs[-1]['content'],ASK)
         self.assertIn('камерный голос',msgs[0]['content'])
         with patch.object(cloudru,'request',side_effect=AssertionError('no provider')):
@@ -71,7 +71,7 @@ class Letters(TestCase):
                 with self.assertRaises(cloudru.ChatError) as e:
                     local.handle('queen-letter',{'id':cid,'messageId':mid,'favorite':False})
                 self.assertEqual(e.exception.status,403)
-            self.assertEqual(self.api('request-status',requestId=b['requestId'],letterMarks=True)['result']['turn']['assistant']['queenLetter'],dict(kind='personal',read=True,favorite=True))
+            self.assertEqual(self.api('request-status',requestId=b['requestId'],letterMarks=True)['result']['turn']['assistant']['queenLetter'],dict(a['queenLetter'],read=True,favorite=True))
             self.api('queen-letter',id=cid,messageId=mid,favorite=False)
             self.assertEqual(self.api('queen-letters',favorites=True)['entries'],[])
         with self.db._connect() as con:

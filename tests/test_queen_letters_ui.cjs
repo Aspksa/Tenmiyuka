@@ -50,6 +50,8 @@ s=main.create_server();print(s.server_port,flush=True);s.serve_forever()
  assert.equal(await personal.locator('p').textContent(),PERSONAL);assert.equal(await fs.readFile(path.join(root,'calls'),'utf8'),'x');
  await send('Напиши официальное письмо от королевы');
  const official=page.locator('article.assistant[data-message-id="4"]');await official.locator('.letterCover').waitFor();
+ assert.equal(await official.locator('.letterCover').getAttribute('data-kind'),'official');assert.equal(await personal.locator('.letterCover').getAttribute('data-kind'),'personal');
+ assert.notEqual(await official.locator('.letterSeal').evaluate(e=>getComputedStyle(e).backgroundImage),await personal.locator('.letterSeal').evaluate(e=>getComputedStyle(e).backgroundImage));
  assert.equal(await page.locator('#lettersCount').textContent(),'1');assert(await official.locator('p').isHidden());
  await page.locator('#lettersButton').click();await page.locator('#lettersList .mailRow').first().waitFor();
  assert.equal(await page.locator('#lettersList .mailRow').count(),2);assert.equal(await page.locator('#lettersList .mailUnread').count(),1);

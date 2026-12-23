@@ -420,3 +420,52 @@ body.readerMode .jumpLatest{position:static;transform:none;margin:0 auto;min-hei
   #messages .letterFavorite[aria-pressed=true]{color:Highlight}
 }
 #notice.letterNotice{color:#dfc28f}
+
+/* Private and official correspondence share a royal seal, not a second chat UI. */
+#messages .letterCover{position:relative;padding:3px 4px;max-inline-size:min(100%,65ch);border-radius:16px;background:linear-gradient(115deg,#34291d78,#1e1b19 72%);box-shadow:0 6px 20px #00000014;overflow:hidden}
+#messages .letterCover[data-kind=personal]{border-color:#66503c;background:linear-gradient(112deg,#35231b9c,#211d1a 72%)}
+#messages .letterCover[data-kind=official]{border-color:#8c7147;background:linear-gradient(112deg,#2c2921,#1c1c1b 72%)}
+#messages .letterCover.letterUnread{border-color:#b08b50}
+#messages .letterOpen{gap:14px;padding:13px 10px;align-items:center}
+.letterSeal{position:relative;width:49px;height:49px;border:1px solid #b39258;background:radial-gradient(circle at 34% 26%,#995344,#5a261f 67%,#391a16);color:#eac48b;box-shadow:inset 0 0 0 3px #4f261f,inset 0 0 0 4px #d2a35a68,0 3px 8px #0006}
+.letterSeal svg{height:28px;width:28px;stroke-width:1.55;filter:drop-shadow(0 1px 1px #0008)}
+.letterCover[data-kind=official] .letterSeal{background:radial-gradient(circle at 31% 24%,#7f6a45,#443825 65%,#30291d);box-shadow:inset 0 0 0 3px #51442d,inset 0 0 0 4px #d5b87985,0 3px 8px #0006}
+.letterWords{gap:4px;min-width:0}
+#messages .letterWords .letterKind{font:500 .68rem/1.35 "Segoe UI",system-ui,sans-serif;letter-spacing:.045em;color:#d4b481;margin:0;text-transform:uppercase}
+.letterWords .letterHeading{font:500 clamp(1.02rem,.96rem + .35vw,1.14rem)/1.44 Georgia,"Times New Roman",serif;color:#f1e7d6;overflow-wrap:anywhere}
+#messages .letterWords .letterSub{font-size:.72rem;color:#c1ae92;margin:0}
+#messages .letterFavorite{width:37px;height:37px;color:#b29c7b;border-radius:11px}
+#messages article.assistant .royalLetterBody{position:relative;margin:0;max-inline-size:min(100%,65ch);padding:22px clamp(15px,3vw,30px) 25px;background:linear-gradient(126deg,#32271c3a,#221e1c16 72%);border:0;border-left:1px solid #80613d77;color:#f1e5d4;border-radius:0 10px 10px 0}
+#messages article.assistant .royalLetterBody[data-kind=official]{border-top:1px solid #91754b55;border-bottom:1px solid #91754b55;border-left:1px solid #91754b99;background:linear-gradient(128deg,#4037252a,#1a1b1a0d);border-radius:0}
+#messages .royalSignature{font-family:"Segoe Script","Palatino Linotype",Georgia,serif;font-size:1.12em;font-style:italic;letter-spacing:.035em;color:#e5ba79}
+#messages .letterActions{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;max-inline-size:min(100%,65ch);padding-block:7px;margin:0}
+#messages .letterReply{border:1px solid #6c5133;background:#ae784012;color:#e3c18d;font-size:.81rem;padding:8px 11px;gap:7px;min-height:36px;border-radius:9px}
+#messages .letterReply svg{width:16px;height:16px}
+#messages .letterReadFull{width:36px;height:36px;padding:7px;color:#bfa57f;border:1px solid #40352a;border-radius:9px}
+#messages .letterParent{color:#c0a885;justify-content:flex-start;font-size:.75rem;min-height:32px;max-width:100%;white-space:normal;overflow-wrap:anywhere;padding:4px 0}
+#notice.letterNotice{display:flex;align-items:center;flex-wrap:wrap;gap:5px 8px;color:#dfc28f;border-left:1px solid #a78048;padding-inline-start:8px}
+#notice.letterNotice .letterNoticeOpen{padding:4px 9px;border:1px solid #6c5133;color:#edce9f;font-size:.76rem;min-height:30px}
+#lettersDialog{background:linear-gradient(145deg,#24201b,#191819 62%);border-color:#765d3b}
+#lettersDialog h2{font:500 1.22rem/1.4 Georgia,"Times New Roman",serif;color:#f1e4ce}
+#lettersList .mailRow{background:linear-gradient(115deg,#34261b54,#211e1a);border-radius:11px;min-height:62px;padding:10px}
+#lettersList .mailRow.mailUnread{border-color:#9c7948}
+.mailRowSeal{width:35px;height:35px;border-color:#96754b;background:#ad824511}
+.mailRowText strong{font-size:1rem;line-height:1.46}
+.mailRowText small{line-height:1.35}
+@media (prefers-reduced-motion:no-preference){
+  #messages .letterReveal{animation:letterUnseal .26s ease-out 1}
+  @keyframes letterUnseal {from{opacity:0.45;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}
+}
+@media (max-width:780px){
+  #messages .letterOpen{gap:11px;padding:10px 8px}
+  .letterSeal{width:43px;height:43px}.letterSeal svg{width:25px;height:25px}
+  #messages article.assistant .royalLetterBody{padding:18px 15px 20px}
+  #messages .letterReply,#messages .letterReadFull{min-height:42px}
+  #messages .letterReadFull{width:42px}
+  #messages .letterFavorite{min-width:38px;width:38px;height:42px}
+}
+@media (forced-colors:active){
+  .letterSeal,.letterCover[data-kind=official] .letterSeal{background:Canvas;border:1px solid ButtonText;box-shadow:none;color:CanvasText}
+  #messages .royalSignature{color:CanvasText}
+  #messages article.assistant .royalLetterBody[data-kind=official]{border-color:GrayText}
+}

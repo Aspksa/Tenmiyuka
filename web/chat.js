@@ -62,7 +62,7 @@ const files = () => Array.from($('choices').querySelectorAll('input:checked'), e
 function note(text = '', id = 'notice') {
   $(id).textContent = text;
   $(id).hidden = !text;
-  if(id==='notice')$(id).classList.toggle('letterNotice',text==='Получено письмо от Тэнмиюки. Открой его в чате.');
+  if(id==='notice')$(id).classList.toggle('letterNotice',text==='Получено письмо от Тэнмиюки.');
 }
 let panelOpen=!mobile();
 function panel(open) {
@@ -118,15 +118,22 @@ function controls() {
   $('refresh').disabled = busy || localBusy || blocked() || !hasKey;
   $('streamOption').hidden = state?.streaming!==true;
   $('streamAnswer').disabled = busy || blocked() || state?.streaming!==true;
-  $('send').disabled = busy || localBusy || !draft || Boolean(draft.requestId) || !ready || !$('text').value.trim();
+  const replying=replyDraft($('text').value);
+  $('send').disabled = busy || localBusy || !draft || Boolean(draft.requestId) || !ready || !$('text').value.trim() || Boolean(replying&&!replying.text.trim());
   $('text').disabled = !draft || !state || state.safe || busy;
   $('project').disabled = $('autoRecall').disabled = busy || blocked();
   $('attach').disabled = busy || blocked();
   $('new').disabled = busy || localBusy || !state;
   $('historyButton').disabled = localBusy || !state || (busy&&!sendInFlight);
   $('lettersButton').hidden=state?.queenLetters!==true;
+  $('lettersFilter').querySelector('option[value=unread]').hidden=state?.queenCorrespondence!==true;
   $('lettersButton').disabled=localBusy||letterWriting||!state||(busy&&!sendInFlight);
   for(const button of $('messages').querySelectorAll('.letterOpen,.letterFavorite'))button.disabled=letterWriting||localBusy||(busy&&!sendInFlight)||(state?.safe&&button.classList.contains('letterFavorite'));
+  for(const button of $('messages').querySelectorAll('.letterReply,.letterReadFull,.letterParent')){
+    button.disabled=busy||localBusy||letterWriting||(button.classList.contains('letterReply')&&(state?.safe||Boolean(draft?.requestId)));
+    if(button.classList.contains('letterReadFull'))button.hidden=readingMode;
+    if(button.classList.contains('letterReply'))button.hidden=state?.queenCorrespondence!==true;
+  }
   $('readerToggle').hidden=state?.sceneBookmarks!==true;
   $('readerToggle').disabled=busy||localBusy||!state;
   $('sceneMarks').hidden=state?.sceneBookmarks!==true;
@@ -461,14 +468,65 @@ function updateLetterBadge(count){
   $('lettersButton').setAttribute('aria-label',title);$('lettersButton').title=title;
 }
 function validLetter(meta){return Boolean(meta&&['personal','official'].includes(meta.kind)&&typeof meta.read==='boolean'&&typeof meta.favorite==='boolean');}
+const REPLY_PREFIX=/^Ответь на письмо Тэнмиюки №([1-9][0-9]{0,18}):(?:\r?\n|$)/u;
+function replyDraft(text){
+  const match=REPLY_PREFIX.exec(text);if(!match)return null;
+  const mid=Number(match[1]);return Number.isSafeInteger(mid)&&mid>0?{messageId:mid,text:text.slice(match[0].length)}:null;
+}
+function letterMeta(data,previous={}){
+  return {kind:data.kind,read:data.read,favorite:data.favorite,
+    subject:typeof data.subject==='string'?data.subject:previous.subject||'',
+    createdAt:typeof data.createdAt==='string'?data.createdAt:previous.createdAt||'',
+    replyTo:Number.isSafeInteger(data.replyTo)&&data.replyTo>0?data.replyTo:null};
+}
+function letterDate(meta){
+  const date=typeof meta?.createdAt==='string'?new Date(meta.createdAt):null;
+  return date&&Number.isFinite(date.valueOf())?date.toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):'';
+}
+function letterSubject(meta){return typeof meta?.subject==='string'&&meta.subject.trim()?meta.subject.trim().slice(0,120):letterTitle(meta);}
+async function beginLetterReply(item,id,mid){
+  if(current!==id||!item.isConnected||state.safe||busy||localBusy||draft?.requestId)return;
+  await run(async()=>{
+    if(readingMode){const r=await request('scene-reader',{enabled:false});if(r?.enabled!==false)throw Error('Не удалось выйти из чтения.');state.sceneReader=false;setReaderMode(false);}
+    const old=$('text').value,prefix='Ответь на письмо Тэнмиюки №'+mid+':\n',prev=replyDraft(old);
+    if(prev?.messageId!==mid)$('text').value=prefix+(prev?prev.text:old);
+    $('text').dispatchEvent(new Event('input',{bubbles:true}));
+    await flushDraft();
+  },'readerStatus');
+  $('text').focus({preventScroll:true});$('text').setSelectionRange($('text').value.length,$('text').value.length);
+}
+async function readLetterFullscreen(item,id,mid){
+  if(current!==id||!item.isConnected||busy||localBusy)return;
+  await run(async()=>{
+    if(!readingMode){if(!state.safe){await flushDraft();const r=await request('scene-reader',{enabled:true});
+      if(r?.enabled!==true)throw Error('Не удалось открыть читалку.');state.sceneReader=true;}
+      setReaderMode(true);}
+    if(await openLetter(item,id,mid,true)){item.tabIndex=-1;item.focus({preventScroll:true});item.scrollIntoView({block:'start'});}
+  },'readerStatus');
+}
+function decorateSignature(body,stored){
+  if(body.classList.contains('letterSignatureDecorated'))return;
+  const text=stored.text,match=/(^|[\r\n])([ \t]*(?:[—–-][ \t]*)?(?:(?:твоя|ваша|королева|с уважением[,]?)[ \t]+)?тэнмиюка[.!]?[ \t]*)(?=[\r\n \t]*$)/iu.exec(text);
+  if(!match)return;
+  const from=match.index+match[1].length,end=from+match[2].length,signature=document.createElement('span');
+  signature.className='royalSignature';signature.textContent=text.slice(from,end);
+  body.replaceChildren(document.createTextNode(text.slice(0,from)),signature,document.createTextNode(text.slice(end)));
+  body.classList.add('letterSignatureDecorated');
+}
+
 function letterTitle(meta){return meta.kind==='official'?'Официальное письмо':'Личное письмо';}
 function drawLetter(item,stored){
   const cover=item.querySelector('.letterCover'),body=item.querySelector('p');
   if(!cover||!body||!validLetter(stored.queenLetter))return;
   const meta=stored.queenLetter,expanded=stored.letterExpanded===true;
-  body.hidden=!expanded;cover.classList.toggle('letterUnread',!meta.read);
-  cover.querySelector('.letterHeading').textContent=letterTitle(meta)+' · Тэнмиюка';
-  cover.querySelector('.letterSub').textContent=expanded?'Послание открыто':meta.read?'Нажми, чтобы прочитать снова':'Новое послание · Открыть';
+  body.hidden=!expanded;cover.classList.toggle('letterUnread',!meta.read);cover.dataset.kind=meta.kind;body.dataset.kind=meta.kind;
+  cover.querySelector('.letterKind').textContent=letterTitle(meta)+' · Тэнмиюка';
+  cover.querySelector('.letterHeading').textContent=letterSubject(meta);
+  cover.querySelector('.letterSub').textContent=[letterDate(meta),expanded?'Открыто':meta.read?'Прочитано · Открыть':'Новое · Открыть'].filter(Boolean).join(' · ');
+  const actions=item.querySelector('.letterActions');if(actions){actions.hidden=!expanded;
+    const source=actions.querySelector('.letterParent');source.hidden=!meta.replyTo;
+    if(meta.replyTo)source.textContent='В ответ на письмо №'+meta.replyTo;
+  }
   const open=cover.querySelector('.letterOpen');open.setAttribute('aria-expanded',String(expanded));
   open.setAttribute('aria-label',expanded?'Свернуть письмо':'Открыть письмо от Тэнмиюки');
   const star=cover.querySelector('.letterFavorite');star.hidden=!expanded;
@@ -484,7 +542,7 @@ async function setLetterState(item,id,mid,changes,allowBusy=false){
     const data=await request('queen-letter',{id,messageId:mid,...changes});
     if(data?.conversationId!==id||data.messageId!==mid||!validLetter(data))throw Error('Письмо больше недоступно.');
     updateLetterBadge(data.unreadCount);
-    if(item.isConnected&&current===id){stored.queenLetter={kind:data.kind,read:data.read,favorite:data.favorite};drawLetter(item,stored);return true;}
+    if(item.isConnected&&current===id){stored.queenLetter=letterMeta(data,stored.queenLetter);drawLetter(item,stored);return true;}
     return false;
   }catch(error){note(error.message||'Не удалось открыть письмо.','readerStatus');return false;}
   finally{letterWriting=false;controls();}
@@ -493,24 +551,41 @@ async function openLetter(item,id,mid,allowBusy=false){
   const s=renderedRows.get(item);if(!s||!validLetter(s.queenLetter)||!item.isConnected||current!==id)return false;
   if(!s.queenLetter.read&&!await setLetterState(item,id,mid,{read:true},allowBusy))return false;
   if(!item.isConnected||current!==id)return false;
-  s.letterExpanded=true;drawLetter(item,s);if($('notice').classList.contains('letterNotice'))note();latestState();return true;
+  const fresh=!s.letterExpanded;s.letterExpanded=true;drawLetter(item,s);
+  if(fresh&&!matchMedia('(prefers-reduced-motion:reduce)').matches){
+    const sheet=item.querySelector('.royalLetterBody');if(sheet){sheet.classList.add('letterReveal');sheet.addEventListener('animationend',()=>sheet.classList.remove('letterReveal'),{once:true});}
+  }
+  if($('notice').classList.contains('letterNotice'))note();latestState();return true;
 }
 function decorateLetter(item,row,id,stored){
   const cover=item.querySelector('.letterCover'),body=item.querySelector('p'),caption=item.querySelector('.documentCaption');
   const valid=state?.queenLetters===true&&row?.role==='assistant'&&validLetter(row.queenLetter)&&Number.isSafeInteger(row.messageId)&&row.messageId>0&&id;
-  if(!valid){if(cover){cover.remove();body.hidden=false;body.classList.remove('royalLetterBody');if(caption)caption.hidden=false;}delete stored.queenLetter;delete stored.letterExpanded;return;}
+  if(!valid){if(cover){cover.remove();item.querySelector('.letterActions')?.remove();body.hidden=false;body.classList.remove('royalLetterBody','letterSignatureDecorated','letterReveal');body.replaceChildren();renderAnswer(body,stored.text,sceneDisplay.get(item)||{});if(caption)caption.hidden=false;}delete stored.queenLetter;delete stored.letterExpanded;return;}
   if(!stored.queenLetter||stored.queenLetter.kind!==row.queenLetter.kind)stored.letterExpanded=row.queenLetter.read;
-  stored.queenLetter={kind:row.queenLetter.kind,read:row.queenLetter.read,favorite:row.queenLetter.favorite};
-  body.classList.add('royalLetterBody');if(caption)caption.hidden=true;
+  stored.queenLetter=letterMeta(row.queenLetter);
+  body.classList.add('royalLetterBody');decorateSignature(body,stored);if(caption)caption.hidden=true;
   if(!cover){
     const box=document.createElement('div');box.className='letterCover';
     const open=document.createElement('button');open.type='button';open.className='letterOpen';
-    const seal=document.createElement('span');seal.className='letterSeal';seal.append(mailIcon('envelopeIcon'));
+    const seal=document.createElement('span');seal.className='letterSeal';seal.append(mailIcon('fox'));
     const words=document.createElement('span');words.className='letterWords';
+    const kind=document.createElement('small');kind.className='letterKind';
     const title=document.createElement('strong');title.className='letterHeading';
-    const sub=document.createElement('small');sub.className='letterSub';words.append(title,sub);open.append(seal,words);
+    const sub=document.createElement('small');sub.className='letterSub';words.append(kind,title,sub);open.append(seal,words);
     const star=document.createElement('button');star.type='button';star.className='letterFavorite';star.append(mailIcon('letterStar'));
     box.append(open,star);item.insertBefore(box,body);
+    const actions=document.createElement('div');actions.className='letterActions';
+    const reply=document.createElement('button');reply.type='button';reply.className='letterReply';reply.append(mailIcon('letterReplyIcon'),document.createTextNode('Ответить письмом'));
+    reply.onclick=()=>void beginLetterReply(item,id,row.messageId);
+    const full=document.createElement('button');full.type='button';full.className='letterReadFull';full.setAttribute('aria-label','Читать письмо на весь экран');full.title='Читать письмо на весь экран';full.append(mailIcon('bookIcon'));
+    full.onclick=()=>void readLetterFullscreen(item,id,row.messageId);
+    const parent=document.createElement('button');parent.type='button';parent.className='letterParent';parent.hidden=true;
+    parent.onclick=()=>{const mid=stored.queenLetter?.replyTo;if(!Number.isSafeInteger(mid)||mid<=0)return;void run(async()=>{
+      await openThread(id,mid);const target=[...$('messages').children].find(el=>el.dataset.messageId===String(mid));
+      if(target&&await openLetter(target,id,mid,true)){target.tabIndex=-1;target.focus({preventScroll:true});target.scrollIntoView({block:'start'});latestState();}
+    },'readerStatus');};
+    actions.append(reply,full,parent);body.after(actions);
+
     open.onclick=async()=>{
       if(letterWriting||localBusy||(busy&&!sendInFlight))return;
       if(stored.letterExpanded){stored.letterExpanded=false;drawLetter(item,stored);latestState();return;}
@@ -777,7 +852,20 @@ async function applyResult(result, sent=null) {
     }
   }
   showTurnSignals(result.id,labels,result.answer);
-  note(sent&&validLetter(turn?.assistant?.queenLetter)&&!turn.assistant.queenLetter.read?'Получено письмо от Тэнмиюки. Открой его в чате.':'Ответ сохранён в истории.');
+  const freshLetter=sent&&validLetter(turn?.assistant?.queenLetter)&&!turn.assistant.queenLetter.read;
+  note(freshLetter?'Получено письмо от Тэнмиюки.':'Ответ сохранён в истории.');
+  if(freshLetter){
+    const toast=document.createElement('button');toast.type='button';toast.className='letterNoticeOpen';toast.textContent='Открыть';
+    toast.setAttribute('aria-label','Открыть новое письмо');
+    toast.onclick=async()=>{if(busy||localBusy)return;const id=result.id,mid=turn.assistant.messageId;
+      await run(async()=>{let target=[...$('messages').children].find(el=>el.dataset.messageId===String(mid));
+        if(!target||current!==id){await openThread(id,mid);target=[...$('messages').children].find(el=>el.dataset.messageId===String(mid));}
+        if(!target||!await openLetter(target,id,mid,true))throw Error('Письмо недоступно.');
+        target.querySelector('.letterOpen')?.focus({preventScroll:true});target.scrollIntoView({block:'start'});latestState();
+      },'readerStatus');
+    };
+    $('notice').append(toast);
+  }
 }
 async function checkResult() {
   if (!draft?.requestId) return;
@@ -845,12 +933,12 @@ function resetLetters(){
 async function loadLetters(more=false){
   if(state?.queenLetters!==true||!$('lettersDialog').open)return;
   const before=more?lettersCursor:null;if(more&&!before)return;
-  const ticket=++lettersTicket,favorites=$('lettersFilter').value==='favorites';
+  const ticket=++lettersTicket,filter=$('lettersFilter').value,favorites=filter==='favorites',unread=filter==='unread';
   if(!more)$('lettersList').replaceChildren();
   $('lettersMore').hidden=true;$('lettersListStatus').textContent='Открываю письма…';
-  const valid=()=>ticket===lettersTicket&&$('lettersDialog').open&&favorites===($('lettersFilter').value==='favorites');
+  const valid=()=>ticket===lettersTicket&&$('lettersDialog').open&&filter===$('lettersFilter').value;
   try{
-    const data=await request('queen-letters',{favorites,limit:24,...(before?{beforeId:before}:{})});
+    const data=await request('queen-letters',{favorites,...(unread?{unread:true}:{}),limit:24,...(before?{beforeId:before}:{})});
     if(!valid())return;
     if(!Array.isArray(data?.entries)||data.entries.length>24)throw Error('Письма недоступны.');
     updateLetterBadge(data.unreadCount);
@@ -859,10 +947,10 @@ async function loadLetters(more=false){
       const button=document.createElement('button');button.type='button';button.className='mailRow';button.classList.toggle('mailUnread',!entry.read);button.disabled=sendInFlight;
       const seal=document.createElement('span');seal.className='mailRowSeal';seal.append(mailIcon('envelopeIcon'));
       const words=document.createElement('span');words.className='mailRowText';
-      const heading=document.createElement('strong');heading.textContent=letterTitle(entry)+(entry.favorite?' · Избранное':'');
+      const heading=document.createElement('strong');heading.textContent=letterSubject(entry)+(entry.favorite?' · Избранное':'');
       const detail=document.createElement('small');
       const created=typeof entry.createdAt==='string'?new Date(entry.createdAt):null;
-      detail.textContent=created&&Number.isFinite(created.valueOf())?created.toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):'Сообщение №'+entry.messageId;
+      detail.textContent=[letterTitle(entry),created&&Number.isFinite(created.valueOf())?created.toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):'Сообщение №'+entry.messageId].join(' · ');
       const badge=document.createElement('small');badge.className='mailRowState';badge.textContent=entry.read?'Прочитано':'Новое';
       words.append(heading,detail);button.append(seal,words,badge);
       button.onclick=()=>{
@@ -878,7 +966,7 @@ async function loadLetters(more=false){
     }
     lettersCursor=data.more===true&&Number.isSafeInteger(data.nextBeforeId)&&data.nextBeforeId>0&&(!before||data.nextBeforeId<before)?data.nextBeforeId:null;
     $('lettersMore').hidden=!lettersCursor;
-    $('lettersListStatus').textContent=$('lettersList').childElementCount?'Нажми на письмо, чтобы открыть его в чате.':lettersCursor?'На этой странице нет доступных писем.':favorites?'Пока нет избранных писем.':'Пока нет писем. Попроси Тэнмиюку написать послание.';
+    $('lettersListStatus').textContent=$('lettersList').childElementCount?'Нажми на письмо, чтобы открыть его в чате.':lettersCursor?'На этой странице нет доступных писем.':favorites?'Пока нет избранных писем.':unread?'Все письма прочитаны.':'Пока нет писем. Попроси Тэнмиюку написать послание.';
   }catch(error){if(valid())$('lettersListStatus').textContent=error.message||'Письма недоступны.';}
 }
 $('lettersButton').onclick=()=>runLocal(async()=>{
@@ -974,9 +1062,10 @@ $('text').onkeydown = event => {
 };
 // Show the exact material, not a summary or just a link. Long turns remain
 // readable on a phone; unlike window.confirm(), the body is never truncated.
-function confirmRecall(summary, sections) {
+function confirmRecall(summary, sections, requiredLetter=false) {
   const box = $('recallDialog');
   $('recallSummary').textContent = summary;
+  const without=box.querySelector('button[value=without]');without.hidden=requiredLetter;
   const nodes=sections.map(([title,text])=>{
     const wrap=document.createElement('section'), label=document.createElement('h3'), quote=document.createElement('pre');
     label.textContent=title; quote.textContent=text; wrap.append(label,quote); return wrap;
@@ -985,7 +1074,7 @@ function confirmRecall(summary, sections) {
   box.returnValue='';
   return new Promise(resolve=>{
     box.addEventListener('close',()=>{
-      $('recallProof').replaceChildren();
+      $('recallProof').replaceChildren();without.hidden=false;
       resolve(box.returnValue);
     },{once:true});
     box.showModal();
@@ -1026,8 +1115,23 @@ $('sendForm').onsubmit = async event => {
       !draft?.requestId && (state.streaming===true && $('streamAnswer').checked)===stream && $('autoRecall').checked===enabled && $('project').checked===body.project &&
       JSON.stringify(files())===JSON.stringify(sources) &&
       JSON.stringify(memory()?.payload() || {})===JSON.stringify(manual) && (memory()?.preview() || '')===memoryPreview;
-    let notes=[],turns=[],checkpoint=null;
-    if(enabled) {
+    let notes=[],turns=[],checkpoint=null,replySource=null,replyText='';
+    const typedReply=state?.queenLetters===true?replyDraft(raw):null;
+    if(typedReply){
+      if(!typedReply.text.trim()){note('Напиши свой ответ на письмо.');return;}
+      try{
+        const preview=await request('queen-letter-preview',{id:body.id,text,model:selected});
+        const source=preview?.source;
+        if(!source||source.conversationId!==body.id||source.messageId!==typedReply.messageId||
+          typeof source.digest!=='string'||!/^[0-9a-f]{64}$/.test(source.digest)||typeof preview.text!=='string'||!preview.text.trim()){
+          throw Error('Исходное письмо не найдено или изменилось.');
+        }
+        replySource={conversationId:source.conversationId,messageId:source.messageId,digest:source.digest};replyText=preview.text;
+      }catch(error){note(error.message||'Исходное письмо недоступно. Ничего не отправлено.');return;}
+    }
+    // A reply is deliberately bound to the exact selected letter, not another
+    // automatic memory search. Manually chosen context still needs consent.
+    if(enabled&&!typedReply) {
       note('Подбираю контекст на этом компьютере…');
       try {
         const data=await request('recall-preview',{text,id:body.id,offsetMinutes,model:selected});
@@ -1039,16 +1143,17 @@ $('sendForm').onsubmit = async event => {
     }
     if(!unchanged()) {note('Черновик или выбранные данные изменились. Проверьте и отправьте ещё раз.');return;}
     note();
-    const summary='Сообщение и до 10 последних пар реплик текущего диалога. Модель: '+selected+
+    const summary=(replySource?'Твой ответ и показанное исходное письмо. Модель: ':'Сообщение и до 10 последних пар реплик текущего диалога. Модель: ')+selected+
       '. Возможна оплата по тарифу.'+(body.project?' Включена диагностика проекта.':'')+
       (sources.length?' Также отправятся файлы целиком: '+sources.join(', ')+'.':'');
-    if(notes.length || turns.length || checkpoint) {
+    if(notes.length || turns.length || checkpoint || replySource) {
       const shown=[];
+      if(replySource)shown.push(['Исходное письмо №'+replySource.messageId+' · точный текст',replyText]);
       if(memoryPreview) shown.push(['Вы выбрали вручную',memoryPreview]);
       for(const n of notes) shown.push([n.matchType==='reported_result'?'В похожем вопросе с этой моделью вы отметили, что совет помог':n.matchType==='semantic'?'Приблизительно похожая запись':n.kind==='lesson'?'Подобранный урок':'Подобранный факт',n.text]);
       for(const t of turns) shown.push([t.matchType==='semantic'?'Приблизительно похожий прошлый разговор':'Фрагмент прошлого разговора',t.text]);
       if(checkpoint)shown.push(['Контрольная точка художественной сцены',checkpoint.text]);
-      const choice=await confirmRecall(summary+' Для обычных сообщений разрешение действует до перезагрузки страницы; для подобранной памяти подтверждение требуется каждый раз.',shown);
+      const choice=await confirmRecall(summary+(replySource?' Подтверди отправку именно этого письма и твоего ответа.':' Для обычных сообщений разрешение действует до перезагрузки страницы; для подобранной памяти подтверждение требуется каждый раз.'),shown,Boolean(replySource));
       if(choice==='without') {
         $('autoRecall').checked=false;
         note('Подбор выключен. Ничего не отправлено. Записи, выбранные вручную, не изменены.');
@@ -1063,6 +1168,7 @@ $('sendForm').onsubmit = async event => {
     }
     if(!unchanged()) {note('Данные изменились. Проверьте и отправьте ещё раз.');return;}
     permission=selected;
+    if(replySource)Object.assign(body,{letterReply:replySource,letterReplyConfirmed:true});
     if(memoryPreview) Object.assign(body,manual);
     else if(notes.length) Object.assign(body,{memory:notes.map(({memoryId,version})=>({memoryId,version})),memoryConfirmed:true});
     if(turns.length) Object.assign(body,{recall:turns.map(({conversationId,userId,assistantId,digest})=>({conversationId,userId,assistantId,digest})),recallConfirmed:true});
