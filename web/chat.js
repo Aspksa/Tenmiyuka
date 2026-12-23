@@ -61,11 +61,14 @@ function note(text = '', id = 'notice') {
   $(id).textContent = text;
   $(id).hidden = !text;
 }
+let panelOpen=!mobile();
 function panel(open) {
-  $('side').classList.toggle('open', open);
-  $('panel').setAttribute('aria-expanded', String(open));
-  document.querySelector('.chat').inert = mobile() && open;
-  if (!open && mobile()) $('panel').focus();
+  panelOpen=Boolean(open);
+  $('side').classList.toggle('open', panelOpen);
+  document.querySelector('main').classList.toggle('panelClosed',!mobile() && !panelOpen);
+  $('panel').setAttribute('aria-expanded', String(panelOpen));
+  document.querySelector('.chat').inert = mobile() && panelOpen;
+  if (!panelOpen && (mobile() || $('side').contains(document.activeElement))) $('panel').focus();
 }
 function setup() {
   panel(true);
@@ -89,7 +92,7 @@ function controls() {
   $('replace').disabled = busy || blocked();
   $('forget').disabled = busy || !state || state.safe;
   $('activeModel').textContent = ready ? selected.split('/').pop() : '';
-  $('attached').textContent = files().length ? 'Файлов ' + files().length : 'Файлы проекта';
+  $('attached').textContent = files().length ? 'Файлов ' + files().length : 'Файлы';
   $('setup').hidden = Boolean(ready || blocked());
   $('setup').textContent = hasKey ? 'Настроить Cloud.ru' : 'Подключить Cloud.ru';
   $('hint').textContent = !state ? 'Запуск приложения…' : state.safe ? 'Резервный режим. История доступна для чтения.' :
@@ -163,7 +166,7 @@ $('keys').onsubmit = event => {
     permission = '';
     catalog(data);
     note();
-    panel(false);
+    if(mobile()) panel(false);
   }, 'cloudError');
 };
 $('replace').onclick = () => {
@@ -255,13 +258,22 @@ function renderAnswer(node,text) {
   node.append(fragment);
 }
 
-function message(role, text, model = '') {
+const nearBottom=()=>{const el=$('scroll');return el.scrollHeight-el.scrollTop-el.clientHeight<80;};
+function latestState(){ $('jumpLatest').hidden=!$('messages').children.length || nearBottom(); }
+function toLatest(){ const el=$('scroll');el.scrollTop=el.scrollHeight;latestState(); }
+$('scroll').addEventListener('scroll',latestState,{passive:true});
+$('jumpLatest').onclick=()=>{toLatest();$('scroll').focus({preventScroll:true});};
+function message(role, text, model = '', follow=true) {
   $('welcome').hidden = true;
   const item = document.createElement('article');
   item.className = role;
   if (role === 'assistant') {
     const label = document.createElement('small');
-    label.textContent = 'Тэнмиюка · ' + model;
+    label.className='speaker';
+    const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');icon.setAttribute('aria-hidden','true');
+    const use=document.createElementNS('http://www.w3.org/2000/svg','use');use.setAttribute('href','#fox');icon.append(use);
+    const name=document.createElement('span');name.textContent='Тэнмиюка';label.append(icon,name);
+    if(model){const tag=document.createElement('span');tag.className='speakerModel';tag.textContent=model.split('/').pop();tag.title=model;label.append(tag);}
     item.append(label);
   }
   const content = document.createElement('p');
@@ -269,7 +281,7 @@ function message(role, text, model = '') {
   else content.textContent = text;
   item.append(content);
   $('messages').append(item);
-  $('scroll').scrollTop = $('scroll').scrollHeight;
+  if(follow)toLatest();
   return item;
 }
 async function setThread(id, messages = [], local = null) {
@@ -283,7 +295,7 @@ async function setThread(id, messages = [], local = null) {
   $('messages').replaceChildren();
   $('welcome').hidden = messages.length > 0;
   for (const row of messages) {
-    const item=message(row.role, row.content, row.model);
+    const item=message(row.role, row.content, row.model,false);
     if (Number.isSafeInteger(row.messageId)) item.dataset.messageId=String(row.messageId);
   }
   $('text').value = draft.text;
@@ -293,6 +305,7 @@ async function setThread(id, messages = [], local = null) {
   draftStatus(draft.text ? 'Черновик на этом компьютере' : '');
   note(draft.requestId ? 'Есть незавершённая отправка. Повторного запроса к модели не будет.' : '');
   controls();
+  toLatest();
   window.dispatchEvent(new CustomEvent('tenmiyuka:thread',{detail:{id}}));
 }
 async function openThread(id, anchor = null) {
@@ -319,9 +332,13 @@ async function applyResult(result) {
     $('text').value = textBefore;
     throw error;
   }
+  // The reader can move up while the provider is working. Preserve that
+  // position when the same conversation is rebuilt from the stored result.
+  const previousScroll=current===result.id && !nearBottom() ? $('scroll').scrollTop : null;
   state.chats = (await request('state')).chats;
   await openThread(result.id);
   note('Ответ сохранён в истории.');
+  if(previousScroll!==null){$('scroll').scrollTop=previousScroll;latestState();}
 }
 async function checkResult() {
   if (!draft?.requestId) return;
@@ -544,7 +561,7 @@ $('sendForm').onsubmit = async event => {
   });
   $('text').focus();
 };
-$('panel').onclick = () => panel(true);
+$('panel').onclick = () => panel(!panelOpen);
 $('closeSide').onclick = () => panel(false);
 $('setup').onclick = setup;
 $('attach').onclick = () => {
@@ -553,8 +570,8 @@ $('attach').onclick = () => {
   $('files').scrollIntoView({block:'start'});
 };
 $('choices').onchange = controls;
-document.addEventListener('keydown', e => { if (e.key === 'Escape') panel(false); });
-matchMedia('(max-width:780px)').addEventListener('change', () => panel(false));
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !document.querySelector('dialog[open]') && panelOpen && mobile()) panel(false); });
+matchMedia('(max-width:780px)').addEventListener('change', () => panel(!mobile()));
 async function health() {
   const result = await (await fetch('/health',{cache:'no-store'})).json();
   if (token && token !== result.instance) { location.reload(); return; }
@@ -568,6 +585,7 @@ async function health() {
   $('launches').textContent = result.database.launches ?? '—';
 }
 async function start() {
+  panel(!mobile());
   controls();
   await health();
   setInterval(() => health().catch(() => {

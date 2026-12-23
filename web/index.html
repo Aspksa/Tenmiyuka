@@ -16,20 +16,21 @@
 <symbol id="cloud" viewBox="0 0 24 24"><path d="M6 18h12a4.5 4.5 0 1 0-1.3-8.8A6 6 0 0 0 5 10a4 4 0 0 0 1 8Z"/></symbol>
 <symbol id="refresh" viewBox="0 0 24 24"><path d="M4 10a8 8 0 0 1 14-4l2 3m0-6v6h-6M20 14a8 8 0 0 1-14 4l-2-3m0 6v-6h6"/></symbol>
 <symbol id="up" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+<symbol id="down" viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></symbol>
 <symbol id="folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
 <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
 <symbol id="settings" viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></symbol>
 </svg>
-<header><div class="brand"><svg><use href="#fox"/></svg>Tenmiyuka</div>
-<div class="bar"><span id="server" class="dot">Запуск</span><button id="panel" aria-expanded="false" aria-controls="side"><svg><use href="#settings"/></svg>Cloud.ru</button></div></header>
+<header><div class="brand"><svg aria-hidden="true"><use href="#fox"/></svg><div class="brandText"><span>Тэнмиюка</span><small>Tenmiyuka · 30 хвостов</small></div></div>
+<div class="bar"><span id="server" class="dot">Запуск</span><button id="panel" aria-label="Настройки" aria-expanded="false" aria-controls="side"><svg><use href="#settings"/></svg><span>Настройки</span></button></div></header>
 <main>
 <section class="chat" aria-label="Чат">
-<nav><h1 id="title">Новый диалог</h1>
-<button id="historyButton" title="История диалогов"><svg><use href="#historyIcon"/></svg><span>История</span></button>
-<button id="new"><svg><use href="#plus"/></svg>Новый чат</button></nav>
-<div class="scroll" id="scroll">
+<nav><div class="threadHeading"><span class="eyebrow">Переписка</span><h1 id="title">Новый диалог</h1></div>
+<button id="historyButton" title="История диалогов" aria-label="История диалогов"><svg><use href="#historyIcon"/></svg><span>История</span></button>
+<button id="new" aria-label="Новый чат" title="Новый чат"><svg><use href="#plus"/></svg><span>Новый чат</span></button></nav>
+<div class="scroll" id="scroll" tabindex="0" aria-label="Переписка">
 <div id="welcome">
-<svg class="mark"><use href="#fox"/></svg>
+<div class="welcomeSeal" aria-hidden="true"><svg class="mark"><use href="#fox"/></svg></div>
 <div class="persona-title">Тэнмиюка · Королева 30 хвостов</div>
 <h2>Чем помочь, хозяин?</h2>
 <p id="hint">Подключите Cloud.ru, чтобы начать диалог.</p>
@@ -38,11 +39,12 @@
 <div id="messages" role="log" aria-live="polite"></div>
 </div>
 <div class="compose">
+<button type="button" class="jumpLatest" id="jumpLatest" hidden aria-label="К последнему ответу"><svg aria-hidden="true"><use href="#down"/></svg>К последнему ответу</button>
 <div id="notice" role="status" hidden></div>
 <div id="recoveryBar" class="row" hidden><button type="button" id="checkResult">Проверить результат</button><button type="button" id="releaseRequest" hidden>Закрыть отслеживание</button></div>
 <form id="sendForm">
 <textarea rows="2" id="text" maxlength="12000" placeholder="Напишите сообщение…" title="Черновик хранится на этом компьютере. Не вставляйте секреты." aria-label="Сообщение"></textarea>
-<div class="row"><button id="attach" type="button" title="Выбрать файлы проекта"><svg><use href="#folder"/></svg><span id="attached">Файлы проекта</span></button>
+<div class="row"><button id="attach" type="button" title="Выбрать файлы проекта" aria-label="Выбрать файлы проекта"><svg><use href="#plus"/></svg><span id="attached">Файлы</span></button>
 <span id="activeModel"></span>
 <button id="send" class="primary icon" title="Отправить" aria-label="Отправить" disabled><svg><use href="#up"/></svg></button></div>
 </form>
@@ -50,7 +52,7 @@
 <footer>Enter для отправки · Shift + Enter для новой строки</footer>
 </div>
 </section>
-<aside id="side">
+<aside id="side" aria-label="Настройки, память и проект">
 <div class="row"><h2><svg><use href="#cloud"/></svg>Cloud.ru</h2><button id="closeSide" class="icon" aria-label="Закрыть"><svg><use href="#close"/></svg></button></div>
 <p id="connection" class="dot" role="status">Нет подключения</p>
 <form id="keys" autocomplete="off">
