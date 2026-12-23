@@ -5,7 +5,7 @@ true. No prompt-builder imports this module. Superseded or revoked values cannot
 be reconstructed from this ledger. SQLite backups are a separate feature.
 """
 from datetime import datetime, timezone, timedelta
-from experience import _CLOSED, note_importance, classify
+from experience import _CLOSED, note_importance, classify, character_facet
 from local_retrieval import _private
 
 LEDGER_MIGRATION = (
@@ -96,6 +96,55 @@ REACTION_SOURCE_MIGRATION=(
 )
 
 
+# Index of voluntarily accepted revisions. No previous note/source text, slot,
+# preference value, or duplicate quote is copied here. Revoking the note
+# cascades the whole character history. Source erasure leaves only its date
+# and version while its successor is still active; nothing is sent to a model.
+CHARACTER_REVISION_MIGRATION=(
+    """CREATE TABLE character_revisions(
+       note_id TEXT NOT NULL REFERENCES memory_notes(id) ON DELETE CASCADE,
+       version INTEGER NOT NULL CHECK(version>0),
+       candidate_id TEXT UNIQUE REFERENCES experience_candidates(id) ON DELETE SET NULL,
+       accepted_utc TEXT NOT NULL, PRIMARY KEY(note_id,version)) WITHOUT ROWID""",
+    """INSERT INTO character_revisions SELECT n.id,n.version,e.id,n.updated_utc
+       FROM memory_notes n JOIN experience_candidates e ON n.id=e.memory_id AND n.version=e.note_version
+         AND n.source_id=e.cid AND n.text=e.text AND e.status='accepted' AND e.superseded=0
+         AND e.kind='preference' AND e.detail='character'""",
+    """CREATE TRIGGER character_revision_accepted AFTER UPDATE OF status ON experience_candidates
+       WHEN OLD.status='pending' AND NEW.status='accepted' AND NEW.kind='preference'
+         AND NEW.detail='character' AND NEW.superseded=0 BEGIN
+       INSERT INTO character_revisions(note_id,version,candidate_id,accepted_utc)
+       SELECT n.id,n.version,NEW.id,n.updated_utc FROM memory_notes n WHERE n.id=NEW.memory_id
+         AND n.version=NEW.note_version AND n.text=NEW.text AND n.source_id=NEW.cid;
+       END""",
+)
+
+
+def _character_history(con, ident, version, secret):
+    rows=con.execute("""SELECT h.version,h.accepted_utc,e.cid,e.message_id,e.quote,e.prior_id,e.prior_quote,
+                               m.content,m.created_utc,c.title,p.content,p.role,e.status,e.superseded,
+                               EXISTS(SELECT 1 FROM experience_sources s WHERE s.candidate_id=e.id AND s.message_id=m.id)
+                        FROM character_revisions h LEFT JOIN experience_candidates e ON e.id=h.candidate_id
+                          AND e.kind='preference' AND e.detail='character' AND h.version=e.note_version
+                        LEFT JOIN messages m ON m.id=e.message_id AND m.conversation_id=e.cid AND m.role='user'
+                        LEFT JOIN messages p ON p.id=e.prior_id AND p.conversation_id=e.cid
+                        LEFT JOIN conversations c ON c.id=e.cid
+                        WHERE h.note_id=? ORDER BY h.version DESC LIMIT 9""",(ident,)).fetchall()
+    result=[]
+    for rev,when,cid,mid,q,pid,pq,literal,observed,title,prior,role,status,superseded,receipt in rows[:8]:
+        current=rev==version
+        original=bool(status=="accepted" and bool(superseded)!=current and receipt and literal and literal.strip()==q
+                      and not _private(q,secret) and (pq is None or
+                          role=="assistant" and pq==prior and not _private(pq,secret)))
+        facet=character_facet(q,pq) if original else None
+        row=dict(version=rev,when=when,current=current,sourceAvailable=bool(facet),facet=facet)
+        if facet:
+            row.update(sourceId=cid,messageId=mid,observedAt=observed,quote=q,priorMessageId=pid,priorQuote=pq,
+                       sourceTitle=title if title and not _private(title,secret) else None)
+        result.append(row)
+    return result,len(rows)>8
+
+
 _LIMIT = 32
 
 
@@ -117,7 +166,16 @@ def view(db, secret=None):
            LEFT JOIN messages m ON m.id=e.message_id AND m.conversation_id=e.cid
            ORDER BY v.seq DESC LIMIT ?"""
     with db._connect() as con:
+        con.execute("BEGIN")
         rows=con.execute(sql,(_CLOSED,_LIMIT+1)).fetchall()
+        histories={}
+        # Only current, source-valid active character notes may expose the
+        # historical source trail in the local ledger. All checks use the same
+        # read snapshot (manual edit/revoke cannot leave a mixed-version view).
+        for r in rows[:_LIMIT]:
+            ident,version,_,_,lost,_,text,_,_,detail,_,_,_,_,cid,valid,last=r
+            if last and detail=="character" and not lost and cid and valid and text and not _private(text,secret):
+                histories[ident]=_character_history(con,ident,version,secret)
     result=[]
     for ident,version,action,stamp,lost,kind,content,title,ek,detail,quote,mid,literal,observed,cid,has_source,last in rows[:_LIMIT]:
         current=bool(last and kind and action!="revoked")
@@ -155,4 +213,8 @@ def view(db, secret=None):
                            text=content if available else None,sourceTitle=title if available and title
                            and not _private(title,secret) else None,observedAt=observed if available else None,
                            warning=warn))
+        if available and detail=="character" and ident in histories:
+            trail,more=histories[ident]
+            result[-1].update(characterHistory=trail,moreCharacterHistory=more,
+                              characterFacet=next((x["facet"] for x in trail if x["current"]),None))
     return {"entries":result,"more":len(rows)>_LIMIT}

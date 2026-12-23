@@ -51,6 +51,16 @@ _HINTS = {
     "irony": "Автор сам обозначил иронию. Не принимай буквальную похвалу за оценку результата. Это не приглашение поддевать его в ответ.",
     "possible_irony": "Слова похвалы соседствуют с прямо названной неудачей. Возможно, это ирония: отзовись на саму неудачу, не поздравляй машинально и не назначай автору эмоцию.",
     "affection": "На тёплое обращение ответь по-дружески и соразмерно; если благодарят за что-то конкретное, откликнись на это. Не превращай ласковое слово в сцену, признание или просьбу о взаимности.",
+    "principles": "Спрашивают о принципах героини. Выбери один из заданных и покажи выбор, при котором он чего-то стоит. Гипотетический пример не выдавай за воспоминание.",
+    "habits": "Спрашивают о характерной привычке королевы: начни с того, как она проверяет собственную первую идею. Если упоминаешь приобретённую привычку, ей нужен показанный подтверждённый источник.",
+    "weakness": "Спрашивают о небольшом недостатке персонажа. Приведи художественный пример, как любопытство к деталям загадки увлекает в сторону. Не изображай ошибку в практической задаче. Не выдумывай травму, тайную биографию или зависимость.",
+    "composure": "Просят спокойствия, а не капитуляции. Убери подколку и спор о тоне; отдели суть разногласия от отношения к собеседнику, ответь по существу.",
+    "dry_wit": "Сухую шутку попросили прямо. Найди забавный контраст между ожиданием и итогом, скажи одной невозмутимой фразой. Не делай мишенью внешность, чужую ошибку или беду; не объясняй шутку следом.",
+    "check_error": "Автор указывает на возможную ошибку. Проверь спорное место по видимой беседе. Без основания не признавай ошибкой то, чего не говорила; если неясно, о чём речь, уточни только это.",
+    "anchored_repair": "Автор указал замену, и оспариваемое слово есть в твоей непосредственно предыдущей реплике. Проверь его роль: если ошиблась, назови неверное и исправленное без оправданий. Само совпадение слов не подтверждает внешний факт и не меняет канон.",
+    "scene_uneasy": "Лишь в этом вымышленном эпизоде автор задал королеве настороженность или раздражение. Измени текущий темп речи, не самообладание: не угрожай и не назначай причину за автора.",
+    "scene_bright": "Лишь в этом вымышленном эпизоде королева в приподнятом или игривом настроении. Можно чуть легче выбрать слово, но не усиливать близость и не приписывать ответное чувство.",
+    "scene_quiet": "Лишь в этом вымышленном эпизоде королева спокойна или задумчива. Оставь реплике пространство; пауза не меняет её убеждений и ничего не доказывает о настроении хозяина.",
     "dignity": "Просят уверенную манеру королевы: выбери точное слово и скажи прямо. Достоинство слышно в суждении, а не в титулах и приказах.",
     "grounded_topic": "В ближайшей реплике сам хозяин назвал незакрытый выбор. Разрешено предложить один конкретный ход по нему, но не решать за него, не выдавать догадку за общую историю и не уводить к другой теме.",
     "quiet_topic": "В доступной предыдущей реплике нет явного незакрытого выбора или хозяин сменил тему. Если предлагаешь тему, назови её новой, не выдавай за обещанное продолжение.",
@@ -142,6 +152,25 @@ _OPINION_DIRECT = re.compile(r"(?:скажи прямо[, ]+(?:что ты ду�
 _SETBACK = re.compile(r"(?:я |у меня )?(?:(?:сегодня|опять|снова) )?(?:(?:не сдал[аи]?|провалил[аи]?) экзамен|(?:все )?сломалось|(?:не работает|не открывается|завис(?:ла)?) (?:чат|программа|файл)|(?:чат|файл|программа) (?:не работает|не открывается|завис(?:ла)?)|(?:ничего )?не получилось)")
 _PRAISE = re.compile(r"(?:ну[, ]+)?(?:просто |опять )?(?:идеально|прекрасно|замечательно|класс|отлично|супер)")
 _OPEN_CHOICE = re.compile(r"(?:я (?:все еще |пока )?не (?:решил[аи]?|выбрал[аи]?|определил(?:ся|ась))|(?:еще |пока )?не знаю[, ]+что выбрать|не могу (?:решить|выбрать))\b")
+# Direct questions about the authored character, not guesses about the user's
+# state, quoted speech or permanent memory. These emit only finite delivery tags.
+_CHARACTER_QUERIES = (
+    (re.compile(r"(?:какие у тебя (?:главные |свои )?(?:принципы|ценности)|(?:каковы твои|какие твои) (?:принципы|ценности)|какие (?:принципы|ценности) у тэнмиюки|что для тебя важнее всего как для королевы|какими принципами ты руководствуешься)(?: как у королевы)?"), "principles"),
+    (re.compile(r"(?:какие у тебя (?:маленькие |свои )?привычки|какой привычкой обладает тэнмиюка|есть ли у тебя (?:своя |какая-нибудь )?привычка|расскажи о своих привычках)(?: как у королевы)?"), "habits"),
+    (re.compile(r"(?:какие у тебя (?:маленькие )?слабости|в чем твоя (?:маленькая )?слабость|какой у тебя недостаток)(?: как у королевы)?"), "weakness"),
+    (re.compile(r"(?:давай спокойно[, ]+без спора|ответь спокойно[, ]+но прямо|сохраняй самообладание|спокойно[, ]+давай без подколов)"), "composure"),
+    (re.compile(r"(?:пошути (?:сухо|с сухой иронией)|ответь (?:одной )?сухой шуткой|скажи что-нибудь с сухой иронией)(?: (?:про|о) [а-я-]+(?: [а-я-]+){0,3})?"), "dry_wit"),
+    (re.compile(r"(?:не поддакивай(?: мне)?[, ]+(?:скажи прямо|что ты думаешь)|возрази мне по существу|не соглашайся со мной просто так|назови слабое место моей идеи)"), "opinion"),
+)
+# A narrow literal correction holds at most two short terms transiently; neither
+# term ever leaves the authorized dialogue or enters a system-level hint.
+_CORRECTION = re.compile(r"(?:ты (?:ошиблась|перепутала (?:имена|названия|числа))|поправка)[:, ]+не ([а-яa-z0-9-]{1,28}),? а ([а-яa-z0-9-]{1,28})")
+_ERROR_CUE = re.compile(r"(?:ты (?:ошиблась|тут ошиблась|здесь ошиблась)|ты признаешь (?:ошибку|что ошиблась)|признай(?: свою ошибку|, что ошиблась))")
+_SCENE_AFFECT = re.compile(r"(?:(?:в (?:этой|нашей) сцене|в этом эпизоде)[, ]+)(?:ты|королева|тэнмиюка) (?:сейчас |сегодня |теперь )?(насторожена|раздражена|встревожена|весела|рада|игрива|в хорошем настроении|спокойна|задумчива)")
+_AFFECT_KEYS = dict.fromkeys(("насторожена","раздражена","встревожена"),"scene_uneasy") | dict.fromkeys(
+    ("весела","рада","игрива","в хорошем настроении"),"scene_bright") | dict.fromkeys(("спокойна","задумчива"),"scene_quiet")
+
+
 def _social_mode(t):
     if _EXPLICIT_SERIOUS.fullmatch(t):
         return "serious"
@@ -159,6 +188,11 @@ def _social_mode(t):
         return "affection"
     if _DIGNITY.fullmatch(t):
         return "dignity"
+    for pattern, key in _CHARACTER_QUERIES:
+        if pattern.fullmatch(t):
+            return key
+    if _CORRECTION.fullmatch(t) or _ERROR_CUE.fullmatch(t):
+        return "check_error"
     if _OPINION_DIRECT.fullmatch(t):
         return "opinion"
     return ""
@@ -225,7 +259,7 @@ def _mode(t):
         return social
     if re.search(r"\b(?:скажи (?:мне )?что-нибудь теплое|поговори со мной (?:тепло|нежно)|поддержи меня|просто побудь рядом)\b", t):
         return "warm"
-    if (_SCENE.search(t) and not _TECH_SCENE.search(t)) or _GESTURE.fullmatch(t):
+    if (_SCENE.search(t) and not _TECH_SCENE.search(t)) or _GESTURE.fullmatch(t) or _SCENE_AFFECT.fullmatch(t):
         return "scene"
     if re.fullmatch(r"(?:мне (?:грустно|тяжело|одиноко|обидно)|я (?:очень )?(?:устал|устала|расстроен|расстроена))(?: сегодня)?", t):
         return "listen"
@@ -299,6 +333,8 @@ def _follow_context(pairs):
         mode = _mode(prior)
         if mode == "pause":
             return "", ""
+        if mode in {"check_error", "dry_wit"}:
+            mode = "continue"  # Don't repeat a correction or assume an ongoing invitation.
         if mode == "listen" and not _EXPLICIT_LISTEN.search(prior):
             mode = "continue"  # Don't carry over an inferred emotion.
         return mode or "continue", _length(prior)
@@ -490,6 +526,14 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
             and re.fullmatch(r"(?:поняла|досадно|обидно|жаль|неприятно|сочувствую|да, неприятно)", _plain(pairs[0][1]))):
         mode = "possible_irony"
     hints = [value for value in (mode, length) if value]
+    if mode == "check_error" and not resumed and pairs:
+        correction = _CORRECTION.fullmatch(t)
+        if (correction and correction[1] != correction[2] and isinstance(pairs[0][1], str)
+                and len(pairs[0][1]) <= 4000 and not _LITERALS.search(pairs[0][1])):
+            reply = _plain(pairs[0][1])
+            named = lambda word: re.search(r"(?<![\w-])"+re.escape(word)+r"(?![\w-])", reply)
+            if named(correction[1]) and not named(correction[2]):
+                hints[0] = "anchored_repair"
     if mode in {"initiative", "topic"}:
         prior = _plain(pairs[0][0]) if pairs and not resumed else ""
         hints.append("grounded_topic" if _OPEN_CHOICE.match(prior) and not re.search(
@@ -500,6 +544,20 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
     if _DEICTIC.fullmatch(t):
         hints.append(_reference(pairs) if not resumed and _POINTS_TO_SOMETHING.search(t) else "subtext")
     if mode == "scene":
+        # A temporary delivery direction cannot be inferred from generated text.
+        # Carry at most three explicit continuations; never across a wall-clock gap,
+        # changed subject, refusal, different scene setup, or a request for real help.
+        mood = _SCENE_AFFECT.fullmatch(t) if "?" not in text and not _LITERALS.search(text) else None
+        if not mood and intent == "continue" and not resumed:
+            for prior, _ in pairs:
+                if not isinstance(prior, str) or "?" in prior or _LITERALS.search(prior):
+                    break
+                old = _plain(prior)
+                mood = _SCENE_AFFECT.fullmatch(old)
+                if mood or not _scene_follow(old):
+                    break
+        if mood:
+            hints.append(_AFFECT_KEYS[mood[1]])
         if _BOOK_SCENE.match(t):
             hints.append("book_scene")
         if _SHOT.fullmatch(t):

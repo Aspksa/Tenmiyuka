@@ -20,11 +20,12 @@ from scene_checkpoints import SceneCheckpoints
 from memory_graph import graph as memory_graph
 from semantic_embeddings import status as semantic_status
 from memory_ledger import view as ledger_view
+from lesson_review import trial_view
 from persistent_vectors import status as vector_status, build_step as vector_build_step
 from experience import Experience
 from conversation_recall import Recall
 
-FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py", "scene_checkpoints.py", "semantic_embeddings.py", "memory_graph.py", "persistent_vectors.py", "memory_ledger.py", "scene_threads.py", "web/index.html",
+FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py", "scene_checkpoints.py", "semantic_embeddings.py", "memory_graph.py", "persistent_vectors.py", "memory_ledger.py", "scene_threads.py", "lesson_review.py", "web/index.html",
          "web/chat.js", "web/style.css", "Tenmiyuka.bat", "bootstrap/launch.ps1",
          "bootstrap/rescue.ps1", "bootstrap/runtime.ps1", "bootstrap/guard.ps1",
          "bootstrap/deps.py", "tools/build_recovery.py", "package.json", "package-lock.json",
@@ -194,7 +195,11 @@ class Chat:
                     secret = self.keys.get()
                 except (ChatError,OSError):
                     pass
-            return ledger_view(self.db,secret=secret) if route=="memory-ledger" else memory_graph(self.db,secret=secret)
+            if route=="memory-ledger":
+                result=ledger_view(self.db,secret=secret)
+                result["lessonTrials"]=trial_view(self.db,secret=secret)
+                return result
+            return memory_graph(self.db,secret=secret)
         if route == "scene-checkpoint":
             result=self.checkpoints.preview(cid)
             result["lines"]=self.checkpoints.lines(cid)
@@ -349,7 +354,8 @@ class Chat:
             else:
                 raw = cloudru.complete(key, model, messages)
             answer = review_reply(text, raw, history[start:])
-            cid = self.db.append_turn(cid, text, answer, model, request_id=rid, owner=self.owner, secret=key)
+            cid = self.db.append_turn(cid, text, answer, model, request_id=rid, owner=self.owner, secret=key,
+                                      lesson_refs=body.get("memory", []) if body.get("memoryConfirmed") is True else ())
         except Exception:
             if rid is not None:
                 self.db.mark_unknown(rid, self.owner)

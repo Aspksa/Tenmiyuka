@@ -48,9 +48,33 @@ _SOCIAL_TEXT = ("Оценка тона предыдущего обмена со 
                 "Пользователь о впечатлении от конкретного разговора (тогда, не о текущем состоянии):")
 
 
+# Personal pronouns here refer only to an addressed fictional queen ("у тебя"),
+# never to a user or an arbitrary named character. These are explicit lookups;
+# ordinary task queries, hypothetical/quoted requests and current role mood do
+# not search the authored-character facet collection.
+_FACET_CUES = {
+    "value": r"(?:(?:какие|каковы) (?:твои )?(?:принципы|ценности)(?: у (?:тэнмиюки|тебя))?|какие у (?:тэнмиюки|тебя) (?:принципы|ценности)|что ценит тэнмиюка в споре)",
+    "habit": r"(?:какой привычкой обладает тэнмиюка|какие (?:привычки у (?:тэнмиюки|тебя)|у (?:тэнмиюки|тебя) привычки)|расскажи о (?:привычках тэнмиюки|своих привычках))",
+    "trait": r"(?:какие черты характера у тэнмиюки|какой характер у тэнмиюки|какой у тэнмиюки характер|как тэнмиюка обычно ведет себя на совете)",
+    "interest": r"(?:чем увлекается тэнмиюка|какие у тэнмиюки увлечения|какие увлечения у тэнмиюки)",
+}
+
+
+def _facet_cue(s):
+    s=re.sub(r"^вспомни[, ]+", "", s)
+    for facet, pattern in _FACET_CUES.items():
+        # No unnamed "какие принципы?" without an explicit person.
+        if re.fullmatch(pattern,s) and re.search(r"тэнмиюк|\b(?:твои|тебя|своих)\b",s):
+            return "queen:"+facet
+    return None
+
+
 def _cue(text):
     s = " ".join(unicodedata.normalize("NFKC", text).casefold().replace("ё","е").split()).rstrip(".?!")
     s = re.sub(r"^(?:(?:пожалуйста|давай|напомни|скажи|помнишь)[, ]+){0,2}", "", s)
+    facet=_facet_cue(s)
+    if facet:
+        return facet
     # Social reactions are past, explicitly reported episodes, not personality
     # profiles. Only these direct requests opt into the matching reviewed bucket.
     for category, pattern in _SOCIAL_CUES.items():
@@ -208,6 +232,28 @@ def _reviewed_notes(con, cue, secret):
     return list(reversed(found)) if cue=="scenes" else found
 
 
+def _queen_notes(con,facet,secret):
+    from experience import character_facet
+    # Decode the same finite author/proposal+endorsement forms used by experience;
+    # neither a manually titled note nor the model's suggestion is proof of a trait.
+    rows=con.execute("""SELECT n.id,e.quote,e.prior_quote FROM experience_candidates e
+        JOIN memory_notes n ON n.id=e.memory_id WHERE e.detail='character'
+        AND e.status='accepted' AND e.closed=0 AND e.superseded=0
+        AND e.note_version=n.version AND e.cid=n.source_id AND e.text=n.text AND """+
+        persistent._ACTIVE+" ORDER BY n.updated_utc DESC,n.id LIMIT 512")
+    found=[]
+    for key,quote,prior in rows:
+        if character_facet(quote,prior)!=facet:
+            continue
+        row=con.execute(NOTES+" WHERE n.id=?",(key,)).fetchone()
+        item=_entry(row)
+        if not _private(item["text"],secret) and not _private(item["sourceTitle"] or "",secret):
+            found.append(item)
+            if len(found)==3:
+                break
+    return found
+
+
 def wants_fiction(query):
     return bool(re.search(r"\b(?:сцен[ауеы]|сюжет\w*|вымышлен\w*|персонаж\w*)\b",query,re.I))
 
@@ -362,6 +408,9 @@ class Recall:
         zone = timezone(timedelta(minutes=offsetMinutes))
         with self.db._connect() as con:
             con.execute("BEGIN")
+            if cue and cue.startswith("queen:"):
+                result["memories"]=_queen_notes(con,cue[6:],secret)
+                return result
             if cue in ("open","shared","jokes","expressions","scenes") or cue in _SOCIAL_FILTERS:
                 result["memories"] = _reviewed_notes(con,cue,secret)
                 return result

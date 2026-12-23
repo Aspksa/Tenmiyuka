@@ -31,3 +31,4 @@ tools/setup_local_embeddings.py -text
 persistent_vectors.py -text
 memory_ledger.py -text
 scene_threads.py -text
+lesson_review.py -text

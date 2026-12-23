@@ -90,7 +90,7 @@ _JOKE_LABEL = re.compile(r"(?:это наша (?:общая )?шутка|наш�
 # Exit must be explicit; never strip an ambiguous qualifier or turn a
 # question about reality into an asserted fact.
 _EXIT_CUE = re.compile(r"^(?:вне (?:сцены|роли|игры)|в реальной жизни|в реальности|без отыгрыша)[:, —-]+")
-_PREF_CUE = re.compile(r"^(?:(?:на будущее|с этого момента)[:, —-]+|теперь |отныне |впредь )")
+_PREF_CUE = re.compile(r"^(?:(?:поправка на будущее|на будущее|с этого момента)[:, —-]+|теперь |отныне |впредь )")
 
 
 # Direct conversational feedback, not a change to the persona or permissions.
@@ -169,6 +169,58 @@ _SELF_HOBBY=re.compile(r"(?:в образе королевы|как персон
                        r"(?P<hobby>"+"|".join(_HOBBIES)+r")(?:,? потому что "
                        r"(?:мне интересно читать карты|мне нравятся старые карты|мне нравится звучание струн|"
                        r"я учусь различать созвездия))?")
+# Editable fictional facets, not immutable canon. Framing AND an explicit
+# enduring phrase (обычно/привычка/ценность…) are required. No free-form
+# instructions, emotional diagnosis, comparisons of real people or permissions.
+# Each slot is deliberately narrow; changing a ritual never replaces a value.
+_FACET_CLAUSES={
+    "на совете обычно сначала выслушивает собеседника": ("trait","council-voice","listen"),
+    "на совете обычно первой излагает свою позицию": ("trait","council-voice","speak"),
+    "в споре прежде всего ценит ясность": ("value","debate-priority","clarity"),
+    "в споре прежде всего ценит такт": ("value","debate-priority","tact"),
+    "перед советом по привычке записывает вопросы": ("habit","council-ritual","questions"),
+    "перед советом по привычке перечитывает заметки": ("habit","council-ritual","reread"),
+}
+_SELF_CLAUSES={
+    "на совете обычно сначала выслушиваю собеседника":"на совете обычно сначала выслушивает собеседника",
+    "на совете обычно первой излагаю свою позицию":"на совете обычно первой излагает свою позицию",
+    "в споре прежде всего ценю ясность":"в споре прежде всего ценит ясность",
+    "в споре прежде всего ценю такт":"в споре прежде всего ценит такт",
+    "перед советом по привычке записываю вопросы":"перед советом по привычке записывает вопросы",
+    "перед советом по привычке перечитываю заметки":"перед советом по привычке перечитывает заметки",
+}
+_FACET_REASON=(r"(?:,? (?:потому что|так как) (?:так проще услышать возражения|так проще заметить ошибку|"
+               r"это помогает не упустить детали|так проще договориться|это помогает понять собеседника))?")
+_FACET_AUTHORED=re.compile(r"(?:(?:в нашей истории|по замыслу) (?:тэнмиюка|королева)|пусть тэнмиюка) "
+                           r"(?:теперь )?(?P<clause>"+"|".join(_FACET_CLAUSES)+r")"+_FACET_REASON)
+_FACET_PROPOSAL=re.compile(r"(?:как персонаж|в образе королевы),? я (?:теперь )?(?P<clause>"+
+                           "|".join(_SELF_CLAUSES)+r")"+_FACET_REASON)
+# These author-labelled states expire with that scene. They never enter a
+# permanent facet slot, even if a similar scene is described many times.
+_SCENE_ONLY=re.compile(r"(?:только )?в (?:этой|нашей) сцене (?:тэнмиюка|королева) (?:сейчас |пока )?"
+                       r"(?:насторожена|весела|молчалива|сначала слушает|перечитывает заметки)")
+_FACET_ENDORSE = _ENDORSE | {"пусть это станет чертой тэнмиюки","пусть это будет привычкой тэнмиюки",
+                             "это подходит образу тэнмиюки"}
+
+
+def _facet_descriptor(n,prior=None):
+    if (match:=_FACET_AUTHORED.fullmatch(n)):
+        return _FACET_CLAUSES[match["clause"]]
+    if n in _FACET_ENDORSE and prior and (match:=_FACET_PROPOSAL.fullmatch(_norm(prior))):
+        return _FACET_CLAUSES[_SELF_CLAUSES[match["clause"]]]
+    return None
+
+
+def character_facet(quote,prior=None):
+    n=_norm(quote)
+    match=_facet_descriptor(n,prior)
+    if match:
+        return match[0]
+    if _HOBBY.fullmatch(n) or (n in _ENDORSE and prior and _SELF_HOBBY.fullmatch(_norm(prior))):
+        return "interest"
+    return "preference" if _character(n,prior) else None
+
+
 # Explicitly declared personal conversation interests, not the mere mention of
 # a subject and not permission to bring it up regardless of the next message.
 _SUBJECTS={"книги":"books","музыку":"music","оформление":"design","автомобили":"cars","астрономию":"astronomy"}
@@ -257,6 +309,9 @@ def _slot(n,prior=None):
     subject=_SUBJECT_INTENT.fullmatch(n)
     if subject:
         return "discussion-subject:"+_SUBJECTS[subject["subject"]],("avoid" if subject["no"] else "welcome")
+    facet=_facet_descriptor(n,prior)
+    if facet:
+        return "fictional-"+facet[0]+":"+facet[1],facet[2]
     hobby=_HOBBY.fullmatch(n) or (n in _ENDORSE and prior and _SELF_HOBBY.fullmatch(_norm(prior)))
     if hobby:
         return "fictional-hobby:"+_HOBBIES[hobby["hobby"]],("past" if hobby["no"] else "current")
@@ -287,10 +342,12 @@ def _slot_matches(con,quote,prior=None):
     new = _slot(quote,prior)
     if not new:
         return []
+    from persistent_vectors import _ACTIVE
     rows = con.execute("""SELECT e.quote,n.id,n.version,e.prior_quote FROM experience_candidates e
         JOIN memory_notes n ON n.id=e.memory_id AND n.text=e.text AND n.source_id=e.cid
                           AND n.kind='fact' AND n.version=e.note_version
-        WHERE (e.kind='preference' OR e.detail='knowledge') AND e.status='accepted' AND e.superseded=0""")
+        WHERE (e.kind='preference' OR e.detail='knowledge') AND e.status='accepted' AND e.superseded=0"""
+        + " AND (e.detail IS NOT 'character' OR ("+_ACTIVE+"))")
     return [(s,r[1],r[2]) for r in rows if (s:=_slot(r[0],r[3])) and s[0]==new[0]]
 
 
@@ -463,18 +520,19 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
     # Explicit author direction or a narrow, source-checked endorsement. Do not
     # infer a permanent attitude from improvised character dialogue.
     previous_taste=None
-    authored=_CHARACTER.fullmatch(n) or _HOBBY.fullmatch(n)
-    if n in _ENDORSE and previous_assistant:
+    authored=_CHARACTER.fullmatch(n) or _HOBBY.fullmatch(n) or _FACET_AUTHORED.fullmatch(n)
+    if n in _FACET_ENDORSE and previous_assistant:
         pid,prior=previous_assistant
         if not _unsafe(prior,secret,check_fiction=False) and len(prior)<=240 and (
-                _SELF_TASTE.fullmatch(_norm(prior)) or _SELF_HOBBY.fullmatch(_norm(prior))):
+                _facet_descriptor(n,prior) or n in _ENDORSE and
+                (_SELF_TASTE.fullmatch(_norm(prior)) or _SELF_HOBBY.fullmatch(_norm(prior)))):
             actual=con.execute("""SELECT id,content FROM messages WHERE conversation_id=? AND role='assistant'
                                  AND id<? ORDER BY id DESC LIMIT 1""",(cid,user_id)).fetchone()
             if actual==(pid,prior):
                 previous_taste=actual
     character=bool(authored or previous_taste)
     scene_text=_IMPORTANT.sub("",n,count=1)
-    in_scene = not exit_cue and _SCENE_EVENT.fullmatch(scene_text) is not None
+    in_scene = not exit_cue and bool(_SCENE_EVENT.fullmatch(scene_text) or _SCENE_ONLY.fullmatch(scene_text))
     if not character and not in_scene and not exit_cue and scene_intent(q)=="start":
         return
     if not character and not in_scene and not exit_cue and previous_assistant:
@@ -697,7 +755,11 @@ def _entry(con,row):
         FROM experience_sources s JOIN messages m ON m.id=s.message_id AND m.conversation_id=?
         WHERE s.candidate_id=? ORDER BY s.message_id DESC LIMIT 3""",(e["sourceId"],e["experienceId"]))]
 
+    if e["detail"]=="scene":
+        e["scope"]="scene"
     if e["detail"]=="character":
+        e["characterFacet"]=character_facet(e["quote"],e["priorQuote"]) if original else None
+        e["scope"]="character"
         # Show a reason only if explicitly present, verbatim from the source.
         wording=e["priorQuote"] or e["quote"]
         reason=re.search(r"(?:потому\s+что|так\s+как)\s+(.+)$",wording,re.I|re.S)

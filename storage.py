@@ -14,7 +14,8 @@ from experience import EXPERIENCE_MIGRATION, GROWTH_MIGRATION, record_turn
 from local_retrieval import RETRIEVAL_MIGRATION, index_existing, index_pair, mark_index_pending, repair_pending
 from scene_checkpoints import CHECKPOINT_MIGRATION, SCENE_LINES_MIGRATION, record_checkpoint, backfill_checkpoints
 from persistent_vectors import VECTOR_MIGRATION
-from memory_ledger import LEDGER_MIGRATION, REACTION_SOURCE_MIGRATION
+from memory_ledger import LEDGER_MIGRATION, REACTION_SOURCE_MIGRATION, CHARACTER_REVISION_MIGRATION
+from lesson_review import LESSON_TRIAL_MIGRATION, record_trials
 
 APP_ID = 0x544D594B  # TMYK
 MIGRATIONS = (
@@ -69,6 +70,8 @@ MIGRATIONS = (
     LEDGER_MIGRATION,
     VECTOR_MIGRATION,
     REACTION_SOURCE_MIGRATION,
+    CHARACTER_REVISION_MIGRATION,
+    LESSON_TRIAL_MIGRATION,
 )
 VERSION = len(MIGRATIONS)
 
@@ -134,6 +137,8 @@ class Database:
         db.execute("SELECT id,note_id,answer_id,model,digest,scope,state,next_chunk FROM vector_sources LIMIT 0")
         db.execute("SELECT source_id,seq,part,offset,vector,checksum FROM vector_chunks LIMIT 0")
         db.execute("SELECT candidate_id,source_id FROM reaction_context LIMIT 0")
+        db.execute("SELECT note_id,version,candidate_id,accepted_utc FROM character_revisions LIMIT 0")
+        db.execute("SELECT note_id,version,prompt_id,answer_id,single_ref,format_check,feedback_id,rating,outcome FROM lesson_trials LIMIT 0")
         row = db.execute("SELECT launches,created_utc,last_launch_utc FROM app_state WHERE id=1").fetchone()
         if row is None:
             raise StorageError("Missing application state.")
@@ -277,7 +282,7 @@ class Database:
             db.execute("""UPDATE chat_requests SET status='unknown'
                           WHERE request_id=? AND owner=? AND status='pending'""", (rid, owner))
 
-    def append_turn(self, cid, text, answer, model, *, request_id=None, owner=None, secret=None):
+    def append_turn(self, cid, text, answer, model, *, request_id=None, owner=None, secret=None, lesson_refs=()):
         now = utc_now()
         with self._write() as db:
             previous = None
@@ -303,6 +308,16 @@ class Database:
                 print("Local experience not recorded: " + type(exc).__name__, file=sys.stderr)
             finally:
                 db.execute("RELEASE experience_turn")
+            # Track only explicitly attached, current lesson versions. Trial
+            # bookkeeping must not discard a successful response or cause retry.
+            db.execute("SAVEPOINT lesson_trial_turn")
+            try:
+                record_trials(db,cid,user_id,answer_id,text,answer,previous,lesson_refs=lesson_refs,secret=secret)
+            except (ValueError,TypeError,sqlite3.Error) as exc:
+                db.execute("ROLLBACK TO lesson_trial_turn")
+                print("Local lesson receipt not recorded: " + type(exc).__name__, file=sys.stderr)
+            finally:
+                db.execute("RELEASE lesson_trial_turn")
             # Indexing is local and derived: failure cannot erase a model response.
             db.execute("SAVEPOINT history_index_turn")
             try:
