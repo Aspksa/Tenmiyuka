@@ -37,7 +37,8 @@ s=main.create_server();print(s.server_port,flush=True);s.serve_forever()
  page.on('pageerror',e=>errors.push(String(e)));page.on('dialog',d=>d.accept());
  await page.goto(url);await page.locator('#worldButton').waitFor();
  await page.locator('#worldButton').click();await page.locator('#worldConfig summary').click();await page.locator('#worldEndpoint').fill('https://search.example.org/search');await page.locator('#worldEndpointSave').click();
- await page.waitForFunction(()=>document.querySelector('#worldProvider').value==='searxng'&&!worldWorking);
+ await page.waitForFunction(()=>!document.querySelector('#worldProvider option[value=searxng]').disabled&&!worldWorking);
+ await page.locator('#worldProvider').selectOption('searxng');
  await page.locator('#worldQuery').fill('人工智能');await page.locator('#worldAdvanced summary').click();
  await page.locator('#worldPlan').check();await page.locator('#worldLanguage').selectOption('zh-CN');await page.locator('#worldFocus').selectOption('science');await page.locator('#worldFresh').selectOption('month');
  await page.locator('#worldVariants').fill('人工智能 研究\n人工智能 官方文档\n人工智能 最新');await page.locator('#worldSearch').click();await page.locator('#worldPreview').waitFor();

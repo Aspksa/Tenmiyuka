@@ -112,6 +112,25 @@ def record_search(db,result,secret=None,*,planned=False):
         hid=_insert(con,_scoped(q,p,d,l,None if single else spec),q,p,d,l,result['checkedAt'],'manual',src,single,plan=spec,complete=complete)
     return hid
 
+def record_auto(db,result,secret=None):
+    """Store only the explicitly shown public steps actually attempted; never schedule a multi-provider plan."""
+    plan=result['plan'];attempts=result['attempts'];steps=plan['steps']
+    if len(steps)!=len(attempts) or not 1<=len(steps)<=6:raise ChatError('Некорректный публичный план.')
+    public=[];complete=True
+    for step,attempt in zip(steps,attempts):
+        if any(step[k]!=attempt[k] for k in ('provider','query','destination')):raise ChatError('Некорректная попытка поиска.')
+        if attempt['status']=='skipped':continue
+        q=wr._query(step['query'],secret);d=step['destination']
+        if not _safe_scope(q,d,secret):raise ChatError('Закрытые данные.')
+        public.append(dict(query=q,provider=step['provider'],destination=d,language=step['language'],category=step['category'],domain=step['domain'],timeRange=step['timeRange'],status=attempt['status']))
+        complete=complete and attempt['status']=='ok'
+    if not public:raise ChatError('Нет выполненных запросов.')
+    q=' / '.join(dict.fromkeys(x['query'] for x in public));spec=dict(category=plan['category'],steps=public)
+    # Scope is the planned set, not status; a failed check must not replace the previous complete baseline.
+    scope=wr._hash('multi',plan['language'],plan['category'],[{k:st[k] for k in ('query','provider','destination','language','category','domain','timeRange')} for st in steps])
+    with db._write() as con:
+        return _insert(con,scope,q,'multi','multiple',plan['language'],result['checkedAt'],'manual',_sources(result['results'],secret),False,plan=spec,complete=complete)
+
 def record_read(db,result,source_id,secret=None):
     """Only the one article actually read; don't re-label other search
     snippets or send its address to a provider. Shallow/deep are separate."""

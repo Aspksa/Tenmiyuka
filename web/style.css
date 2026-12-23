@@ -903,3 +903,11 @@ body>header::after{
 #worldAdvanced input:not([type=checkbox]){width:100%}
 #worldButton{position:relative}
 #worldButton.worldHasChange::after{content:"";position:absolute;right:4px;top:3px;width:7px;height:7px;border-radius:50%;background:#dfbf84;box-shadow:0 0 0 2px #25211d;pointer-events:none}
+
+#worldAutoFields:not([hidden]){display:grid;gap:6px}
+#worldAdvanced[data-auto=true] :is(label[for=worldFocus],label[for=worldFresh],label[for=worldDomain],label[for=worldVariants],#worldFocus,#worldFresh,#worldDomain,#worldVariants,.check){display:none}
+#worldStage{overflow-wrap:anywhere}
+#worldCancelPlan{color:inherit;background:transparent}
+.worldInsights{padding:7px 0}.worldInsights summary{cursor:pointer;color:#ecd1a3}
+.worldFinding{border-inline-start:2px solid #826f4c;padding-inline-start:10px;margin-block:8px;overflow-wrap:anywhere}
+.worldFinding a{margin-inline-end:12px}

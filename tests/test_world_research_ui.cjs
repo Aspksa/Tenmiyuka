@@ -46,7 +46,7 @@ s=main.create_server();print(s.server_port,flush=True);s.serve_forever()
  const page=await browser.newPage({viewport:{width:390,height:820}});const errors=[],requests=[];
  page.on('pageerror',e=>errors.push(String(e)));page.on('dialog',d=>d.accept());page.on('request',r=>{if(r.url().includes('/api/'))requests.push(r.url().split('/api/')[1]);});
  await page.goto(url);await page.locator('#worldButton').waitFor();
- await page.locator('#worldButton').click();await page.locator('#worldQuery').fill('Северное сияние');await page.locator('#worldSearch').click();
+ await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/world-status')),page.locator('#worldButton').click()]);await page.locator('#worldProvider').selectOption('wiki-ru');await page.locator('#worldQuery').fill('Северное сияние');await page.locator('#worldSearch').click();
  await page.locator('#worldPreview').waitFor();assert((await page.locator('#worldPreview').textContent()).includes('ru.wikipedia.org'));
  await assert.rejects(fs.access(path.join(root,'search-calls')));
  await page.locator('#worldClose').click();await page.locator('#worldDialog').waitFor({state:'hidden'});
@@ -54,7 +54,7 @@ s=main.create_server();print(s.server_port,flush=True);s.serve_forever()
  await page.locator('#panel').click();await page.locator('#remember').uncheck();await page.locator('#key').fill('fixture-key-not-real');await page.locator('#connect').click();
  await page.waitForFunction(()=>connected&&!busy);if(await page.locator('#closeSide').isVisible())await page.locator('#closeSide').click();
  await page.locator('#text').fill('Закрытая рабочая заметка');await page.locator('#send').click();await page.waitForFunction(()=>!busy&&document.querySelectorAll('#messages article.assistant').length===1);
- await page.locator('#text').fill('Найди в интернете Северное сияние');await page.locator('#send').click();await page.locator('#worldDialog').waitFor();
+ await page.locator('#text').fill('Найди в интернете Северное сияние');await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/world-status')),page.locator('#send').click()]);await page.locator('#worldDialog').waitFor();await page.locator('#worldProvider').selectOption('wiki-ru');
  assert.equal(await page.locator('#worldQuery').inputValue(),'Северное сияние');
  await page.locator('#worldSearch').click();await page.locator('#worldPreview').waitFor();await page.locator('#worldSearch').click();
  await page.locator('#worldSearching').waitFor();
@@ -82,7 +82,8 @@ s=main.create_server();print(s.server_port,flush=True);s.serve_forever()
  for(const width of [320,390,800,1440]){await page.setViewportSize({width,height:820});assert(await page.locator('#worldDialog').evaluate(e=>e.scrollWidth<=e.clientWidth+1),'width '+width);}
  await page.locator('#worldClose').click();
  await page.locator('#worldButton').click();await page.locator('#worldConfig summary').click();await page.locator('#worldEndpoint').fill('https://search.example.org/search');await page.locator('#worldEndpointSave').click();
- await page.waitForFunction(()=>document.querySelector('#worldProvider').value==='searxng'&&!worldWorking);
+ await page.waitForFunction(()=>!document.querySelector('#worldProvider option[value=searxng]').disabled&&!worldWorking);
+ await page.locator('#worldProvider').selectOption('searxng');
  await page.locator('#worldQuery').fill('Северное сияние');await page.locator('#worldSearch').click();await page.locator('#worldPreview').waitFor();
  assert((await page.locator('#worldPreview').textContent()).includes('search.example.org'));
  await page.locator('#worldSearch').click();await page.locator('.worldRead').waitFor();
