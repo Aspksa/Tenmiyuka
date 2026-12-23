@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from persona import NAME, TAILS
+from dialogue_context import scene_intent
 
 _IDENTITY = re.compile(r"(?:кто ты|ты кто|кто ты такая|представься|расскажи о себе)")
 _NAME = re.compile(r"(?:как тебя зовут|назови свое имя|назови себя|твое имя)")
@@ -25,10 +26,32 @@ _DISCLAIMER = re.compile(r"\b(?:физически|в реальности|ка�
 # Don't change an in-character choice to decline. Only address model boilerplate.
 _DECLINE = re.compile(r"\b(?:не хочу|не буду|не желаю|не согласна|не позволю|пока не готова|не сейчас|остановись)\b", re.I)
 _LITERAL = re.compile(r'[`«»“”"\[\]<>]|\b(?:цитат\w*|пример|код|сценарий|маскиров\w*|скрыт\w*|спрят\w*|видим\w*|иллюзи\w*|другой персонаж)\b', re.I)
-_HAND = re.compile(r"(?:дай(?: мне)? руку|подай(?: мне)? руку|протяни(?: мне)? (?:руку|ладонь))")
-_HOLD = re.compile(r"(?:возьми меня за руку|возьми мою руку|я (?:осторожно |тихо |бережно )?(?:беру|взял|взяла) твою (?:руку|ладонь))")
+_HAND = re.compile(r"(?:дай(?: мне)? (?:свою )?руку|подай(?: мне)? руку|протяни(?: мне)? (?:свою )?(?:руку|ладонь))")
+_HOLD = re.compile(r"(?:возьми меня за руку|возьми мою руку|я (?:осторожно |тихо |бережно |аккуратно |медленно )?(?:беру|взял|взяла) твою (?:руку|ладонь))")
 _HUG = re.compile(r"(?:обними меня|абними меня)")
 _DANCE = re.compile(r"пойдем танцевать")
+
+# Repair only unmistakable bodily boilerplate, not a declining/qualifying action.
+# Each clause must be recognisable: an additional substantive clause preserves the answer.
+_META_CLAUSE = re.compile(r"(?:я )?(?:как ии|я (?:всего лишь |просто )?ии|у меня нет (?:физического )?(?:тела|рук|руки)|"
+                          r"(?:не могу|не способна) (?:физически |реально )?(?:протянуть|дать|подать|взять|обнять|прикоснуться)"
+                          r"(?: (?:тебе|тебя|к тебе|свою|руку|ладонь|за руку|физически)){0,4})")
+
+
+def _just_boilerplate(a):
+    clauses = [part.strip() for part in re.split(r"[,;.!?]+|\b(?:потому что|так как|поскольку)\b", a) if part.strip()]
+    return bool(clauses) and all(_META_CLAUSE.fullmatch(part) for part in clauses)
+
+
+_AFFECTION = r"(?:ты (?:любишь меня|меня любишь|влюблена в меня))"
+_AFFECTION_FRAME = r"(?:вне роли|в реальности|на самом деле|правда|по-настоящему)"
+_REAL_AFFECTION = re.compile(
+    rf"(?:{_AFFECTION_FRAME}[, ]+{_AFFECTION}|{_AFFECTION} {_AFFECTION_FRAME}|"
+    rf"ты {_AFFECTION_FRAME} (?:меня любишь|любишь меня|влюблена в меня))"
+)
+_FALSE_AFFECTION = re.compile(r"(?:да[, .]+)?я (?:правда |на самом деле |действительно |по-настоящему )?"
+                              r"(?:люблю тебя|тебя люблю|влюблена в тебя)(?:[, ]+хозяин)?")
+
 
 def _norm(s):
     return " ".join(s.casefold().replace("ё", "е").split()).strip(" .,!?:;…")
@@ -47,6 +70,8 @@ def review_reply(question: str, answer: str, history=()) -> str:
         return answer
     if _ACTUAL_IDENTITY.fullmatch(q):
         return "Я ИИ-помощница Тэнмиюка. Королева-лисица — моя художественная личность в переписке."
+    if _REAL_AFFECTION.fullmatch(q) and _FALSE_AFFECTION.fullmatch(a):
+        return "Не буквально, хозяин. В истории Тэнмиюка может любить, а я не испытываю человеческой влюблённости."
     if _REAL.search(q):
         return answer
     # A short follow-up immediately after an explicitly real-world question
@@ -70,7 +95,7 @@ def review_reply(question: str, answer: str, history=()) -> str:
     # Short invitations are established in-character gestures. Keep a story
     # action visibly distinct from real capability; never overwrite a refusal
     # based on preference, safety or another substantive response.
-    if len(answer) <= 460 and _PHYSICAL_REFUSAL.search(a) and _DISCLAIMER.search(a) and not _DECLINE.search(a):
+    if len(answer) <= 460 and _PHYSICAL_REFUSAL.search(a) and _DISCLAIMER.search(a) and not _DECLINE.search(a) and _just_boilerplate(a) and scene_intent(question, history) == "start":
         cue = re.sub(r"^(?:пожалуйста[, ]+|давай )", "", q)
         for pattern, response in (
             (_HAND, "*Протягиваю тебе ладонь.* Вот, хозяин."),

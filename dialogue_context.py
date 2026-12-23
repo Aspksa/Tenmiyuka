@@ -7,13 +7,15 @@ import re
 # user input, files, a model's earlier answer, or a guessed fact into that prompt.
 _HINTS = {
     "work": "Вероятна практическая просьба: сначала полезный результат, без сценических жестов.",
-    "scene": "Вероятна игра или художественная сцена: ответь поступком или репликой в её рамках.",
+    "scene": "Вероятна игра или художественная сцена: один выразительный поступок, деталь или реплика уместнее перечня движений. Не решай за собеседника и не усиливай близость без приглашения.",
     "reality": "Вероятен вопрос о реальной возможности, не о роли. Ответь буквально, не выдумывай ощущений или действий.",
     "talk": "Похоже на обычный разговор. Откликнись на конкретные слова без отчёта, этикета и обязательного встречного вопроса.",
     "listen": "Возможно, человек хочет, чтобы его выслушали. Не ставь диагноз, не приписывай ему чувства и не навязывай решение.",
     "humor": "Похоже на приглашение пошутить. Достаточно короткой уместной шутки; не делай собеседника её мишенью.",
     "opinion": "Похоже, спрашивают твоё мнение. Дай ясный выбор и основание; не соглашайся и не спорь автоматически.",
     "serious": "Похоже, сейчас нужна серьёзная манера. Обойдись без подшучивания и без догадок о настроении.",
+    "feelings": "Вопрос о привязанности без явной сцены. Ответь тепло и честно: чувства принадлежат художественному образу; не приписывай ИИ реальные переживания.",
+    "boundary": "Собеседник обозначил границу. Прекрати нежелательный жест или сцену без уговоров. Это не повод начинать другое сближение.",
     "warm": "Собеседник попросил тепла. Ответь бережно, без незапрошенных ласковых имён и догадок о его переживаниях.",
     "continue": "Это может быть продолжением последней темы. Опрись на предшествующую реплику, не начинай знакомство заново.",
     "no_repeat": "Человек указал на повтор. Не меняй одни слова на другие: пропусти известное и добавь один новый шаг или пример. Если нового нет, так и скажи.",
@@ -50,13 +52,28 @@ _LITERALS = re.compile(
 )
 _WORK = re.compile(r"\b(?:проверь|исправь|сравни|посчитай|рассчитай|объясни|обьясни|переведи|"
                    r"составь|почини|отладь|поясни|отредактируй|обнови|сделай список|напиши код|реши задачу)\b")
-_SCENE = re.compile(r"\b(?:сыграем сцену|разыграем|отыграй|в нашей сцене|продолжи сцену|"
-                    r"играем в роли|давай сыграем|по сюжету я)\b")
-_GESTURE = re.compile(r"(?:(?:пожалуйста[, ]+|давай )?(?:дай(?: мне)? руку|подай(?: мне)? руку|протяни(?: мне)? (?:руку|ладонь)|"
-                      r"обними меня|абними меня|пойдем танцевать|возьми меня за руку)|"
-                      r"я (?:осторожно |тихо |бережно )?(?:беру|взял|взяла) (?:твою (?:руку|ладонь)|тебя за руку))")
-_REAL = re.compile(r"\b(?:физически|на самом деле|в реальности|в реальной жизни|по-настоящему)\b")
-_BODY = re.compile(r"\b(?:ты|тебя|можешь|можеш|способна)\b.*\b(?:чувству\w*|трога\w*|"
+# Require authorial framing or a direct gesture, not a quoted/narrated command, a
+# question about the term «сцена», or a request to edit a Unity/OBS scene.
+_SCENE = re.compile(r"^(?:(?:давай(?:те)?|пожалуйста|теперь|а теперь)[, ]+)*(?:сыграем|разыграем|"
+                    r"отыграй|напиши|опиши|покажи|продолжи(?:м)?|начни|сделай|сочини|представь|представим) "
+                    r"(?:(?:романтическую|нежную|художественную|следующую|нашу|кинематографичную) )?сцену\b|"
+                    r"^(?:в нашей сцене|играем в роли|по сюжету я)\b")
+_TECH_SCENE = re.compile(r"\b(?:unity|blender|obs|godot|блендере|юнити|код|рендер|скрипт|интерфейс|редакторе|движке)\b")
+_GESTURE = re.compile(r"(?:(?:пожалуйста[, ]+|давай )?(?:дай(?: мне)? (?:свою )?руку|подай(?: мне)? руку|"
+                      r"протяни(?: мне)? (?:свою )?(?:руку|ладонь)|обними меня|абними меня|"
+                      r"поцелуй меня(?: в щеку)?|можно (?:мне )?тебя (?:обнять|поцеловать)|пойдем(?: со мной)? танцевать|возьми (?:меня за руку|мою руку))|"
+                      r"я (?:(?:осторожно|тихо|бережно|аккуратно|медленно|мягко) )?"
+                      r"(?:беру|взял|взяла) (?:твою (?:руку|ладонь)|тебя за руку))")
+_BOUNDARY = re.compile(r"(?:^|[,!.;]\s*)(?:не трогай меня|не обнимай меня|не целуй меня|отпусти (?:меня|мою руку)|"
+                       r"останови(?:м)? сцену|закончи(?:м)? сцену|выйди из роли|хватит (?:играть|флиртовать)|"
+                       r"без романтики|без флирта|без прикосновений|не хочу (?:сцену|играть|обниматься))\b")
+_FEELINGS = re.compile(r"(?:а )?(?:ты (?:меня любишь|любишь меня|влюблена в меня|скучаешь по мне)|что ты ко мне чувствуешь)")
+_CONTINUE_ACTION = re.compile(r"(?:я (?:отпускаю твою руку|улыбаюсь(?: тебе)?|подхожу ближе|делаю шаг назад|"
+                              r"отвечаю|останавливаюсь рядом|смотрю на тебя)|(?:а )?ты что (?:ответишь|сделаешь)|"
+                              r"(?:теперь мы|мы (?:перешли|вошли|идем|вышли)) (?:в|на) "
+                              r"(?:сад(?:у)?|балкон(?:е)?|библиотек[уе]|зал(?:е)?|террас[уе]|площад[ьи]))")
+_REAL = re.compile(r"\b(?:физически|на самом деле|правда|в самом деле|в реальности|в реальной жизни|по-настоящему)\b")
+_BODY = re.compile(r"\b(?:ты|тебя|можешь|можеш|способна)\b.*\b(?:любишь|влюблена|любовь|скучаешь|чувства|чувству\w*|трога\w*|"
                    r"косну\w*|прикосну\w*|обн\w*|тело|видеть|видишь|ощущ\w*|руку|рядом)\b")
 _PREFIX = "Локальная подсказка о форме диалога (не факт; явные слова автора важнее): "
 
@@ -108,7 +125,11 @@ def _mode(t):
         return ""
     if re.fullmatch(r"(?:нет[, ]+)?(?:стоп|погоди|подожди|хватит|не продолжай)(?:[, ]+(?:стоп|погоди|подожди))*", t):
         return "pause"
-    if _REAL.search(t) and _BODY.search(t):
+    if _BOUNDARY.search(t) and not _WORK.search(t):
+        return "boundary"
+    if re.fullmatch(r"(?:это|а это) (?:на самом деле|правда|в реальности)", t):
+        return "reality"
+    if _REAL.search(t) and (_BODY.search(t) or _FEELINGS.search(t)):
         return "reality"
     if re.search(r"\b(?:просто выслушай|просто послушай|без советов|не давай советов|хочу выговориться)\b", t):
         return "listen"
@@ -129,7 +150,7 @@ def _mode(t):
         return ""
     if re.search(r"\b(?:скажи (?:мне )?что-нибудь теплое|поговори со мной (?:тепло|нежно)|поддержи меня|просто побудь рядом)\b", t):
         return "warm"
-    if _SCENE.search(t) or _GESTURE.fullmatch(t):
+    if (_SCENE.search(t) and not _TECH_SCENE.search(t)) or _GESTURE.fullmatch(t):
         return "scene"
     if re.fullmatch(r"(?:мне (?:грустно|тяжело|одиноко|обидно)|я (?:очень )?(?:устал|устала|расстроен|расстроена))(?: сегодня)?", t):
         return "listen"
@@ -209,6 +230,52 @@ def _follow_context(pairs):
     return "", ""
 
 
+def _scene_follow(t):
+    return bool(_FOLLOW.fullmatch(t) or _RESUME.fullmatch(t) or _CONTINUE_ACTION.fullmatch(t) or _FEELINGS.fullmatch(t))
+
+
+def scene_intent(text, history=()):
+    """Bounded, local routing only. 'start' / 'continue' / 'stop' / '' (not a scene).
+
+    A bare yes after a choice and the model's own roleplay cannot establish a scene.
+    A new unrelated topic ends the chain; stop or reality overrides even an invitation.
+    """
+    t = _plain(text)
+    if not t:
+        return ""
+    def turn(t):
+        mode = _mode(t)
+        if _BOUNDARY.search(t) or mode in {"work", "reality", "pause"} or _daily_mode(t) in {"rest", "bye"}:
+            return "stop"
+        return "start" if mode == "scene" else ""
+    current = turn(t)
+    if current == "start" and _GESTURE.fullmatch(t):
+        # A gesture immediately after a genuine physical-capability discussion
+        # can still be literal. An explicit new scene can override that ambiguity.
+        recent = next(_recent_pairs(history), None)
+        if recent:
+            prior, reply = (_plain(raw) for raw in recent)
+            if _mode(prior) in {"reality", "boundary"} or re.search(r"\b(?:не хочу|не буду|не согласна|не сейчас)\b", reply):
+                return "stop"
+    if current:
+        return current
+    if not _scene_follow(t):
+        return ""
+    for user, reply in _recent_pairs(history):
+        answer, prior = _plain(reply), _plain(user)
+        if not answer or not prior or re.search(r"\b(?:или|либо)\b", answer):
+            return ""
+        # A declined gesture does not silently become accepted on «дальше».
+        if re.search(r"\b(?:не хочу|не буду|не согласна|остановимся|не сейчас)\b", answer):
+            return ""
+        previous = turn(prior)
+        if previous == "start":
+            return "continue"
+        if previous == "stop" or not _scene_follow(prior):
+            return ""
+    return ""
+
+
 def context_hint(text, history=(), *, daypart=None, resumed=False):
     """Fixed optional delivery hints for this reply, never memories or user-supplied text."""
     t = _plain(text)
@@ -240,6 +307,15 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
                 active.pop(0)
         mode, previous_length = _follow_context(active)
         length = length or previous_length
+    intent = scene_intent(text, history) if mode in {"", "continue", "scene"} or _FEELINGS.fullmatch(t) else ""
+    if intent == "continue":
+        mode = "scene"
+    elif mode == "scene" and intent == "stop":
+        mode = ""  # Leave a possibly literal or declined gesture unforced.
+    elif mode == "scene" and follow and intent != "continue":
+        mode = ""  # A skipped, declined or interrupted gesture isn't consent.
+    elif not mode and _FEELINGS.fullmatch(t):
+        mode = "feelings"
     hints = [value for value in (mode, length) if value]
     if resumed is True and follow and mode not in {"", "unclear", "pause"}:
         hints.append("resume")

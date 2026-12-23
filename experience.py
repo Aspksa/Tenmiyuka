@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from cloudru import ChatError
+from scene_continuity import has_active_scene
+from dialogue_context import scene_intent
 from memory import _terms
 
 EXPERIENCE_MIGRATION = (
@@ -83,6 +85,9 @@ _TOPIC = re.compile(r"(?:давай )?(?:вернемся (?:позже |зав�
                     r"оставим (?:проект|главу|книгу|отчет|шрифты|оформление|чат|дизайн) на (?:потом|завтра))")
 _MOMENT = re.compile(r"(?:это (?:наш |мой )?важный момент|для меня (?:это )?важно|важный момент)[:, —-]+(.+)")
 _JOKE_LABEL = re.compile(r"(?:это наша (?:общая )?шутка|наша (?:общая )?шутка)[:, —-]+(.+)")
+# Exit must be explicit; never strip an ambiguous qualifier or turn a
+# question about reality into an asserted fact.
+_EXIT_CUE = re.compile(r"^(?:вне (?:сцены|роли|игры)|в реальной жизни|в реальности|без отыгрыша)[:, —-]+")
 _PREF_CUE = re.compile(r"^(?:теперь |с этого момента |отныне )")
 
 
@@ -126,7 +131,7 @@ def _pref(n):
 
 def _slot(n):
     """Only direct positive alternatives, not an inferred opposite of a dislike."""
-    n = _PREF_CUE.sub("", _norm(n))
+    n = _PREF_CUE.sub("", _EXIT_CUE.sub("",_norm(n),count=1))
     direct = _style(n)
     if direct:
         return direct
@@ -225,7 +230,7 @@ _EVENT = re.compile(
     r"гулял[аи]? с собакой|сходил[аи]? на (?:автодром|прогулку)|"
     r"(?:обновил[аи]?|запустил[аи]?|проверил[аи]?) (?:проект|программу|приложение|тесты))")
 _SCENE_EVENT = re.compile(
-    r"в нашей сцене (?:мы (?:танцевали(?: на площади)?|гуляли в саду|пили чай)|"
+    r"в нашей сцене (?:мы (?:обнялись|поцеловались|танцевали(?: на площади)?|гуляли в саду|пили чай)|"
     r"королева (?:открыла (?:портал|тоннель)|вернулась во дворец))")
 
 _PROMISE = re.compile(
@@ -289,12 +294,25 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
         return
     # Carry an explicit fictional setup across the turn boundary, even when
     # the next, short line in character resembles a real preference.
-    in_scene = _SCENE_EVENT.fullmatch(n) is not None
+    exit_cue = _EXIT_CUE.match(n)
+    if exit_cue:
+        n = n[exit_cue.end():]
+    in_scene = not exit_cue and _SCENE_EVENT.fullmatch(n) is not None
+    if not in_scene and not exit_cue and scene_intent(q)=="start":
+        return
+    if not in_scene and not exit_cue and previous_assistant:
+        # Only a short suffix of this already-local thread, never another
+        # conversation. This read only suppresses extraction, not prompt input.
+        rows=con.execute("""SELECT role,content FROM messages WHERE conversation_id=? AND id<?
+                            ORDER BY id DESC LIMIT 10""",(cid,user_id)).fetchall()
+        history=[{"role":role,"content":body} for role,body in reversed(rows)]
+        if has_active_scene(history):
+            return
     # A fictional cue can be in the preceding user message even if the
     # assistant's answer was just «Хорошо». Do not promote the next in-role
     # line to a personal style preference/shared expression.
     direct_style_or_expression = _style(_PREF_CUE.sub("",n)) or _shared_expression(n)
-    if previous_assistant and direct_style_or_expression:
+    if not exit_cue and previous_assistant and direct_style_or_expression:
         before=con.execute("""SELECT content FROM messages WHERE conversation_id=? AND role='user'
                               AND id<? ORDER BY id DESC LIMIT 1""",(cid,previous_assistant[0])).fetchone()
         # A question about the queen's identity is not a role-play setup.
@@ -317,7 +335,7 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
         if (len(tokens)<=30 and "королева" in tokens and ("я" in tokens or "тэнмиюка" in tokens)
                 and set(tokens)<=identity_words and not _GUARD.search(previous_assistant[1])):
             prior_role = False
-    if not in_scene and not prior_joke and not _joke(n) and (_FICTION.search(text) or prior_role):
+    if not in_scene and not exit_cue and not prior_joke and not _joke(n) and (_FICTION.search(text) or prior_role):
         return
     candidates = []
     detail = None

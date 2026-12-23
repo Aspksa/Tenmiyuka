@@ -22,3 +22,4 @@ dialogue_context.py -text
 experience.py -text
 persona_reply.py -text
 conversation_recall.py -text
+scene_continuity.py -text

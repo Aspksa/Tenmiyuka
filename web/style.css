@@ -72,3 +72,8 @@ dialog{background:var(--panel);border:1px solid #414145;border-radius:18px;color
 #recallProof pre{margin:0 0 .8rem;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.55}
 #recallDialog form{display:flex;justify-content:flex-end;align-items:center;gap:4px;flex-wrap:wrap;margin-top:.7rem}
 #recallDialog form button{min-height:40px}
+
+/* Stage directions share the surrounding answer's size and line height. */
+article.assistant .stageAction{font-style:italic;color:#dfcfb8}
+article.assistant .stageMark{font-size:0;line-height:0}
+@media (forced-colors:active){article.assistant .stageAction{color:CanvasText}}

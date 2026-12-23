@@ -189,6 +189,72 @@ $('models').onchange = () => run(async () => {
   } finally { $('models').value = selected; }
 },'cloudError');
 
+// A deliberately small renderer, not HTML or a general Markdown interpreter.
+// Indices refer to the unmodified answer; code, unmatched marks and bare speech
+// stay literal. Never carry an action across an empty paragraph or code region.
+function actionRanges(text) {
+  const ranges=[];
+  let opened=null, fence='', codeTicks=0;
+  const before=c=>c==='' || /[\s\[({«“„"'—–:;!?,]/u.test(c);
+  const after=c=>c==='' || /[\s\])}»”’"'.!?…,;:—–]/u.test(c);
+  for(const match of text.matchAll(/[^\r\n]*(?:\r\n|[\r\n]|$)/g)) {
+    const line=match[0].replace(/[\r\n]+$/,''), start=match.index;
+    const mark=/^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if(fence) {
+      if(mark && mark[1][0]===fence[0] && mark[1].length>=fence.length && !mark[2].trim())fence='';
+      continue;
+    }
+    if(!codeTicks && mark) { opened=null; fence=mark[1];continue; }
+    if(!line.trim()) {opened=null;codeTicks=0;continue;}
+    if(/^(?: {4}|\t)/.test(line)) {opened=null;continue;}
+    for(let i=0;i<line.length;) {
+      const c=line[i];
+      if(c==='\\' && !codeTicks){i+=2;continue;}
+      if(c==='`') {
+        let j=i+1;while(line[j]===c)j++;
+        const n=j-i; opened=null;
+        if(!codeTicks)codeTicks=n;else if(codeTicks===n)codeTicks=0;
+        i=j;continue;
+      }
+      if(codeTicks || (c!=='*' && c!=='_')) {i++;continue;}
+      let j=i+1;while(line[j]===c)j++;
+      if(j-i!==1) {opened=null;i=j;continue;}
+      const prev=line[i-1] || '', next=line[j] || '';
+      const word=/[\p{L}\p{N}]/u;
+      if(opened && opened.mark===c && prev && !/\s/.test(prev) && after(next) &&
+          !(next==='.' && word.test(line[j+1] || ''))) {
+        ranges.push([opened.pos,start+i]);
+        if(ranges.length>=512)return ranges;
+        opened=null;
+      } else if(before(prev) && /[\p{L}«“„"'—–]/u.test(next)){
+        opened={mark:c,pos:start+i};
+      } else {opened=null;}
+      i=j;
+    }
+  }
+  return ranges;
+}
+function renderAnswer(node,text) {
+  const ranges=actionRanges(text);
+  if(!ranges.length){node.textContent=text;return;}
+  const fragment=document.createDocumentFragment();
+  const marker=char=>{
+    const m=document.createElement('span'); m.className='stageMark';
+    m.setAttribute('aria-hidden','true');m.textContent=char;return m;
+  };
+  let start=0;
+  for(const [a,b] of ranges) {
+    const action=document.createElement('em');action.className='stageAction';
+    action.textContent=text.slice(a+1,b);
+    // Keep source markers in the selection and native text/plain copy, without
+    // announcing decorative punctuation or requiring a second copy button.
+    fragment.append(text.slice(start,a),marker(text[a]),action,marker(text[b]));
+    start=b+1;
+  }
+  fragment.append(text.slice(start));
+  node.append(fragment);
+}
+
 function message(role, text, model = '') {
   $('welcome').hidden = true;
   const item = document.createElement('article');
@@ -199,7 +265,8 @@ function message(role, text, model = '') {
     item.append(label);
   }
   const content = document.createElement('p');
-  content.textContent = text;
+  if (role === 'assistant') renderAnswer(content,text);
+  else content.textContent = text;
   item.append(content);
   $('messages').append(item);
   $('scroll').scrollTop = $('scroll').scrollHeight;

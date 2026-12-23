@@ -15,10 +15,11 @@ from chat_drafts import draft_route
 from persona import SYSTEM_PROMPT
 from persona_reply import review_reply
 from dialogue_context import context_hint
+from scene_continuity import scene_hint
 from experience import Experience
 from conversation_recall import Recall
 
-FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "web/index.html",
+FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "web/index.html",
          "web/chat.js", "web/style.css", "Tenmiyuka.bat", "bootstrap/launch.ps1",
          "bootstrap/rescue.ps1", "bootstrap/runtime.ps1", "bootstrap/guard.ps1",
          "bootstrap/deps.py", "tools/build_recovery.py", "package.json", "package-lock.json",
@@ -263,6 +264,9 @@ class Chat:
         hint = context_hint(text, history[start:], daypart=daypart, resumed=resumed)
         if hint:
             messages[0]["content"] += "\n\n" + hint
+        scene = scene_hint(text, history[start:])
+        if scene:
+            messages[0]["content"] += "\n\n" + scene
         messages.extend({"role": m["role"], "content": m["content"]} for m in history[start:])
         prompt = f"Материалы проекта:\n{context}\n\nВопрос пользователя:\n{text}" if context else text
         messages.append({"role": "user", "content": prompt})
