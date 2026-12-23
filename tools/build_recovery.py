@@ -8,8 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PROTECTED = (
     "bootstrap/runtime.ps1", "bootstrap/launch.ps1", "bootstrap/rescue.ps1",
-    "bootstrap/deps.py", "main.py", "storage.py", "cloudru.py", "chat.py",
-    "web/index.html", "web/style.css", "web/chat.js",
+    "bootstrap/deps.py", "main.py", "storage.py", "cloudru.py", "chat.py", "memory.py", "chat_drafts.py",
+    "web/index.html", "web/style.css", "web/chat.js", "web/memory.js",
     "requirements.lock", "package.json", "package-lock.json",
 )
 

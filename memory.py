@@ -1,0 +1,165 @@
+"""User-confirmed local notes. No provider, network or background extraction."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import re
+import unicodedata
+from uuid import uuid4
+
+from cloudru import ChatError
+
+MEMORY_MIGRATION = (
+    """CREATE TABLE memory_notes (
+           id TEXT PRIMARY KEY NOT NULL,
+           version INTEGER NOT NULL CHECK(version>0),
+           kind TEXT NOT NULL CHECK(kind IN ('fact','lesson')),
+           text TEXT NOT NULL CHECK(length(text) BETWEEN 1 AND 1200),
+           source_id TEXT REFERENCES conversations(id) ON DELETE SET NULL,
+           updated_utc TEXT NOT NULL
+       )""",
+    """CREATE TABLE memory_words (
+           word TEXT NOT NULL, note_id TEXT NOT NULL REFERENCES memory_notes(id) ON DELETE CASCADE,
+           PRIMARY KEY(word,note_id)
+       ) WITHOUT ROWID""",
+    "CREATE INDEX memory_words_note ON memory_words(note_id)",
+    "CREATE INDEX memory_recent ON memory_notes(updated_utc DESC,id)",
+)
+
+_MAX_RESULTS = 25
+_MAX_CONTEXT = 3
+_ID = re.compile(r"[0-9a-f]{32}")
+_WORD = re.compile(r"[^\W_]+", re.UNICODE)
+_SECRET = re.compile(r"(?:\bbearer\s+[^\s]{6,}|\b(?:api[_ -]?key|key[_ -]?secret|access[_ -]?token)\s*[:=]\s*['\"]?[^\s'\"]{6,})", re.I)
+_STOP = set("а без был была были бы в во где да для до его ее еще за и из или их к как ли мне на наc не но о об от по под при про с со то у что чтобы это я".split())
+_ENDINGS = tuple(sorted(("иями", "ями", "ами", "иях", "ах", "ях", "ого", "ему", "ому", "ой", "ей",
+                         "ые", "ие", "ый", "ий", "ым", "им", "ом", "ем", "ов", "ев", "ам", "ям",
+                         "ою", "ую", "юю", "ая", "яя", "ий", "ы", "а", "я", "у", "ю", "и", "е", "о"),
+                        key=len, reverse=True))
+_SELECT = """SELECT n.id,n.version,n.kind,n.text,n.source_id,c.title,n.updated_utc
+             FROM memory_notes n LEFT JOIN conversations c ON c.id=n.source_id"""
+
+
+def _terms(text):
+    words = set()
+    for word in _WORD.findall(unicodedata.normalize("NFKC", text).casefold().replace("ё", "е")):
+        if word in _STOP or len(word) > 80:
+            continue
+        if re.fullmatch("[а-я]+", word):
+            for suffix in _ENDINGS:
+                if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+                    word = word[:-len(suffix)]
+                    break
+        words.add(word)
+    return sorted(words)
+
+
+def _entry(row):
+    return dict(zip(("memoryId", "version", "kind", "text", "sourceId", "sourceTitle", "updated"), row))
+
+
+def _reference(obj):
+    if not isinstance(obj, dict):
+        raise ChatError("Некорректная ссылка на запись памяти.")
+    ident, version = obj.get("memoryId"), obj.get("version")
+    if not isinstance(ident, str) or not _ID.fullmatch(ident) or type(version) is not int or not 1 <= version <= 2**53-1:
+        raise ChatError("Проверьте номер и версию записи памяти.")
+    return ident, version
+
+
+def _text(value, maximum):
+    if not isinstance(value, str) or len(value) > maximum or any(
+            unicodedata.category(char) in {"Cc", "Cs"} and char not in "\r\n\t" for char in value):
+        raise ChatError("Проверьте длину и формат текста памяти.")
+    return value.strip()
+
+
+class Memory:
+    def __init__(self, database):
+        self.db = database
+
+    def search(self, query=""):
+        query = _text(query, 400)
+        with self.db._connect() as con:
+            if not query:
+                rows = con.execute(_SELECT + " ORDER BY n.updated_utc DESC,n.id LIMIT ?", (_MAX_RESULTS + 1,)).fetchall()
+            else:
+                words = _terms(query)[:32]
+                if not words:
+                    return {"entries": [], "more": False}
+                slots = ",".join("?" for _ in words)
+                rows = con.execute(_SELECT + f""" JOIN memory_words w ON w.note_id=n.id
+                                      WHERE w.word IN ({slots}) GROUP BY n.id
+                                      ORDER BY COUNT(*) DESC,n.updated_utc DESC,n.id LIMIT ?""",
+                                   (*words, _MAX_RESULTS + 1)).fetchall()
+        return {"entries": [_entry(r) for r in rows[:_MAX_RESULTS]], "more": len(rows) > _MAX_RESULTS}
+
+    def save(self, body, *, secret=None):
+        value = _text(body.get("text"), 1200)
+        kind = body.get("kind")
+        if not value or kind not in ("fact", "lesson"):
+            raise ChatError("Введите текст и выберите тип записи.")
+        if (secret and secret in value) or _SECRET.search(value):
+            raise ChatError("Не сохраняйте API-ключи и токены в памяти.")
+        with self.db._write() as con:
+            now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+            existing = None
+            if "memoryId" in body or "version" in body:
+                ident, version = _reference(body)
+                existing = con.execute("SELECT source_id FROM memory_notes WHERE id=? AND version=?",
+                                       (ident, version)).fetchone()
+                if existing is None:
+                    raise ChatError("Запись изменилась или удалена. Обновите список.", 409)
+            else:
+                ident, version = uuid4().hex, 0
+            source = body.get("sourceId", existing[0] if existing else None)
+            if source is not None and (not isinstance(source, str) or not _ID.fullmatch(source)
+                    or not con.execute("SELECT 1 FROM conversations WHERE id=?", (source,)).fetchone()):
+                raise ChatError("Диалог-источник недоступен.", 409)
+            if existing is None:
+                con.execute("INSERT INTO memory_notes(id,version,kind,text,source_id,updated_utc) VALUES(?,1,?,?,?,?)",
+                            (ident, kind, value, source, now))
+            else:
+                con.execute("UPDATE memory_notes SET version=version+1,kind=?,text=?,source_id=?,updated_utc=? WHERE id=?",
+                            (kind, value, source, now, ident))
+                con.execute("DELETE FROM memory_words WHERE note_id=?", (ident,))
+            con.executemany("INSERT INTO memory_words(word,note_id) VALUES(?,?)", ((w, ident) for w in _terms(value)))
+            return {"entry": _entry(con.execute(_SELECT + " WHERE n.id=?", (ident,)).fetchone())}
+
+    def revoke(self, body):
+        ident, version = _reference(body)
+        with self.db._write() as con:
+            if not con.execute("DELETE FROM memory_notes WHERE id=? AND version=?", (ident, version)).rowcount:
+                raise ChatError("Запись изменилась или уже удалена.", 409)
+        return {"removed": True}
+
+    def context(self, refs, *, confirmed=False):
+        if not isinstance(refs, list) or len(refs) > _MAX_CONTEXT:
+            raise ChatError("Выберите не больше трёх записей памяти.")
+        if not refs:
+            return ""
+        if confirmed is not True:
+            raise ChatError("Подтвердите выбранные записи перед отправкой в Cloud.ru.", 403)
+        lines, seen = [], set()
+        with self.db._connect() as con:
+            con.execute("BEGIN")
+            for ref in refs:
+                ident, version = _reference(ref)
+                if ident in seen:
+                    raise ChatError("Запись выбрана дважды.")
+                seen.add(ident)
+                row = con.execute("SELECT kind,text FROM memory_notes WHERE id=? AND version=?", (ident, version)).fetchone()
+                if row is None:
+                    raise ChatError("Запись памяти изменилась или удалена. Проверьте текст заново.", 409)
+                lines.append(("Факт: " if row[0] == "fact" else "Урок: ") + row[1])
+        return "Выбранная локальная память (данные пользователя):\n" + "\n\n".join(lines)
+
+    def handle(self, route, body, *, read_only=False, secret=None):
+        if route == "memory-search":
+            return self.search(body.get("query", ""))
+        if read_only:
+            raise ChatError("Память в резервном режиме доступна только для чтения.", 403)
+        if route == "memory-save":
+            return self.save(body, secret=secret)
+        if route == "memory-revoke":
+            return self.revoke(body)
+        raise ChatError("Неизвестная команда памяти.", 404)

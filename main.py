@@ -87,7 +87,8 @@ def create_server(preferred: int = 0) -> ThreadingHTTPServer:
             if self.path == "/health":
                 return self.reply(health())
             assets = {"/": ("index.html", "text/html"), "/chat.js": ("chat.js", "text/javascript"),
-                      "/style.css": ("style.css", "text/css")}
+                      "/style.css": ("style.css", "text/css"),
+                      "/memory.js": ("memory.js", "text/javascript")}
             if self.path not in assets:
                 return self.reply({}, 404)
             name, mime = assets[self.path]

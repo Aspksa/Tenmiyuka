@@ -147,7 +147,7 @@ class ChatTests(unittest.TestCase):
             conn.commit()
         db.initialize()
         self.assertEqual(db.status()["launches"], 13)
-        self.assertEqual(db.status()["schema"], 2)
+        self.assertEqual(db.status()["schema"], storage.VERSION)
         self.assertEqual(db.conversations(), [])
         self.assertEqual(len(list((db.path.parent / "backups").glob("*.sqlite3"))), 1)
 

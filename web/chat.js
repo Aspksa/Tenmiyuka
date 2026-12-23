@@ -2,6 +2,57 @@
 const $ = id => document.getElementById(id);
 let token, state, models = [], selected = '', current = '', busy = false, connected = false;
 let permission = '', loading = false;
+// Drafts live beside the histories in the local database, not in this origin's
+// localStorage: the BAT may choose a new port on every launch.
+let draft = null, saveTask = null, saveTimer = 0, saveError = '', recoveryState = '';
+const memory = () => window.TenMemory;
+const emptyDraft = id => ({id, rev:0, text:'', requestId:'', sentText:''});
+const snapshot = () => ({id:current, rev:draft.rev, text:$('text').value,
+  requestId:draft.requestId, sentText:draft.sentText});
+const sameDraft = (a,b) => a && b && a.id === b.id && a.text === b.text &&
+  a.requestId === b.requestId && a.sentText === b.sentText;
+let saved = null;
+const dirty = () => draft && !state?.safe && !sameDraft(snapshot(),saved);
+function draftStatus(label) {
+  $('draftStatus').textContent = label;
+}
+async function flushDraft() {
+  clearTimeout(saveTimer);
+  if (!draft || state.safe) return;
+  if (saveTask) { await saveTask; if (dirty()) return flushDraft(); return; }
+  if (!dirty()) return;
+  const item = snapshot();
+  saveError = '';
+  draftStatus('Сохраняю…');
+  saveTask = request('draft-save',item).then(({draft:stored}) => {
+    saved = stored;
+    draft.rev = stored.rev;
+    draftStatus(item.text ? 'Черновик сохранён на этом компьютере' : '');
+  }).catch(error => {
+    saveError = error.message || 'Ошибка сохранения';
+    draftStatus('Не сохранено: ' + saveError);
+    throw error;
+  }).finally(() => { saveTask = null; });
+  await saveTask;
+  if (dirty()) return flushDraft();
+}
+function scheduleDraft() {
+  if (!draft || state.safe) return;
+  saveError = '';
+  clearTimeout(saveTimer);
+  draftStatus('Есть несохранённый текст');
+  saveTimer = setTimeout(() => flushDraft().catch(() => {}),220);
+}
+window.addEventListener('beforeunload',event => {
+  if (dirty()) { event.preventDefault(); event.returnValue = ''; }
+});
+window.addEventListener('pagehide',() => {
+  if (dirty() && !saveTask) request('draft-save',snapshot(),true).catch(() => {});
+});
+document.addEventListener('visibilitychange',() => {
+  if (document.visibilityState === 'hidden' && dirty()) flushDraft().catch(() => {});
+});
+
 const mobile = () => matchMedia('(max-width:780px)').matches;
 const blocked = () => !state || state.safe || state.offline;
 const files = () => Array.from($('choices').querySelectorAll('input:checked'), el => el.value);
@@ -13,7 +64,7 @@ function note(text = '', id = 'notice') {
 function panel(open) {
   $('side').classList.toggle('open', open);
   $('panel').setAttribute('aria-expanded', String(open));
-  if (mobile()) document.querySelector('.chat').inert = open;
+  document.querySelector('.chat').inert = mobile() && open;
   if (!open && mobile()) $('panel').focus();
 }
 function setup() {
@@ -30,8 +81,8 @@ function controls() {
   $('remember').disabled = busy || blocked() || !state.windows;
   $('models').disabled = busy || !ready;
   $('refresh').disabled = busy || blocked() || !hasKey;
-  $('send').disabled = busy || !ready || !$('text').value.trim();
-  $('text').disabled = !state || state.safe || busy;
+  $('send').disabled = busy || !draft || Boolean(draft.requestId) || !ready || !$('text').value.trim();
+  $('text').disabled = !draft || !state || state.safe || busy;
   $('project').disabled = busy || blocked();
   $('attach').disabled = busy || blocked();
   $('new').disabled = $('historyButton').disabled = busy || !state;
@@ -44,6 +95,9 @@ function controls() {
   $('hint').textContent = !state ? 'Запуск приложения…' : state.safe ? 'Резервный режим. История доступна для чтения.' :
     state.offline ? 'Офлайн-режим. Для чата перезапустите без -Offline.' :
     ready ? 'Задайте вопрос или выберите файлы проекта.' : 'Подключите Cloud.ru, чтобы начать диалог.';
+  $('recoveryBar').hidden = !draft?.requestId;
+  $('checkResult').disabled = $('releaseRequest').disabled = busy || !draft?.requestId;
+  $('releaseRequest').hidden = state?.safe || !['unknown','not_found','deleted'].includes(recoveryState);
   const info = models.find(m => m.id === selected);
   $('billing').textContent = ready ? (info?.billable === false ? 'По данным каталога модель бесплатная.' :
     'Cloud.ru может списать средства за генерацию ответа.') : 'Модели загрузятся после подключения.';
@@ -60,13 +114,13 @@ function keyView() {
   $('remember').checked = state.windows;
   $('connect').textContent = saved ? 'Заменить и подключить' : 'Подключить';
 }
-async function request(action, data = {}) {
+async function request(action, data = {}, keepalive = false) {
   const response = await fetch('/api/' + action, {
     method:'POST', headers:{'Content-Type':'application/json','X-Tenmiyuka':token},
-    body:JSON.stringify(data), cache:'no-store'
+    body:JSON.stringify(data), cache:'no-store', keepalive
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || 'Операция недоступна.');
+  if (!response.ok) throw Object.assign(new Error(result.error || 'Операция недоступна.'),{status:response.status});
   return result;
 }
 async function run(fn, target = 'notice') {
@@ -151,18 +205,75 @@ function message(role, text, model = '') {
   $('scroll').scrollTop = $('scroll').scrollHeight;
   return item;
 }
-function setThread(id, messages = []) {
+async function setThread(id, messages = [], local = null) {
+  const next = local || (await request('draft-get',{id})).draft;
   current = id;
+  draft = {...next};
+  saved = {...next};
+  recoveryState = '';
+  saveError = '';
   $('title').textContent = state.chats.find(row => row.id === id)?.title || 'Новый диалог';
   $('messages').replaceChildren();
   $('welcome').hidden = messages.length > 0;
   for (const row of messages) message(row.role, row.content, row.model);
-  $('text').value = '';
-  $('text').rows = 2;
+  $('text').value = draft.text;
+  $('text').rows = Math.min(7,Math.max(2,draft.text.split('\n').length));
   for (const box of $('choices').querySelectorAll('input')) box.checked = false;
-  note();
+  memory()?.reset();
+  draftStatus(draft.text ? 'Черновик на этом компьютере' : '');
+  note(draft.requestId ? 'Есть незавершённая отправка. Повторного запроса к модели не будет.' : '');
+  controls();
+  window.dispatchEvent(new CustomEvent('tenmiyuka:thread',{detail:{id}}));
+}
+async function openThread(id) {
+  await flushDraft();
+  const messages = id ? (await request('history',{id})).messages : [];
+  await setThread(id,messages);
+  if (draft.requestId) await checkResult();
+}
+async function applyResult(result) {
+  // Save the old slot first. If another tab changed it, never overwrite its
+  // newer text. The answer remains in history even on a local write failure.
+  const prior = {...draft};
+  const textBefore = $('text').value;
+  if ($('text').value === draft.sentText) $('text').value = '';
+  draft.requestId = draft.sentText = '';
+  try { await flushDraft(); }
+  catch (error) {
+    draft = prior;
+    $('text').value = textBefore;
+    throw error;
+  }
+  state.chats = (await request('state')).chats;
+  await openThread(result.id);
+  note('Ответ сохранён в истории.');
+}
+async function checkResult() {
+  if (!draft?.requestId) return;
+  const status = await request('request-status',{requestId:draft.requestId});
+  recoveryState = status.status;
+  if (status.status === 'complete' && status.result) {
+    if (!state.safe) return applyResult(status.result);
+    note('Ответ сохранён. История доступна для чтения.');
+    return;
+  }
+  note(({pending:'Ответ ещё обрабатывается. Можно проверить позже.',
+    unknown:'Исход отправки неизвестен. Запрос не повторялся.',
+    not_found:'Запись запроса не найдена. Запрос не повторялся.',
+    deleted:'Диалог с ответом был удалён. Запрос не повторялся.'})[status.status] ||
+    'Не удалось определить результат. Запрос не повторялся.');
   controls();
 }
+$('checkResult').onclick = () => run(checkResult);
+$('releaseRequest').onclick = () => run(async () => {
+  if (!['unknown','not_found','deleted'].includes(recoveryState) ||
+      !confirm('Закрыть отслеживание? Если вы снова нажмёте отправку, это будет новый запрос с возможной оплатой.')) return;
+  const prev = {...draft};
+  draft.requestId = draft.sentText = '';
+  try { await flushDraft(); } catch (e) { draft=prev; throw e; }
+  recoveryState = '';
+  note('Отслеживание закрыто. Текст остаётся в черновике.');
+});
 function historyList() {
   const list = $('threads');
   list.replaceChildren();
@@ -174,7 +285,7 @@ function historyList() {
     choose.textContent = thread.title;
     choose.onclick = () => {
       $('history').close();
-      run(async () => setThread(thread.id, (await request('history', {id:thread.id})).messages));
+      run(() => openThread(thread.id));
     };
     row.append(choose);
     if (!state.safe) {
@@ -185,7 +296,7 @@ function historyList() {
         $('history').close();
         run(async () => {
           state.chats = (await request('delete', {id:thread.id})).chats;
-          if (current === thread.id) setThread('');
+          if (current === thread.id) { draft = saved = null; await openThread(''); }
         });
       };
       row.append(del);
@@ -199,8 +310,9 @@ $('historyButton').onclick = () => run(async () => {
   $('history').showModal();
 });
 $('closeHistory').onclick = () => $('history').close();
-$('new').onclick = () => { setThread(''); $('text').focus(); };
+$('new').onclick = () => run(async () => { await openThread(''); $('text').focus(); });
 $('text').oninput = () => {
+  scheduleDraft();
   $('text').rows = Math.min(7, Math.max(2, $('text').value.split('\n').length));
   controls();
 };
@@ -217,32 +329,42 @@ $('sendForm').onsubmit = async event => {
   const text = $('text').value.trim();
   const sources = files();
   const body = {id:current, model:selected, text, project:$('project').checked, files:sources, confirmed:true};
-  if (permission !== selected || sources.length) {
+  const memoryPreview = memory()?.preview() || '';
+  if (permission !== selected || sources.length || memoryPreview) {
     const prompt = 'Отправить сообщение и до 10 последних пар реплик в Cloud.ru?\nМодель ' + selected +
       '. Возможна оплата по тарифу.' + (body.project ? '\nВключена диагностика.' : '') +
       (sources.length ? '\nТакже отправятся файлы целиком\n' + sources.join('\n') : '') +
-      '\nДля этой модели разрешение действует до перезагрузки страницы.';
+      (memoryPreview ? '\nВыбранные записи памяти:\n' + memoryPreview : '') +
+      '\nДля обычного чата разрешение действует до перезагрузки страницы.';
     if (!confirm(prompt)) return;
     permission = selected;
   }
+  if (memoryPreview) Object.assign(body,memory().payload());
   await run(async () => {
+    const previous = {...draft};
+    const rid = crypto.randomUUID();
+    body.requestId = rid;
+    draft.requestId = rid;
+    draft.sentText = $('text').value;
+    // Never start paid work unless its recovery handle is durably saved.
+    try { await flushDraft(); } catch (err) { draft=previous; throw err; }
     const own = message('user', text);
     const pending = message('pending', 'Тэнмиюка отвечает…');
     try {
       const result = await request('send', body);
-      current = result.id;
-      state.chats = result.chats;
-      $('title').textContent = state.chats.find(c => c.id === current)?.title || 'Диалог';
-      $('text').value = '';
-      $('text').rows = 2;
-      for (const box of $('choices').querySelectorAll('input')) box.checked = false;
-      pending.remove();
-      message('assistant', result.answer, selected);
+      await applyResult(result);
     } catch (error) {
       own.remove();
       pending.remove();
       $('welcome').hidden = $('messages').childElementCount > 0;
-      throw error;
+      const detail = error instanceof TypeError ? 'Связь прервана.' : error.message;
+      if (!draft?.requestId) throw error;
+      try {
+        await checkResult();
+        if (draft?.requestId) note(detail + ' ' + $('notice').textContent);
+      } catch (_) {
+        note(detail + ' Исход отправки неизвестен. Проверьте результат без повтора запроса.');
+      }
     }
   });
   $('text').focus();
@@ -288,10 +410,10 @@ async function start() {
     $('choices').append(label);
   }
   keyView();
-  if (state.chats.length) {
-    const id = state.chats[0].id;
-    setThread(id, (await request('history', {id})).messages);
-  }
+  const {draft:resume} = await request('draft-get');
+  const id = resume?.id ?? state.chats[0]?.id ?? '';
+  await setThread(id,id ? (await request('history',{id})).messages : [],resume);
+  if (draft.requestId) await run(checkResult);
   controls();
   if (state.key !== 'none' && !blocked()) await run(refresh, 'cloudError');
 }

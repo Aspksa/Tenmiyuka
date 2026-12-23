@@ -43,7 +43,7 @@ class DatabaseTests(unittest.TestCase):
         self.db.set_setting("project", "новое значение")
         with closing(sqlite3.connect(path)) as copy:
             self.assertEqual(copy.execute("PRAGMA integrity_check").fetchone(), ("ok",))
-            self.assertEqual(copy.execute("SELECT value_json FROM settings").fetchone()[0], '"Тэнмиюка"')
+            self.assertEqual(copy.execute("SELECT value_json FROM settings WHERE key='project'").fetchone()[0], '"Тэнмиюка"')
 
     def test_parallel_transactions(self):
         self.db.initialize()

@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 import sqlite3
 from uuid import uuid4
+from memory import MEMORY_MIGRATION
+from chat_drafts import DRAFT_MIGRATION
 
 APP_ID = 0x544D594B  # TMYK
 MIGRATIONS = (
@@ -40,6 +42,19 @@ MIGRATIONS = (
         )""",
         "CREATE INDEX conversation_messages ON messages(conversation_id,id)",
     ),
+    (
+        """CREATE TABLE chat_requests (
+            request_id TEXT PRIMARY KEY NOT NULL,
+            fingerprint TEXT NOT NULL,
+            owner TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('pending','complete','unknown')),
+            answer_id INTEGER REFERENCES messages(id) ON DELETE SET NULL
+        )""",
+        """INSERT INTO settings(key,value_json,updated_utc)
+           VALUES('storage.identity', '"' || lower(hex(randomblob(16))) || '"', strftime('%Y-%m-%dT%H:%M:%fZ','now'))""",
+    ),
+    MEMORY_MIGRATION,
+    DRAFT_MIGRATION,
 )
 VERSION = len(MIGRATIONS)
 
@@ -90,6 +105,10 @@ class Database:
         db.execute("SELECT key,value_json,updated_utc FROM settings LIMIT 0")
         db.execute("SELECT conversation_id,role,content,model FROM messages LIMIT 0")
         db.execute("SELECT id,title,updated_utc FROM conversations LIMIT 0")
+        db.execute("SELECT request_id,fingerprint,owner,status,answer_id FROM chat_requests LIMIT 0")
+        db.execute("SELECT id,version,kind,text,source_id,updated_utc FROM memory_notes LIMIT 0")
+        db.execute("SELECT word,note_id FROM memory_words LIMIT 0")
+        db.execute("SELECT slot,cid,rev,text,request_id,sent_text,updated_utc FROM chat_drafts LIMIT 0")
         row = db.execute("SELECT launches,created_utc,last_launch_utc FROM app_state WHERE id=1").fetchone()
         if row is None:
             raise StorageError("Missing application state.")
@@ -197,7 +216,25 @@ class Database:
                                ORDER BY id DESC LIMIT ?""", (cid, limit or -1)).fetchall()
             return [{"role": role, "content": content, "model": model} for role,content,model in reversed(rows)]
 
-    def append_turn(self, cid, text, answer, model):
+    def reserve_request(self, rid, fingerprint, owner):
+        """Only the transaction that creates this row may invoke the provider."""
+        with self._write() as db:
+            return db.execute("""INSERT INTO chat_requests(request_id,fingerprint,owner,status)
+                VALUES(?,?,?,'pending') ON CONFLICT(request_id) DO NOTHING""",
+                (rid, fingerprint, owner)).rowcount == 1
+
+    def request_record(self, rid):
+        with self._connect() as db:
+            return db.execute("""SELECT r.fingerprint,r.owner,r.status,m.conversation_id,m.content
+                FROM chat_requests r LEFT JOIN messages m ON m.id=r.answer_id
+                WHERE r.request_id=?""", (rid,)).fetchone()
+
+    def mark_unknown(self, rid, owner):
+        with self._write() as db:
+            db.execute("""UPDATE chat_requests SET status='unknown'
+                          WHERE request_id=? AND owner=? AND status='pending'""", (rid, owner))
+
+    def append_turn(self, cid, text, answer, model, *, request_id=None, owner=None):
         now = utc_now()
         with self._write() as db:
             if cid:
@@ -206,9 +243,14 @@ class Database:
             else:
                 cid = uuid4().hex
                 db.execute("INSERT INTO conversations VALUES (?,?,?)", (cid, " ".join(text.split())[:64], now))
-            db.executemany("""INSERT INTO messages(conversation_id,role,content,model,created_utc)
-                              VALUES(?,?,?,?,?)""",
-                           [(cid,"user",text,model,now), (cid,"assistant",answer,model,now)])
+            insert = "INSERT INTO messages(conversation_id,role,content,model,created_utc) VALUES(?,?,?,?,?)"
+            db.execute(insert, (cid, "user", text, model, now))
+            answer_id = db.execute(insert, (cid, "assistant", answer, model, now)).lastrowid
+            if request_id is not None:
+                if db.execute("""UPDATE chat_requests SET status='complete', answer_id=?
+                    WHERE request_id=? AND owner=? AND status='pending'""",
+                    (answer_id, request_id, owner)).rowcount != 1:
+                    raise StorageError("Lost local request reservation.")
         return cid
 
     def delete_conversation(self, cid):
