@@ -57,6 +57,8 @@ s=main.create_server();print(s.server_port,flush=True);s.serve_forever()
  assert((await page.locator('#lettersList .mailRow').innerText()).includes('Личное письмо'));
  await page.locator('#lettersFilter').selectOption('all');await page.waitForFunction(()=>document.querySelectorAll('#lettersList .mailRow').length===2);
  await page.locator('#lettersList .mailUnread').click();await page.waitForFunction(()=>document.activeElement?.dataset?.messageId==='4');
+ // Opening the source focuses the article first; wait for its separate durable read acknowledgement.
+ await official.locator('p').waitFor({state:'visible'});
  assert.equal(await official.locator('p').textContent(),OFFICIAL);assert(await official.locator('p').isVisible());assert.equal(await page.locator('#lettersCount').isVisible(),false);
  assert.equal(await fs.readFile(path.join(root,'calls'),'utf8'),'xx');
  await send('Объясни задачу');assert.equal(await page.locator('.letterCover').count(),2);assert.equal(await fs.readFile(path.join(root,'calls'),'utf8'),'xxx');
