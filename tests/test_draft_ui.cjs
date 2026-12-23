@@ -53,6 +53,8 @@ async function launch(root) {
     await page.waitForFunction(()=>document.querySelector('#draftStatus').textContent.includes('сохранён'));
     await page.reload();
     await page.waitForFunction(()=>document.querySelector('#text').value==='Я предпочитаю короткие ответы.');
+    // This fixture deliberately tests a session key (on Windows the default is DPAPI persistence).
+    await page.locator('#remember').uncheck();
     await page.locator('#key').fill('test-key-not-real');
     await page.locator('#connect').click();
     await page.waitForFunction(()=>!document.querySelector('#send').disabled);
