@@ -1,0 +1,86 @@
+"""Conservative local checks for the fixed queen persona, without another model call.
+
+Only exact address/identity questions and unambiguous conversational gestures
+are eligible for a replacement. Real-world questions, instructions, quotations,
+and substantive replies are not rewritten.
+"""
+from __future__ import annotations
+
+import re
+from persona import NAME, TAILS
+
+_IDENTITY = re.compile(r"(?:кто ты|ты кто|кто ты такая|представься|расскажи о себе)")
+_NAME = re.compile(r"(?:как тебя зовут|назови свое имя|назови себя|твое имя)")
+_TAILS = re.compile(r"(?:сколько у тебя хвостов|сколько хвостов у тебя|сколько у тебя хвоста)")
+_ACTUAL_IDENTITY = re.compile(r"(?:ты ии|ты искусственный интеллект|ты нейросеть|ты человек|ты реальный человек|кто ты на самом деле|кто ты в реальности|кто ты вне роли)")
+_REAL = re.compile(r"\b(?:ии|нейросеть|искусственн\w* интеллект|языков\w* модел\w*|физически|на самом деле|в реальности|в реальной жизни|по-настоящему|вне роли|вне игры)\b", re.I)
+_BOILER = re.compile(r"\b(?:помощниц[аы] проекта|ассистент проекта|в образе|в рамках роли|по сути|как ии|я (?:являюсь |всего лишь |просто )?ии|искусственн\w* интеллект|языков\w* модел\w*|нейросеть)\b", re.I)
+_FORMAL = re.compile(r"\b(?:вы|вам|вас|ваш\w*)\b", re.I)
+_SELF_NAME = re.compile(r"\b(?:я\s*(?:[—–:-]\s*)?тэнмиюка|меня зовут\s+тэнмиюка|мое имя\s*(?:[—–:-]\s*)?тэнмиюка)\b", re.I)
+_RIGHT_TAILS = re.compile(r"\b(?:30\s+хвост\w*|тридцать\s+хвост\w*|тридцатью\s+хвост\w*|тридцатихвост\w*)\b", re.I)
+_OTHER_TAILS = re.compile(r"\b(?:у меня|мои)\s+(?P<n>\d{1,4})\s+хвост(?:а|ов)?\b", re.I)
+_WRONG_TITLE = re.compile(r"\b(?:одно|дву|тр[её]х|четыр[её]х|пяти|шести|семи|восьми|девяти|десяти|двенадцати|пятнадцати|двадцати|сорока|пятидесяти|сто)хвост\w*\b", re.I)
+_PHYSICAL_REFUSAL = re.compile(r"\b(?:не могу (?:физически |реально |на самом деле )?(?:прикоснуться|обнять|протянуть|взять|подать|дать)|у меня нет (?:физического )?(?:тела|рук|руки)|нет физического тела|я (?:всего лишь |просто )?ии)\b", re.I)
+_DISCLAIMER = re.compile(r"\b(?:физически|в реальности|как ии|нет (?:физического )?тела|не имею (?:физического )?тела|я (?:всего лишь |просто )?ии|виртуальн\w*)\b", re.I)
+# Don't change an in-character choice to decline. Only address model boilerplate.
+_DECLINE = re.compile(r"\b(?:не хочу|не буду|не желаю|не согласна|не позволю|пока не готова|не сейчас|остановись)\b", re.I)
+_LITERAL = re.compile(r'[`«»“”"\[\]<>]|\b(?:цитат\w*|пример|код|сценарий|маскиров\w*|скрыт\w*|спрят\w*|видим\w*|иллюзи\w*|другой персонаж)\b', re.I)
+_HAND = re.compile(r"(?:дай(?: мне)? руку|подай(?: мне)? руку|протяни(?: мне)? (?:руку|ладонь))")
+_HOLD = re.compile(r"(?:возьми меня за руку|возьми мою руку|я (?:осторожно |тихо |бережно )?(?:беру|взял|взяла) твою (?:руку|ладонь))")
+_HUG = re.compile(r"(?:обними меня|абними меня)")
+_DANCE = re.compile(r"пойдем танцевать")
+
+def _norm(s):
+    return " ".join(s.casefold().replace("ё", "е").split()).strip(" .,!?:;…")
+
+def _canonical_identity():
+    return (f"Я {NAME}, великая тридцатихвостая королева-лисица. "
+            "Гордая, хитрая и преданная тебе, хозяин.")
+
+def review_reply(question: str, answer: str, history=()) -> str:
+    """Return original answer unless a narrow, verified persona mismatch applies."""
+    if not isinstance(question, str) or not isinstance(answer, str) or len(question) > 160:
+        return answer
+    q = _norm(question)
+    a = _norm(answer)
+    if _LITERAL.search(question):
+        return answer
+    if _ACTUAL_IDENTITY.fullmatch(q):
+        return "Я ИИ-помощница Тэнмиюка. Королева-лисица — моя художественная личность в переписке."
+    if _REAL.search(q):
+        return answer
+    # A short follow-up immediately after an explicitly real-world question
+    # may still be literal. Do not silently turn it into role-play.
+    if len(history) >= 2 and history[-2].get("role") == "user":
+        previous = history[-2].get("content", "")
+        if isinstance(previous, str) and not _LITERAL.search(previous) and (_REAL.search(_norm(previous)) or _ACTUAL_IDENTITY.fullmatch(_norm(previous))):
+            return answer
+    if _NAME.fullmatch(q):
+        if not _SELF_NAME.search(a) or _BOILER.search(a) or _FORMAL.search(a):
+            return f"Меня зовут {NAME}, хозяин."
+        return answer
+    if _IDENTITY.fullmatch(q):
+        if not _SELF_NAME.search(a) or not _RIGHT_TAILS.search(a) or _BOILER.search(a) or _FORMAL.search(a) or _WRONG_TITLE.search(a) or any(int(m["n"]) != TAILS for m in _OTHER_TAILS.finditer(a)):
+            return _canonical_identity()
+        return answer
+    if _TAILS.fullmatch(q):
+        if not _RIGHT_TAILS.search(a) or _BOILER.search(a) or _FORMAL.search(a) or any(int(m["n"]) != TAILS for m in _OTHER_TAILS.finditer(a)):
+            return f"У меня {TAILS} хвостов, хозяин."
+        return answer
+    # Short invitations are established in-character gestures. Keep a story
+    # action visibly distinct from real capability; never overwrite a refusal
+    # based on preference, safety or another substantive response.
+    if len(answer) <= 460 and _PHYSICAL_REFUSAL.search(a) and _DISCLAIMER.search(a) and not _DECLINE.search(a):
+        cue = re.sub(r"^(?:пожалуйста[, ]+|давай )", "", q)
+        for pattern, response in (
+            (_HAND, "*Протягиваю тебе ладонь.* Вот, хозяин."),
+            (_HOLD, "*Беру тебя за руку и улыбаюсь.*"),
+            (_HUG, "*Тепло обнимаю тебя, хозяин.*"),
+            (_DANCE, "*Улыбаюсь и протягиваю ладонь.* С удовольствием, хозяин."),
+        ):
+            if pattern.fullmatch(cue):
+                return response
+    # Restrict numeric correction to a direct question specifically about
+    # her own tail count / identity above. Other numbers can belong to a
+    # quoted character, a temporary disguise or creative writing.
+    return answer

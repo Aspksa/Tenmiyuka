@@ -12,10 +12,11 @@ from cloudru import ChatError, KeyStore
 from memory import Memory
 from chat_drafts import draft_route
 from persona import SYSTEM_PROMPT
+from persona_reply import review_reply
 from dialogue_context import context_hint
 from experience import Experience
 
-FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "experience.py", "dialogue_context.py", "web/index.html",
+FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "web/index.html",
          "web/chat.js", "web/style.css", "Tenmiyuka.bat", "bootstrap/launch.ps1",
          "bootstrap/rescue.ps1", "bootstrap/runtime.ps1", "bootstrap/guard.ps1",
          "bootstrap/deps.py", "tools/build_recovery.py", "package.json", "package-lock.json",
@@ -226,7 +227,7 @@ class Chat:
             # Another tab/process may have won the race after the initial read.
             return self.previous_result(rid, fingerprint)
         try:
-            answer = cloudru.complete(key, model, messages)
+            answer = review_reply(text, cloudru.complete(key, model, messages), history[start:])
             cid = self.db.append_turn(cid, text, answer, model, request_id=rid, owner=self.owner, secret=key)
         except Exception:
             if rid is not None:
