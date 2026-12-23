@@ -11,7 +11,7 @@ function Run-Check([string]$Project,[string[]]$Flags) {
 }
 try {
     [void][IO.Directory]::CreateDirectory($first)
-    foreach ($name in @('Tenmiyuka.bat','main.py','storage.py','requirements.lock','package.json','package-lock.json')) {
+    foreach ($name in @('Tenmiyuka.bat','main.py','storage.py','chat.py','cloudru.py','requirements.lock','package.json','package-lock.json')) {
         [IO.File]::Copy((Join-Path $root $name),(Join-Path $first $name))
     }
     foreach ($directory in @('bootstrap','web')) {

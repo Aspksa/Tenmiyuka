@@ -1,4 +1,4 @@
-"""Tenmiyuka local readiness server; the AI modules are not implemented yet."""
+"""Tenmiyuka loopback server and Cloud.ru chat."""
 from __future__ import annotations
 
 import argparse
@@ -25,6 +25,7 @@ HOST = "127.0.0.1"
 # Isolated and embeddable Python omit the script directory from sys.path.
 sys.path.append(str(Path(__file__).absolute().parent))
 from storage import Database, StorageError
+from chat import Chat, ChatError
 
 DB = Database(ROOT)
 DB_ERRORS = (sqlite3.Error, OSError, StorageError)
@@ -52,37 +53,74 @@ def check_runtime() -> None:
 def create_server(preferred: int = 0) -> ThreadingHTTPServer:
     token = uuid.uuid4().hex
 
+    def health():
+        return {"status": "ready", "name": "Tenmiyuka", "instance": token,
+                "mode": "safe" if SAFE_MODE else "normal",
+                "python": sys.version.split()[0], "sqlite": sqlite3.sqlite_version,
+                "node": bool(os.environ.get("TENMIYUKA_NODE")) and not SAFE_MODE,
+                "port": server.server_port, "database": database_health()}
+
+    chat = Chat(ROOT, DB, SAFE_MODE, health)
+
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
+        def valid_host(self):
             port = self.server.server_port
-            if self.headers.get("Host") not in {f"127.0.0.1:{port}", f"localhost:{port}"}:
-                self.send_error(HTTPStatus.BAD_REQUEST)
-                return
-            if self.path == "/health":
-                content = json.dumps({
-                    "status": "ready", "name": "Tenmiyuka", "instance": token,
-                    "mode": "safe" if SAFE_MODE else "normal",
-                    "python": sys.version.split()[0], "sqlite": sqlite3.sqlite_version,
-                    "node": bool(os.environ.get("TENMIYUKA_NODE")) and not SAFE_MODE,
-                    "port": port, "database": database_health(),
-                }).encode("utf-8")
-                mime = "application/json; charset=utf-8"
-            elif self.path == "/":
-                content = (ROOT / "web/index.html").read_bytes()
-                mime = "text/html; charset=utf-8"
-            else:
-                self.send_error(HTTPStatus.NOT_FOUND)
-                return
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", mime)
-            self.send_header("Content-Length", str(len(content)))
+            return self.headers.get("Host") in {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+        def reply(self, body, status=200, mime="application/json"):
+            data = body if isinstance(body, bytes) else json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", mime + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.send_header("Content-Security-Policy",
+                             "default-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'")
             self.end_headers()
-            self.wfile.write(content)
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if not self.valid_host():
+                return self.reply({}, 400)
+            if self.path == "/health":
+                return self.reply(health())
+            assets = {"/": ("index.html", "text/html"), "/chat.js": ("chat.js", "text/javascript"),
+                      "/style.css": ("style.css", "text/css")}
+            if self.path not in assets:
+                return self.reply({}, 404)
+            name, mime = assets[self.path]
+            return self.reply((ROOT / "web" / name).read_bytes(), mime=mime)
+
+        def do_POST(self):
+            if (not self.valid_host() or self.headers.get("Origin") != "http://" + self.headers["Host"]
+                    or self.headers.get("X-Tenmiyuka") != token
+                    or self.headers.get_content_type() != "application/json"):
+                return self.reply({"error": "Обновите страницу приложения."}, 403)
+            if not self.path.startswith("/api/"):
+                return self.reply({}, 404)
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 100000:
+                    raise ChatError("Неверный размер сообщения.", 413)
+                self.connection.settimeout(15)
+                body = json.loads(self.rfile.read(size))
+                if not isinstance(body, dict):
+                    raise ValueError()
+                result = chat.handle(self.path[5:], body)
+            except ChatError as exc:
+                return self.reply({"error": str(exc)}, exc.status)
+            except KeyError:
+                return self.reply({"error": "Диалог больше не существует."}, 404)
+            except (ValueError, RecursionError):
+                return self.reply({"error": "Некорректный формат данных."}, 400)
+            except DB_ERRORS:
+                return self.reply({"error": "Проверьте доступ к локальным данным и свободное место."}, 503)
+            return self.reply(result)
 
         def log_message(self, fmt: str, *args: object) -> None:
-            pass  # Avoid noisy request logs; no sensitive requests on this starter.
+            pass
 
     class LocalServer(ThreadingHTTPServer):
         allow_reuse_address = False

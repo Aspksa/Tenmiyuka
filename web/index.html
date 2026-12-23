@@ -4,56 +4,75 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tenmiyuka</title>
-<style>
-:root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101113; color: #ece9e2; }
-body { margin: 0; min-height: 100dvh; display: grid; place-items: center; }
-main { width: min(460px, calc(100% - 48px)); padding: 32px 0; }
-h1 { font-size: 2rem; font-weight: 500; color: #e6bb72; margin: 0 0 24px; }
-#status { font-size: 1.15rem; margin-bottom: 20px; }
-dl { border-top: 1px solid #393630; margin: 0; }
-dl div { display: flex; justify-content: space-between; gap: 16px; padding: 14px 0; border-bottom: 1px solid #393630; }
-dt { color: #a4a19a; } dd { margin: 0; text-align: right; }
-p { color: #a4a19a; line-height: 1.55; }
-</style>
+<link rel="stylesheet" href="/style.css">
+<script src="/chat.js" defer></script>
 </head>
 <body>
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<symbol id="fox" viewBox="0 0 64 64"><path d="M32 57 8 37 7 7l19 13h12L57 7l-1 30-24 20Z M7 7l13 27 12 23 12-23L57 7 M8 37l12-3-7-10 13-4 6 8 6-8 13 4-7 10 12 3 M20 34l9 5m15-5-9 5M28 49h8l-4 4z"/></symbol>
+<symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+<symbol id="history" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.5 7.3M3 5v6h6M12 7v5l3 2"/></symbol>
+<symbol id="cloud" viewBox="0 0 24 24"><path d="M6 18h12a4.5 4.5 0 1 0-1.3-8.8A6 6 0 0 0 5 10a4 4 0 0 0 1 8Z"/></symbol>
+<symbol id="refresh" viewBox="0 0 24 24"><path d="M4 10a8 8 0 0 1 14-4l2 3m0-6v6h-6M20 14a8 8 0 0 1-14 4l-2-3m0 6v-6h6"/></symbol>
+<symbol id="up" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+<symbol id="folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+<symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+<symbol id="settings" viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></symbol>
+</svg>
+<header><div class="brand"><svg><use href="#fox"/></svg>Tenmiyuka</div>
+<div class="bar"><span id="server" class="dot">Запуск</span><button id="panel" aria-expanded="false" aria-controls="side"><svg><use href="#settings"/></svg>Cloud.ru</button></div></header>
 <main>
-<h1>Tenmiyuka</h1>
-<div id="status" role="status">Проверка локального сервера…</div>
-<dl>
-<div><dt>Режим</dt><dd id="mode">—</dd></div>
-<div><dt>Python</dt><dd id="python">—</dd></div>
-<div><dt>Node.js</dt><dd id="node">—</dd></div>
-<div><dt>SQLite</dt><dd id="sqlite">—</dd></div>
-<div><dt>База данных</dt><dd id="database">—</dd></div>
-<div><dt>Запусков</dt><dd id="launches">—</dd></div>
-<div><dt>Порт</dt><dd id="port">—</dd></div>
-</dl>
-<p>Файл базы данных хранится в папке проекта<br><code>data/tenmiyuka.sqlite3</code></p>
+<section class="chat" aria-label="Чат">
+<nav><h1 id="title">Новый диалог</h1>
+<button id="historyButton" title="История диалогов"><svg><use href="#history"/></svg><span>История</span></button>
+<button id="new"><svg><use href="#plus"/></svg>Новый чат</button></nav>
+<div class="scroll" id="scroll">
+<div id="welcome">
+<svg class="mark"><use href="#fox"/></svg>
+<h2>Чем помочь, хозяин?</h2>
+<p id="hint">Подключите Cloud.ru, чтобы начать диалог.</p>
+<button id="setup"><svg><use href="#cloud"/></svg>Подключить Cloud.ru</button>
+</div>
+<div id="messages" role="log" aria-live="polite"></div>
+</div>
+<div class="compose">
+<div id="notice" role="status" hidden></div>
+<form id="sendForm">
+<textarea rows="2" id="text" maxlength="12000" placeholder="Напишите сообщение…" aria-label="Сообщение"></textarea>
+<div class="row"><button id="attach" type="button" title="Выбрать файлы проекта"><svg><use href="#folder"/></svg><span id="attached">Файлы проекта</span></button>
+<span id="activeModel"></span>
+<button id="send" class="primary icon" title="Отправить" aria-label="Отправить" disabled><svg><use href="#up"/></svg></button></div>
+</form>
+<footer>Enter для отправки · Shift + Enter для новой строки</footer>
+</div>
+</section>
+<aside id="side">
+<div class="row"><h2><svg><use href="#cloud"/></svg>Cloud.ru</h2><button id="closeSide" class="icon" aria-label="Закрыть"><svg><use href="#close"/></svg></button></div>
+<p id="connection" class="dot" role="status">Нет подключения</p>
+<form id="keys" autocomplete="off">
+<label for="key">API-ключ</label>
+<input id="key" type="password" placeholder="Вставьте Key Secret" autocomplete="off" spellcheck="false" maxlength="8192">
+<label class="check"><input type="checkbox" id="remember">Сохранить в Windows</label>
+<button class="primary wide" id="connect" disabled>Подключить</button>
+<a href="https://cloud.ru/docs/foundation-models/ug/topics/guides__api-keys-create" target="_blank" rel="noopener noreferrer">Где взять ключ? ↗</a>
+</form>
+<div id="saved" hidden><span id="storeMode"></span><div class="row"><button id="replace">Заменить ключ</button><button id="forget">Удалить</button></div></div>
+<p id="cloudError" role="alert" hidden></p>
+<div class="row modelLabel"><label for="models">Модель</label><button class="icon" id="refresh" title="Обновить модели" aria-label="Обновить модели"><svg><use href="#refresh"/></svg></button></div>
+<select id="models" disabled><option>Нет доступных моделей</option></select>
+<p id="billing"></p>
+<section class="project">
+<h2><svg><use href="#folder"/></svg>Проект</h2>
+<label class="check"><input type="checkbox" id="project">Учитывать состояние проекта</label>
+<p>Передавать модели режим работы, версии компонентов, порт и состояние базы.</p>
+<details id="files"><summary>Файлы для следующего сообщения</summary><p>Выбранные файлы отправятся в Cloud.ru целиком. Проверьте, что в них нет секретов.</p><div id="choices"></div></details>
+</section>
+<details class="diagnostics"><summary>Диагностика</summary><dl>
+<div><dt>Режим</dt><dd id="mode">—</dd></div><div><dt>Python</dt><dd id="python">—</dd></div>
+<div><dt>Node.js</dt><dd id="node">—</dd></div><div><dt>SQLite</dt><dd id="sqlite">—</dd></div>
+<div><dt>База данных</dt><dd id="database">—</dd></div><div><dt>Запусков</dt><dd id="launches">—</dd></div>
+<div><dt>Порт</dt><dd id="port">—</dd></div></dl></details>
+</aside>
 </main>
-<script>
-const update = async () => {
-  try {
-    const response = await fetch('/health', {cache: 'no-store'});
-    if (!response.ok) throw new Error('offline');
-    const data = await response.json();
-    document.getElementById('status').textContent = '● Локальный сервер работает';
-    document.getElementById('status').style.color = '#98cda5';
-    for (const key of ['python', 'sqlite', 'port']) document.getElementById(key).textContent = data[key];
-    document.getElementById('mode').textContent = data.mode === 'safe' ? 'Резервный' : 'Основной';
-    document.getElementById('node').textContent = data.node ? 'Готов' : 'Не задействован';
-    const db = data.database;
-    const label = {ready: 'Подключена', readonly: 'Только чтение', unavailable: 'Недоступна'};
-    document.getElementById('database').textContent = label[db.status] || 'Недоступна';
-    document.getElementById('launches').textContent = db.launches ?? '—';
-  } catch {
-    document.getElementById('database').textContent = 'Нет связи';
-    document.getElementById('launches').textContent = '—';
-    document.getElementById('status').textContent = 'Сервер недоступен';
-    document.getElementById('status').style.color = '#dcad88';
-  }
-};
-update(); setInterval(update, 5000);
-</script>
-</body>
-</html>
+<dialog id="history"><div class="row"><h2>История диалогов</h2><button id="closeHistory" class="icon" aria-label="Закрыть"><svg><use href="#close"/></svg></button></div><div id="threads"></div></dialog>
+</body></html>

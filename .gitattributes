@@ -10,3 +10,7 @@ package-lock.json -text
 bootstrap/deps.py -text
 main.py -text
 storage.py -text
+chat.py -text
+cloudru.py -text
+web/style.css -text
+web/chat.js -text

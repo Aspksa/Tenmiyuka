@@ -24,6 +24,22 @@ MIGRATIONS = (
         )""",
         "INSERT INTO app_state(id,created_utc) VALUES (1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
     ),
+    (
+        """CREATE TABLE conversations (
+            id TEXT PRIMARY KEY NOT NULL,
+            title TEXT NOT NULL,
+            updated_utc TEXT NOT NULL
+        )""",
+        """CREATE TABLE messages (
+            id INTEGER PRIMARY KEY,
+            conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            role TEXT NOT NULL CHECK(role IN ('user','assistant')),
+            content TEXT NOT NULL,
+            model TEXT NOT NULL,
+            created_utc TEXT NOT NULL
+        )""",
+        "CREATE INDEX conversation_messages ON messages(conversation_id,id)",
+    ),
 )
 VERSION = len(MIGRATIONS)
 
@@ -72,6 +88,8 @@ class Database:
     @staticmethod
     def _state(db):
         db.execute("SELECT key,value_json,updated_utc FROM settings LIMIT 0")
+        db.execute("SELECT conversation_id,role,content,model FROM messages LIMIT 0")
+        db.execute("SELECT id,title,updated_utc FROM conversations LIMIT 0")
         row = db.execute("SELECT launches,created_utc,last_launch_utc FROM app_state WHERE id=1").fetchone()
         if row is None:
             raise StorageError("Missing application state.")
@@ -165,3 +183,34 @@ class Database:
             return dest
         finally:
             temp.unlink(missing_ok=True)
+
+    def conversations(self):
+        with self._connect() as db:
+            return [{"id": cid, "title": title} for cid, title in db.execute(
+                "SELECT id,title FROM conversations ORDER BY updated_utc DESC,rowid DESC")]
+
+    def messages(self, cid, limit=None):
+        with self._connect() as db:
+            if not db.execute("SELECT 1 FROM conversations WHERE id=?", (cid,)).fetchone():
+                raise KeyError("Unknown conversation")
+            rows = db.execute("""SELECT role,content,model FROM messages WHERE conversation_id=?
+                               ORDER BY id DESC LIMIT ?""", (cid, limit or -1)).fetchall()
+            return [{"role": role, "content": content, "model": model} for role,content,model in reversed(rows)]
+
+    def append_turn(self, cid, text, answer, model):
+        now = utc_now()
+        with self._write() as db:
+            if cid:
+                if not db.execute("UPDATE conversations SET updated_utc=? WHERE id=?", (now, cid)).rowcount:
+                    raise KeyError("Unknown conversation")
+            else:
+                cid = uuid4().hex
+                db.execute("INSERT INTO conversations VALUES (?,?,?)", (cid, " ".join(text.split())[:64], now))
+            db.executemany("""INSERT INTO messages(conversation_id,role,content,model,created_utc)
+                              VALUES(?,?,?,?,?)""",
+                           [(cid,"user",text,model,now), (cid,"assistant",answer,model,now)])
+        return cid
+
+    def delete_conversation(self, cid):
+        with self._write() as db:
+            db.execute("DELETE FROM conversations WHERE id=?", (cid,))

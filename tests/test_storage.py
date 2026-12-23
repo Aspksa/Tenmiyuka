@@ -79,7 +79,7 @@ class DatabaseTests(unittest.TestCase):
         self.db.initialize()
         self.db.set_setting("example", "saved")
         bad = storage.MIGRATIONS + (("CREATE TABLE changes(id)", "INVALID SQL"),)
-        with patch.object(storage, "MIGRATIONS", bad), patch.object(storage, "VERSION", 2):
+        with patch.object(storage, "MIGRATIONS", bad), patch.object(storage, "VERSION", len(bad)):
             with self.assertRaises(sqlite3.OperationalError):
                 self.db.initialize()
         self.assertEqual(self.db.get_setting("example"), "saved")
@@ -87,9 +87,9 @@ class DatabaseTests(unittest.TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM sqlite_schema WHERE name='changes'").fetchone())
         self.assertEqual(len(list((self.db.path.parent / "backups").glob("*.sqlite3"))), 1)
         good = storage.MIGRATIONS + (("CREATE TABLE changes(id)",),)
-        with patch.object(storage, "MIGRATIONS", good), patch.object(storage, "VERSION", 2):
+        with patch.object(storage, "MIGRATIONS", good), patch.object(storage, "VERSION", len(bad)):
             self.db.initialize()
-            self.assertEqual(self.db.inspect()["schema"], 2)
+            self.assertEqual(self.db.inspect()["schema"], len(good))
             self.assertEqual(self.db.get_setting("example"), "saved")
 
     def test_isolated_restart_and_safe_mode(self):

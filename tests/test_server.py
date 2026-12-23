@@ -63,4 +63,5 @@ class ServerTests(unittest.TestCase):
 if __name__ == "__main__":
     # The Windows workflow runs this file directly. Include database tests too.
     from test_storage import DatabaseTests
+    from test_chat import ChatTests
     unittest.main()
