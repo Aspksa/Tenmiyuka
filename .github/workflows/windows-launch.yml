@@ -1,0 +1,26 @@
+name: Windows launcher
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Check system Python
+        shell: powershell
+        env:
+          TENMIYUKA_NO_PAUSE: '1'
+        run: |
+          .\Tenmiyuka.bat -Offline -CheckOnly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check portable download and relocation
+        shell: powershell
+        run: .\tests\windows-smoke.ps1
