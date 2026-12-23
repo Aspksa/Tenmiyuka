@@ -28,7 +28,7 @@ guard = (ROOT / "bootstrap/guard.ps1").read_bytes()
 # Only short native drive aliases are used; nested mappings shorten very long paths.
 # Use plain single quotes within the PowerShell command to keep cmd quoting predictable.
 inline = (
-    "$ErrorActionPreference='Stop'; $p=$env:TENMIYUKA_BOOT_ROOT; $maps=@(); $code=1; "
+    "$ErrorActionPreference='Stop'; $p=$env:TENMIYUKA_BOOT_ROOT; $maps=@(); $code=1; Write-Host ('Project location: '+$p); "
     "$subst=Join-Path $env:SystemRoot 'System32\\subst.exe'; "
     "try { "
     "while ($p.Length -gt 100 -and $p -match '^[A-Za-z]:\\\\') { "
@@ -68,14 +68,11 @@ if /i "%~1"=="-NoBrowser" set "TENMIYUKA_NO_BROWSER=1"
 shift
 goto args
 :start
-set "PUSHED=0"
-pushd "%~dp0" >nul 2>nul
-if errorlevel 1 goto raw
-set "PUSHED=1"
-set "TENMIYUKA_BOOT_ROOT=%CD%"
-goto launch
-:raw
 set "TENMIYUKA_BOOT_ROOT=%~dp0"
+set "PUSHED=0"
+pushd "%TENMIYUKA_BOOT_ROOT%" >nul 2>nul
+if errorlevel 1 goto launch
+set "PUSHED=1"
 :launch
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "INLINE_COMMAND"
 set "RESULT=%ERRORLEVEL%"
