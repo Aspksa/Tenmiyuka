@@ -6,9 +6,11 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sqlite3
+import sys
 from uuid import uuid4
 from memory import MEMORY_MIGRATION
 from chat_drafts import DRAFT_MIGRATION
+from experience import EXPERIENCE_MIGRATION, record_turn
 
 APP_ID = 0x544D594B  # TMYK
 MIGRATIONS = (
@@ -55,6 +57,7 @@ MIGRATIONS = (
     ),
     MEMORY_MIGRATION,
     DRAFT_MIGRATION,
+    EXPERIENCE_MIGRATION,
 )
 VERSION = len(MIGRATIONS)
 
@@ -109,6 +112,7 @@ class Database:
         db.execute("SELECT id,version,kind,text,source_id,updated_utc FROM memory_notes LIMIT 0")
         db.execute("SELECT word,note_id FROM memory_words LIMIT 0")
         db.execute("SELECT slot,cid,rev,text,request_id,sent_text,updated_utc FROM chat_drafts LIMIT 0")
+        db.execute("SELECT id,cid,message_id,prior_id,kind,text,quote,prior_quote,status,memory_id,dedup FROM experience_candidates LIMIT 0")
         row = db.execute("SELECT launches,created_utc,last_launch_utc FROM app_state WHERE id=1").fetchone()
         if row is None:
             raise StorageError("Missing application state.")
@@ -234,18 +238,32 @@ class Database:
             db.execute("""UPDATE chat_requests SET status='unknown'
                           WHERE request_id=? AND owner=? AND status='pending'""", (rid, owner))
 
-    def append_turn(self, cid, text, answer, model, *, request_id=None, owner=None):
+    def append_turn(self, cid, text, answer, model, *, request_id=None, owner=None, secret=None):
         now = utc_now()
         with self._write() as db:
+            previous = None
             if cid:
+                row = db.execute("SELECT id,content,role FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT 1", (cid,)).fetchone()
+                if row and row[2] == "assistant":
+                    previous = (row[0], row[1])
                 if not db.execute("UPDATE conversations SET updated_utc=? WHERE id=?", (now, cid)).rowcount:
                     raise KeyError("Unknown conversation")
             else:
                 cid = uuid4().hex
                 db.execute("INSERT INTO conversations VALUES (?,?,?)", (cid, " ".join(text.split())[:64], now))
             insert = "INSERT INTO messages(conversation_id,role,content,model,created_utc) VALUES(?,?,?,?,?)"
-            db.execute(insert, (cid, "user", text, model, now))
+            user_id = db.execute(insert, (cid, "user", text, model, now)).lastrowid
             answer_id = db.execute(insert, (cid, "assistant", answer, model, now)).lastrowid
+            # A local rule failure must not discard a successful provider result.
+            # Roll only suggestions back; keep the two original messages and durable request.
+            db.execute("SAVEPOINT experience_turn")
+            try:
+                record_turn(db, cid, user_id, answer_id, text, answer, previous, secret=secret)
+            except (ValueError, TypeError, sqlite3.Error) as exc:
+                db.execute("ROLLBACK TO experience_turn")
+                print("Local experience not recorded: " + type(exc).__name__, file=sys.stderr)
+            finally:
+                db.execute("RELEASE experience_turn")
             if request_id is not None:
                 if db.execute("""UPDATE chat_requests SET status='complete', answer_id=?
                     WHERE request_id=? AND owner=? AND status='pending'""",

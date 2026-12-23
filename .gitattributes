@@ -18,3 +18,5 @@ memory.py -text
 chat_drafts.py -text
 web/memory.js -text
 persona.py -text
+dialogue_context.py -text
+experience.py -text

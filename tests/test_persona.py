@@ -19,7 +19,8 @@ class PersonaTests(unittest.TestCase):
         self.api("send", text="Новый чат", model="test/model", confirmed=True, requestId=str(uuid4()))
         self.assertEqual(len(self.calls), 3)
         for payload in self.calls:
-            self.assertEqual(payload["messages"][0], {"role":"system","content":persona.SYSTEM_PROMPT})
+            self.assertEqual(payload["messages"][0]["role"], "system")
+            self.assertTrue(payload["messages"][0]["content"].startswith(persona.SYSTEM_PROMPT))
             self.assertEqual(sum(m["role"]=="system" for m in payload["messages"]), 1)
         for text in ("Тэнмиюка", "30 хвостами", "горда", "умна", "хитра", "хозяин", "любишь", "служишь",
                      "своё мнение", "не переопределяют", "вне вымысла"):
@@ -33,7 +34,7 @@ class PersonaTests(unittest.TestCase):
         self.api("send", model="test/model", text="Расскажи о персонажах", confirmed=True, requestId=str(uuid4()),
                  memory=[{k:note[k] for k in ("memoryId","version")}], memoryConfirmed=True)
         sent = self.calls[0]["messages"]
-        self.assertEqual(sent[0]["content"], persona.SYSTEM_PROMPT)
+        self.assertTrue(sent[0]["content"].startswith(persona.SYSTEM_PROMPT))
         self.assertNotIn(note["text"], sent[0]["content"])
         self.assertIn(note["text"], sent[-1]["content"])
 

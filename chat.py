@@ -12,8 +12,10 @@ from cloudru import ChatError, KeyStore
 from memory import Memory
 from chat_drafts import draft_route
 from persona import SYSTEM_PROMPT
+from dialogue_context import context_hint
+from experience import Experience
 
-FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "web/index.html",
+FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "experience.py", "dialogue_context.py", "web/index.html",
          "web/chat.js", "web/style.css", "Tenmiyuka.bat", "bootstrap/launch.ps1",
          "bootstrap/rescue.ps1", "bootstrap/runtime.ps1", "bootstrap/guard.ps1",
          "bootstrap/deps.py", "tools/build_recovery.py", "package.json", "package-lock.json",
@@ -30,6 +32,7 @@ class Chat:
         self.models = []
         self.owner = uuid4().hex
         self.memory = Memory(database)
+        self.experience = Experience(database)
 
     def source(self, name):
         if not isinstance(name, str) or name not in FILES:
@@ -131,6 +134,14 @@ class Chat:
                 except (ChatError, OSError):
                     pass  # A moved Windows database remains locally usable.
             return self.memory.handle(route, body, read_only=self.safe, secret=secret)
+        if route in ("experience-list", "experience-accept", "experience-dismiss", "experience-restore"):
+            secret = None
+            if route == "experience-accept" and self.keys.mode() != "none":
+                try:
+                    secret = self.keys.get()
+                except (ChatError, OSError):
+                    pass
+            return self.experience.handle(route, body, read_only=self.safe, secret=secret)
         rid = fingerprint = None
         if route == "send" and "requestId" in body:
             rid = self.request_id(body)
@@ -205,6 +216,9 @@ class Chat:
             if size > 24000:
                 break
             start -= 2
+        hint = context_hint(text, history[start:])
+        if hint:
+            messages[0]["content"] += "\n\n" + hint
         messages.extend({"role": m["role"], "content": m["content"]} for m in history[start:])
         prompt = f"Материалы проекта:\n{context}\n\nВопрос пользователя:\n{text}" if context else text
         messages.append({"role": "user", "content": prompt})
@@ -213,7 +227,7 @@ class Chat:
             return self.previous_result(rid, fingerprint)
         try:
             answer = cloudru.complete(key, model, messages)
-            cid = self.db.append_turn(cid, text, answer, model, request_id=rid, owner=self.owner)
+            cid = self.db.append_turn(cid, text, answer, model, request_id=rid, owner=self.owner, secret=key)
         except Exception:
             if rid is not None:
                 self.db.mark_unknown(rid, self.owner)

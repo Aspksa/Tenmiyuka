@@ -56,3 +56,11 @@ dialog{background:var(--panel);border:1px solid #414145;border-radius:18px;color
 #memoryPanel input[type=search],#memoryPanel textarea{width:100%;padding:8px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px}#memoryPanel .memoryRecord{border-top:1px solid var(--line);padding-block:8px}#memoryPanel .memoryRecord label{display:flex;align-items:flex-start;gap:8px;white-space:pre-wrap;overflow-wrap:anywhere}#memoryPanel .memoryRecord button{font-size:12px;padding:4px 8px}#memoryPanel .memoryActions{display:flex;flex-wrap:wrap;gap:4px}#memoryPanel{margin-top:16px}
 
 .persona-title{font-size:12px;color:var(--gold);letter-spacing:.06em;margin-top:12px;line-height:1.55;overflow-wrap:anywhere}
+
+#experienceReview{margin-block:12px;border-top:1px solid var(--line);padding-top:6px;min-width:0}
+#experienceReview .experienceCard{padding:9px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+#experienceReview .experienceCard strong,#experienceReview .experienceCard small{display:block}
+#experienceReview .experienceCard small{color:var(--muted);font-size:.77rem;line-height:1.55}
+#experienceReview blockquote{margin:6px 0;padding-inline-start:9px;border-inline-start:2px solid var(--gold);white-space:pre-wrap;overflow-wrap:anywhere}
+#experienceReview button{padding:7px 9px;font-size:.81rem}
+#experienceReview .memoryActions{margin-block-start:5px}

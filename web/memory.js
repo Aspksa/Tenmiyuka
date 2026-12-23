@@ -1,5 +1,5 @@
 'use strict';
-// Local UI. No automatic extraction, cloud calls, or cross-thread attachment selection.
+// Local review UI. Suggestions never become attachments without an explicit user choice.
 (() => {
   const panel = document.getElementById('memoryPanel');
   if (!panel) return;
@@ -99,6 +99,82 @@
     }
     return row;
   }
+  // Candidates and confirmed memory deliberately use separate lists. Only the
+  // checkboxes produced by record() can contribute to the Cloud.ru payload.
+  const proposals = elem('details'), proposalCaption = elem('summary', 'Из разговора');
+  proposals.id = 'experienceReview';
+  const proposalItems = elem('div'), proposalNotice = elem('p');
+  proposalNotice.setAttribute('role','status');
+  proposals.append(proposalCaption, elem('p','Это предложения, не память. Сохраняйте только то, что пригодится в следующих разговорах.'), proposalItems, proposalNotice);
+  const undo = button('Отменить скрытие', () => { if (lastDismissed) void decide('restore',lastDismissed); });
+  undo.hidden = true; proposals.append(undo);
+  let proposalGeneration = 0, proposalWriting = false, lastDismissed = null;
+  const kinds = {preference:'Предпочтение',event:'Событие',promise:'Обещание',feedback:'Отзыв'};
+  function sourceQuote(text,caption) {
+    const quote = elem('blockquote',text);
+    quote.setAttribute('aria-label',caption);
+    return quote;
+  }
+  function suggestion(e) {
+    const row = elem('article'); row.className = 'experienceCard';
+    const name = kinds[e.kind] || 'Предложение';
+    const source = state?.chats?.find(c => c.id === e.sourceId)?.title || 'Сохранённый диалог';
+    const sourceLine=elem('small','Диалог: '+source);
+    sourceLine.title='Сообщение '+e.messageId;
+    row.append(elem('strong',name),sourceLine);
+    if (e.priorQuote) row.append(elem('small','Предыдущая реплика'),sourceQuote(e.priorQuote,'Предыдущая реплика'));
+    if (e.text !== e.quote) row.append(elem('small','Основание'),sourceQuote(e.quote,'Цитата из диалога'), elem('p','В память: '+e.text));
+    else row.append(sourceQuote(e.quote,'Цитата для памяти'));
+    if (e.kind === 'promise') row.append(elem('small','Запись о сказанном, не напоминание.'));
+    if (!state?.safe) {
+      const ops=elem('div'); ops.className='memoryActions';
+      const accept=button('В память',()=>void decide('accept',e));
+      accept.setAttribute('aria-label','В память: '+e.text);
+      ops.append(accept,button('Не сохранять',()=>void decide('dismiss',e))); row.append(ops);
+    }
+    return row;
+  }
+  async function decide(action,e) {
+    if (!state || state.safe || busy || proposalWriting) return;
+    proposalWriting=true;
+    const wasOpen=proposals.open;
+    const buttons=proposals.querySelectorAll('button');
+    buttons.forEach(b=>b.disabled=true);
+    try {
+      await request('experience-'+action,{experienceId:e.experienceId});
+      lastDismissed=action==='dismiss' ? e : null;
+      undo.hidden=!lastDismissed;
+      const msg={accept:'Добавлено в память. В облако не отправлено.',dismiss:'Предложение скрыто.',restore:'Предложение возвращено.'}[action];
+      notice.textContent=msg; proposalNotice.textContent=msg;
+      await refreshAll();
+      if(wasOpen && proposals.isConnected) { proposals.open=true; proposalCaption.focus(); }
+    } catch(err) { proposalNotice.textContent=err.message || 'Не удалось сохранить изменение.'; }
+    finally { proposalWriting=false; buttons.forEach(b=>b.disabled=false); }
+  }
+  async function refreshProposals() {
+    const ticket=++proposalGeneration;
+    if (!panel.open || !state) return;
+    try {
+      const data=await request('experience-list',{status:'pending'});
+      if(ticket!==proposalGeneration || !panel.open) return;
+      const pending=data.entries.filter(e=>e.status==='pending');
+      if(!pending.length && !lastDismissed) { proposals.remove(); return; }
+      if(!proposals.isConnected) panel.insertBefore(proposals,form);
+      proposalCaption.textContent=pending.length ? 'Из разговора · '+pending.length+(data.more?'＋':'') : 'Из разговора';
+      proposalItems.replaceChildren(...pending.map(suggestion));
+      if(data.more) proposalItems.append(elem('p','Остальные появятся после разбора этих предложений.'));
+      if(state.safe) undo.hidden=true;
+    } catch(err) {
+      // A failure in suggestions must not hide confirmed notes or leave stale controls.
+      if(ticket!==proposalGeneration || !panel.open) return;
+      proposalItems.replaceChildren();
+      if(!proposals.isConnected) panel.insertBefore(proposals,form);
+      proposalCaption.textContent='Из разговора';
+      proposalNotice.textContent=err.message || 'Не удалось загрузить предложения.';
+      undo.hidden=true;
+    }
+  }
+  function refreshAll() { return Promise.all([refresh(),refreshProposals()]); }
   async function refresh() {
     const ticket = ++generation;
     if (!panel.open || !state) return;
@@ -111,7 +187,7 @@
       if (data.more) items.append(elem('p','Показаны первые 25. Уточните поиск.'));
     } catch(e) { if (ticket === generation) notice.textContent = e.message; }
   }
-  panel.addEventListener('toggle', refresh);
+  panel.addEventListener('toggle', refreshAll);
   filter.oninput = () => {
     generation++; clearTimeout(timer);
     // When the search changes, hidden results should never remain selected.
@@ -124,7 +200,8 @@
       [...picked.values()].map(e => title(e.kind)+': '+e.text).join('\n\n') : '',
     reset: () => {
       picked.clear(); count(); resetForm(); filter.value = ''; notice.textContent = '';
-      items.querySelectorAll('input:checked').forEach(el => {el.checked=false;}); void refresh();
-    }, refresh
+      lastDismissed=null; undo.hidden=true; proposalNotice.textContent=''; proposalItems.replaceChildren();
+      items.querySelectorAll('input:checked').forEach(el => {el.checked=false;}); void refreshAll();
+    }, refresh:refreshAll
   };
 })();

@@ -44,10 +44,10 @@ async function launch(root) {
     page.on('pageerror',err=>console.error('page error:',err.message));
     await page.goto(server.url);
     const input=page.locator('#text');
-    await input.fill('Первая часть');
+    await input.fill('Я предпочитаю короткие ответы.');
     await page.waitForFunction(()=>document.querySelector('#draftStatus').textContent.includes('сохранён'));
     await page.reload();
-    await page.waitForFunction(()=>document.querySelector('#text').value==='Первая часть');
+    await page.waitForFunction(()=>document.querySelector('#text').value==='Я предпочитаю короткие ответы.');
     await page.locator('#key').fill('test-key-not-real');
     await page.locator('#connect').click();
     await page.waitForFunction(()=>!document.querySelector('#send').disabled);
@@ -69,7 +69,7 @@ async function launch(root) {
     await page.locator('#send').click();
     await page.waitForFunction(()=>document.querySelector('#notice').textContent.includes('Исход отправки'));
     assert(prompts.some(p=>p.includes('Факт: '+memText)));
-    assert.equal(await input.inputValue(),'Первая часть');
+    assert.equal(await input.inputValue(),'Я предпочитаю короткие ответы.');
     assert.equal(await fs.readFile(path.join(tmp,'calls'),'utf8'),'x');
     // Restart local server on another port: no page-local recovery state is required.
     const prev=server.child; const exit=once(prev,'exit'); prev.kill(); await exit;
@@ -79,6 +79,13 @@ async function launch(root) {
     await page.goto(server.url);
     await page.waitForFunction(()=>document.querySelector('#messages').textContent.includes('Ответ из локальной заглушки'));
     assert.equal(await input.inputValue(),'');
+    assert.deepEqual(await page.evaluate(()=>window.TenMemory.payload()),{});
+    assert.equal(await fs.readFile(path.join(tmp,'calls'),'utf8'),'x');
+    // The local turn was committed once, including its automatically detected preference.
+    await page.locator('#memoryPanel > summary').click();
+    await page.locator('#experienceReview > summary').click();
+    await page.getByRole('button',{name:/В память: Пользователь о предпочтении/}).click();
+    await page.getByRole('checkbox',{name:/Приложить к запросу: Пользователь о предпочтении/}).waitFor();
     assert.deepEqual(await page.evaluate(()=>window.TenMemory.payload()),{});
     assert.equal(await fs.readFile(path.join(tmp,'calls'),'utf8'),'x');
     await input.fill('Черновик первого чата');
