@@ -28,3 +28,6 @@ scene_checkpoints.py -text
 semantic_embeddings.py -text
 memory_graph.py -text
 tools/setup_local_embeddings.py -text
+persistent_vectors.py -text
+memory_ledger.py -text
+scene_threads.py -text

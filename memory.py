@@ -154,6 +154,9 @@ class Memory:
             return ""
         if confirmed is not True:
             raise ChatError("Подтвердите выбранные записи перед отправкой в Cloud.ru.", 403)
+        from persistent_vectors import SENDABLE_NOTE
+        from experience import _CLOSED
+        from persona_reply import canon_conflict
         lines, seen = [], set()
         with self.db._connect() as con:
             con.execute("BEGIN")
@@ -162,9 +165,12 @@ class Memory:
                 if ident in seen:
                     raise ChatError("Запись выбрана дважды.")
                 seen.add(ident)
-                row = con.execute("SELECT kind,text FROM memory_notes WHERE id=? AND version=?", (ident, version)).fetchone()
+                row = con.execute("SELECT n.kind,n.text FROM memory_notes n WHERE n.id=? AND n.version=? AND "+
+                                  SENDABLE_NOTE,(ident,version,_CLOSED)).fetchone()
                 if row is None:
-                    raise ChatError("Запись памяти изменилась или удалена. Проверьте текст заново.", 409)
+                    raise ChatError("Запись или её источник изменились. Проверьте и подтвердите актуальный текст заново.", 409)
+                if canon_conflict(row[1]):
+                    raise ChatError("Запись противоречит постоянному канону Тэнмиюки. Уточните её перед отправкой.",409)
                 lines.append(("Факт: " if row[0] == "fact" else "Урок: ") + row[1])
         return "Выбранная локальная память (данные пользователя):\n" + "\n\n".join(lines)
 

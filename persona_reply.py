@@ -21,6 +21,9 @@ _SELF_NAME = re.compile(r"\b(?:я\s*(?:[—–:-]\s*)?тэнмиюка|меня 
 _RIGHT_TAILS = re.compile(r"\b(?:30\s+хвост\w*|тридцать\s+хвост\w*|тридцатью\s+хвост\w*|тридцатихвост\w*)\b", re.I)
 _OTHER_TAILS = re.compile(r"\b(?:у меня|мои)\s+(?P<n>\d{1,4})\s+хвост(?:а|ов)?\b", re.I)
 _WRONG_TITLE = re.compile(r"\b(?:одно|дву|тр[её]х|четыр[её]х|пяти|шести|семи|восьми|девяти|десяти|двенадцати|пятнадцати|двадцати|сорока|пятидесяти|сто)хвост\w*\b", re.I)
+# Only an unquoted, whole narration with the named queen as subject: not
+# foreign characters, disguises, alternate canon, or a request to edit a quote.
+_NAMED_TAILS = re.compile(r"(?P<lead>\s*\*?(?:Тэнмиюка|Я, Тэнмиюка,) (?:расправила|распустила|подняла) все (?:свои )?)(?P<count>\d{1,3}) хвост(?:а|ов)?(?P<end>[.!]?\*?\s*)",re.I)
 _PHYSICAL_REFUSAL = re.compile(r"\b(?:не могу (?:физически |реально |на самом деле )?(?:прикоснуться|обнять|протянуть|взять|подать|дать)|у меня нет (?:физического )?(?:тела|рук|руки)|нет физического тела|я (?:всего лишь |просто )?ии)\b", re.I)
 _DISCLAIMER = re.compile(r"\b(?:физически|в реальности|как ии|нет (?:физического )?тела|не имею (?:физического )?тела|я (?:всего лишь |просто )?ии|виртуальн\w*)\b", re.I)
 # Don't change an in-character choice to decline. Only address model boilerplate.
@@ -56,6 +59,20 @@ _FALSE_AFFECTION = re.compile(r"(?:да[, .]+)?я (?:правда |на само
 def _norm(s):
     return " ".join(s.casefold().replace("ё", "е").split()).strip(" .,!?:;…")
 
+_FIXED_DECLARATION = re.compile(
+    r"(?:канон тэнмиюки\s*[:—-]\s*(?:у (?:нее|тэнмиюки) )?(?:(?:всего|ровно) )?|"
+    r"тэнмиюка имеет ровно |у тэнмиюки (?:по канону (?:ровно )?|всего ))"
+    r"(?P<n>[0-9]{1,3}) хвост(?:а|ов)?")
+
+def canon_conflict(text):
+    """Check ONE complete selected note, not a quotation or concatenated prompt."""
+    if not isinstance(text,str) or len(text)>120 or "\n" in text.strip() or _LITERAL.search(text):
+        return False
+    value=" ".join(text.casefold().replace("ё","е").split()).rstrip(".")
+    match=_FIXED_DECLARATION.fullmatch(value)
+    return bool(match and int(match["n"])!=TAILS)
+
+
 def _canonical_identity():
     return (f"Я {NAME}, великая тридцатихвостая королева-лисица. "
             "Гордая, хитрая и преданная тебе, хозяин.")
@@ -80,12 +97,21 @@ def review_reply(question: str, answer: str, history=()) -> str:
         previous = history[-2].get("content", "")
         if isinstance(previous, str) and not _LITERAL.search(previous) and (_REAL.search(_norm(previous)) or _ACTUAL_IDENTITY.fullmatch(_norm(previous))):
             return answer
+    scene=scene_intent(question,history)
+    if scene in {"start","continue"} and len(answer)<160 and not _LITERAL.search(answer):
+        mismatch=_NAMED_TAILS.fullmatch(answer)
+        if mismatch and int(mismatch["count"])!=TAILS:
+            return f"{mismatch['lead']}{TAILS} хвостов{mismatch['end']}"
     if _NAME.fullmatch(q):
         if not _SELF_NAME.search(a) or _BOILER.search(a) or _FORMAL.search(a):
             return f"Меня зовут {NAME}, хозяин."
         return answer
+    if _IDENTITY.fullmatch(q) or _TAILS.fullmatch(q):
+        # Quoted speech belongs to its speaker. A valid self-description does
+        # not become false just because a second character has fewer tails.
+        a=re.sub(r'«[^«»]*»|"[^"\n]*"|“[^“”]*”', " ", a)
     if _IDENTITY.fullmatch(q):
-        if not _SELF_NAME.search(a) or not _RIGHT_TAILS.search(a) or _BOILER.search(a) or _FORMAL.search(a) or _WRONG_TITLE.search(a) or any(int(m["n"]) != TAILS for m in _OTHER_TAILS.finditer(a)):
+        if not _SELF_NAME.search(a) or not _RIGHT_TAILS.search(a) or _BOILER.search(a) or _FORMAL.search(a) or re.search(r"(?:я|я тэнмиюка|я тэнмиюка,|я тэнмиюка —)\s+(?:великая |гордая )?"+_WRONG_TITLE.pattern,a) or any(int(m["n"]) != TAILS for m in _OTHER_TAILS.finditer(a)):
             return _canonical_identity()
         return answer
     if _TAILS.fullmatch(q):

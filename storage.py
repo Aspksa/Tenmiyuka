@@ -12,7 +12,9 @@ from memory import MEMORY_MIGRATION
 from chat_drafts import DRAFT_MIGRATION
 from experience import EXPERIENCE_MIGRATION, GROWTH_MIGRATION, record_turn
 from local_retrieval import RETRIEVAL_MIGRATION, index_existing, index_pair, mark_index_pending, repair_pending
-from scene_checkpoints import CHECKPOINT_MIGRATION, record_checkpoint, backfill_checkpoints
+from scene_checkpoints import CHECKPOINT_MIGRATION, SCENE_LINES_MIGRATION, record_checkpoint, backfill_checkpoints
+from persistent_vectors import VECTOR_MIGRATION
+from memory_ledger import LEDGER_MIGRATION
 
 APP_ID = 0x544D594B  # TMYK
 MIGRATIONS = (
@@ -63,6 +65,9 @@ MIGRATIONS = (
     GROWTH_MIGRATION,
     RETRIEVAL_MIGRATION,
     CHECKPOINT_MIGRATION,
+    SCENE_LINES_MIGRATION,
+    LEDGER_MIGRATION,
+    VECTOR_MIGRATION,
 )
 VERSION = len(MIGRATIONS)
 
@@ -122,6 +127,11 @@ class Database:
         db.execute("SELECT term,answer_id FROM history_term_index LIMIT 0")
         db.execute("SELECT answer_id,user_id FROM history_index_repairs LIMIT 0")
         db.execute("SELECT cid,first_id,last_id,turn_count,version,epoch,state_json,events_json FROM scene_checkpoints LIMIT 0")
+        db.execute("SELECT cid,name,status,first_id,last_id,state_json,events_json FROM scene_lines LIMIT 0")
+        db.execute("SELECT seq,note_id,version,action,changed_utc,source_lost FROM memory_versions LIMIT 0")
+        db.execute("SELECT candidate_id,message_id FROM experience_sources LIMIT 0")
+        db.execute("SELECT id,note_id,answer_id,model,digest,scope,state,next_chunk FROM vector_sources LIMIT 0")
+        db.execute("SELECT source_id,seq,part,offset,vector,checksum FROM vector_chunks LIMIT 0")
         row = db.execute("SELECT launches,created_utc,last_launch_utc FROM app_state WHERE id=1").fetchone()
         if row is None:
             raise StorageError("Missing application state.")

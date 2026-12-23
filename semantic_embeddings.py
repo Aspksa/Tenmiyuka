@@ -147,3 +147,33 @@ def rank(project_root, query, candidates):
         return []
     finally:
         _lock.release()
+
+
+def encode_local(project_root,texts):
+    """Bounded raw 384-dim features for the explicit disk index or its query.
+    Same verified, CPU-only model and lock as the optional ephemeral ranker.
+    None means unavailable/busy; never initiate downloads, indexing or retries.
+    """
+    global _current,_encoder,_failed
+    sig=_signature(home(project_root))
+    if (not sig or not isinstance(texts,list) or not 1<=len(texts)<=12
+            or any(not isinstance(t,str) or not 1<=len(t)<=MAX_CHARS for t in texts)
+            or not _lock.acquire(blocking=False)):
+        return None
+    try:
+        if _current!=sig:
+            _current,_encoder,_failed=sig,None,False
+            _vectors.clear()
+        if _failed: return None
+        if _encoder is None: _encoder=_Onnx(home(project_root))
+        result=[]
+        for i in range(0,len(texts),4):
+            result.extend(_encoder.encode(texts[i:i+4]))
+        return result
+    except Exception:
+        _failed=True
+        _encoder=None
+        _vectors.clear()
+        return None
+    finally:
+        _lock.release()

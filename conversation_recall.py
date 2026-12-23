@@ -10,6 +10,7 @@ import json
 import re
 import unicodedata
 import semantic_embeddings as embeddings
+import persistent_vectors as persistent
 
 from cloudru import ChatError
 from memory import _ID, _SELECT as NOTES, _entry, _terms
@@ -95,17 +96,31 @@ def _note_scope(text,query):
 
 def _semantic_notes(con,query,secret,root,existing,limit):
     if not limit or not _semantic_allowed(root,query,secret): return []
-    rows=con.execute(NOTES+""" WHERE NOT EXISTS (SELECT 1 FROM experience_candidates e
-        WHERE e.memory_id=n.id AND (e.closed=1 OR e.superseded=1) AND e.note_version=n.version)
-        ORDER BY n.updated_utc DESC,n.id LIMIT ?""",(embeddings.MAX_DOCS,))
+    scopes=[1,2] if wants_fiction(query) else ([2] if _note_scope("Художественный вкус Тэнмиюки (не факт о хозяине):",query) else [0])
+    found=[]
+    stored=persistent.search(con,root,"note",query,scopes)
+    if stored is not None:
+        for _,key,digest,_,_ in stored:
+            if key in existing:continue
+            row=con.execute(NOTES+" WHERE n.id=?",(key,)).fetchone()
+            if not row or persistent.stamp(row)!=digest:continue
+            item=_entry(row)
+            if (_note_scope(item["text"],query) and not _private(item["text"],secret)
+                    and not _private(item["sourceTitle"] or "",secret)):
+                found.append(dict(item,matchType="semantic"))
+                if len(found)==limit:return found
+    rows=con.execute(NOTES+" WHERE "+persistent._ACTIVE+""" AND NOT EXISTS
+        (SELECT 1 FROM vector_sources v WHERE v.note_id=n.id AND v.model=? AND v.state IN ('done','skipped'))
+        ORDER BY n.updated_utc DESC,n.id LIMIT ?""",(persistent.MODEL_KEY,embeddings.MAX_DOCS,))
     candidates={}
     for row in rows:
         item=_entry(row)
-        if (item["memoryId"] not in existing and _note_scope(item["text"],query)
+        kind=2 if item["text"].startswith("Художественный вкус Тэнмиюки (не факт о хозяине):") else int(fiction_text(item["text"]))
+        if (kind in scopes and item["memoryId"] not in existing and _note_scope(item["text"],query)
                 and not _private(item["text"],secret) and not _private(item["sourceTitle"] or "",secret)):
             candidates[item["memoryId"]]=item
     order=embeddings.rank(root,query,[(k,v["text"]) for k,v in candidates.items()])
-    return [dict(candidates[k],matchType="semantic") for k in order[:limit]]
+    return found+[dict(candidates[k],matchType="semantic") for k in order[:limit-len(found)]]
 
 
 def _semantic_allowed(root,query,secret):
@@ -124,9 +139,7 @@ def _notes(con, text, secret,root=None):
     slots=",".join("(?,?,?)" for _ in wanted)
     rows=con.execute(f"WITH wanted(word,ord,literal) AS (VALUES {slots}) "+NOTES+"""
         JOIN memory_words w ON w.note_id=n.id JOIN wanted k ON k.word=w.word
-        WHERE NOT EXISTS (SELECT 1 FROM experience_candidates e WHERE e.memory_id=n.id
-          AND (e.closed=1 OR e.superseded=1) AND e.note_version=n.version)
-        GROUP BY n.id HAVING count(DISTINCT k.ord)>=?
+        WHERE """+persistent._ACTIVE+""" GROUP BY n.id HAVING count(DISTINCT k.ord)>=?
         ORDER BY count(DISTINCT k.ord) DESC,count(DISTINCT CASE WHEN k.literal=1 THEN k.ord END) DESC,
         n.updated_utc DESC,n.id LIMIT 24""", (*[v for record in wanted for v in record],threshold))
     found = []
@@ -157,7 +170,7 @@ def _reviewed_notes(con, cue, secret):
     order="m.created_utc DESC,m.id DESC" if cue=="scenes" else "n.updated_utc DESC,n.id"
     rows = con.execute(NOTES + f""" JOIN experience_candidates e ON e.memory_id=n.id
         JOIN messages m ON m.id=e.message_id
-        WHERE e.status='accepted' AND {selected}
+        WHERE e.status='accepted' AND {selected} AND {persistent._ACTIVE}
           AND e.closed=0 AND e.superseded=0 AND e.note_version=n.version AND e.cid=n.source_id AND e.text=n.text
         ORDER BY {order} LIMIT 24""")
     found = []
@@ -179,30 +192,32 @@ def _fiction_index(con,aid):
     return bool(flag and flag[0])
 
 
-def _excerpt(text,wanted,width=300):
+def _excerpt(text,wanted,width=300,anchor=None):
     if len(text)<=width: return text
     # Prefer a matching term as the centre; every displayed character inside
     # the ellipses is literal and from this message, never generated.
-    anchor=0
-    for m in re.finditer(r"[^\W_]+",text):
-        if wanted.intersection(_terms(m[0])):
-            anchor=m.start(); break
+    if anchor is None:
+        anchor=0
+        for m in re.finditer(r"[^\W_]+",text):
+            if wanted.intersection(_terms(m[0])):
+                anchor=m.start(); break
     start=max(0,min(anchor-width//3,len(text)-width))
     return ("…" if start else "")+text[start:start+width]+("…" if start+width<len(text) else "")
 
 
-def _local_turn(row,fictional,secret,words):
+def _local_turn(row,fictional,secret,words,chunk=None):
     if not row: return None
     scid,uid,aid,title,user,answer,us,ans=row
     if (not user or not answer or not title or len(title)>128 or len(user)>12000 or len(answer)>24000 or
             not _time(us) or not _time(ans) or any(_private(x,secret) for x in (title,user,answer))):
         return None
+    offsets={chunk[0]:chunk[1]} if chunk else {}
     clipped = len(user)>300 or len(answer)>300
     label="Вымышленная сцена" if fictional else "Цитата из переписки"
     if clipped: label+=" (сокращено)"
     return {"conversationId":scid,"userId":uid,"assistantId":aid,"excerpt":clipped,
             "text":f"{label} «{title}» · {_time(ans):%Y-%m-%d %H:%M UTC}\n"
-                   f"Пользователь: {_excerpt(user,words)}\nТэнмиюка: {_excerpt(answer,words)}"}
+                   f"Пользователь: {_excerpt(user,words,anchor=offsets.get(1))}\nТэнмиюка: {_excerpt(answer,words,anchor=offsets.get(2))}"}
 
 
 def _find_pairs(con,query,cid,zone,secret,local,root=None):
@@ -257,8 +272,23 @@ def _find_pairs(con,query,cid,zone,secret,local,root=None):
         result.append(turn)
     if day is None and len(result)<maximum and _semantic_allowed(root,subject,secret):
         exclude={r["assistantId"] for r in result}
-        sql="SELECT answer_id,fiction FROM history_pair_index WHERE fiction=?"
-        args=[int(wants_fiction(subject))]
+        fictional=int(wants_fiction(subject))
+        stored=persistent.search(con,root,"pair",subject,[fictional],exclude_cid=cid if not local else "",short=not local)
+        if stored is not None:
+            for _,aid,digest,part,offset in stored:
+                if aid in exclude:continue
+                row=con.execute(_PAIR+" AND a.id=?",(aid,)).fetchone()
+                if not row or persistent.stamp(row)!=digest:continue
+                turn=(_local_turn(row,fictional,secret,set(),chunk=(part,offset)) if local
+                      else _render(row,cid,secret,fictional))
+                if not turn:continue
+                if len(result)==maximum:return result,True
+                result.append(dict(turn,localDate=_time(row[-1]).astimezone(zone).date().isoformat(),
+                                   matchType="semantic",sourceType="scene" if fictional else "conversation"))
+            if len(result)==maximum:return result,False
+        sql="""SELECT h.answer_id,h.fiction FROM history_pair_index h WHERE h.fiction=? AND NOT EXISTS
+            (SELECT 1 FROM vector_sources v WHERE v.answer_id=h.answer_id AND v.model=? AND v.state IN ('done','skipped'))"""
+        args=[int(wants_fiction(subject)),persistent.MODEL_KEY]
         if not local:
             sql+=" AND previewable=1 AND cid<>?"
             args.append(cid)

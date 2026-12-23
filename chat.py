@@ -19,10 +19,12 @@ from scene_continuity import scene_hint
 from scene_checkpoints import SceneCheckpoints
 from memory_graph import graph as memory_graph
 from semantic_embeddings import status as semantic_status
+from memory_ledger import view as ledger_view
+from persistent_vectors import status as vector_status, build_step as vector_build_step
 from experience import Experience
 from conversation_recall import Recall
 
-FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py", "scene_checkpoints.py", "semantic_embeddings.py", "memory_graph.py", "web/index.html",
+FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py", "scene_checkpoints.py", "semantic_embeddings.py", "memory_graph.py", "persistent_vectors.py", "memory_ledger.py", "scene_threads.py", "web/index.html",
          "web/chat.js", "web/style.css", "Tenmiyuka.bat", "bootstrap/launch.ps1",
          "bootstrap/rescue.ps1", "bootstrap/runtime.ps1", "bootstrap/guard.ps1",
          "bootstrap/deps.py", "tools/build_recovery.py", "package.json", "package-lock.json",
@@ -166,21 +168,37 @@ class Chat:
         if not isinstance(cid, str) or len(cid) > 32:
             raise ChatError("Неверный диалог.")
         if route == "state":
-            return {"key": self.keys.mode(), "windows": os.name == "nt", "streaming": True, "checkpoints": True,
+            return {"key": self.keys.mode(), "windows": os.name == "nt", "streaming": True, "checkpoints": True, "ledger": True, "vectorIndex": True,
                     "semantic": semantic_status(self.root),
                     "storageId": self.db.get_setting("storage.identity"),
                     "safe": self.safe, "offline": self.offline,
                     "chats": self.db.conversations(), "files": [p for p in FILES if (self.root / p).is_file()]}
-        if route == "memory-graph":
+        if route == "semantic-index-status":
+            return vector_status(self.db)
+        if route == "semantic-index-step":
+            if self.safe:
+                raise ChatError("Резервный режим доступен только для чтения.",403)
+            if body.get("confirmed") is not True:
+                raise ChatError("Подтвердите локальное построение индекса.",403)
             secret = None
             if self.keys.mode() != "none":
                 try:
                     secret = self.keys.get()
                 except (ChatError,OSError):
                     pass
-            return memory_graph(self.db,secret=secret)
+            return vector_build_step(self.db,secret=secret)
+        if route in ("memory-graph", "memory-ledger"):
+            secret = None
+            if self.keys.mode() != "none":
+                try:
+                    secret = self.keys.get()
+                except (ChatError,OSError):
+                    pass
+            return ledger_view(self.db,secret=secret) if route=="memory-ledger" else memory_graph(self.db,secret=secret)
         if route == "scene-checkpoint":
-            return self.checkpoints.preview(cid)
+            result=self.checkpoints.preview(cid)
+            result["lines"]=self.checkpoints.lines(cid)
+            return result
         if route == "history":
             return {"messages": self.db.messages(cid, include_ids=body.get("includeIds") is True)}
         if route == "request-progress":

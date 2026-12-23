@@ -8,6 +8,7 @@ here is evidence about the user's life, actual location or the model's body.
 import re
 from collections import deque
 from dialogue_context import scene_intent
+from scene_threads import DIRECTOR, line_command
 
 
 _MAX_PAIRS = 10
@@ -94,7 +95,8 @@ _GARMENT = r"(?:(?P<color>"+"|".join(_COLORS)+r") )?(?P<garment>"+"|".join(_GARM
 _WEAR = re.compile(r"(?:на (?P<on>мне|тебе|королеве|тэнмиюке)|(?P<who>я|ты|королева|тэнмиюка) "
                    r"(?P<act>надел[аи]?|надеваю|надеваешь|надевает|снял[аи]?|снимаю|снимаешь|снимает)) "+_GARMENT)
 _ITEMS = {"ключ":"ключ","фонарь":"фонарь","книгу":"книга","книга":"книга",
-          "письмо":"письмо","чашку":"чашка","чашка":"чашка","ленту":"лента","лента":"лента"}
+          "письмо":"письмо","чашку":"чашка","чашка":"чашка","ленту":"лента","лента":"лента",
+          "кольцо":"кольцо","медальон":"медальон","корона":"корона","корону":"корона"}
 _ITEM = r"(?P<obj>"+"|".join(_ITEMS)+r")"
 _TAKE = re.compile(r"(?:(?P<who>я|ты|королева|тэнмиюка) (?:беру|берешь|берет|взял[аи]?|"
                    r"держу|держишь|держит)(?: в рук[ае]х?)?|у (?P<on>меня|тебя|королевы|тэнмиюки)(?: в рук[ае]х?)?) "+_ITEM)
@@ -115,6 +117,8 @@ _AMBIENCE = {
     "в комнате тихо": ("sound","тихо"), "стало тихо": ("sound","тихо"),
     "горит свеча": ("candle","свеча горит"), "свеча горит": ("candle","свеча горит"),
     "свеча погасла": ("candle","свеча погасла"), "горит фонарь": ("lamp","фонарь горит"),
+    "окно открыто": ("window","окно открыто"), "окно закрыто": ("window","окно закрыто"),
+    "дверь заперта": ("door","дверь заперта"), "дверь отперта": ("door","дверь отперта"),
     "фонарь погас": ("lamp","фонарь погас"), "за окном рассвет": ("light","рассвет за окном"),
     "в зале полумрак": ("light","полумрак"), "стемнело": ("light","стемнело"),
     "дверь открыта": ("door","дверь открыта"), "дверь закрыта": ("door","дверь закрыта"),
@@ -126,6 +130,20 @@ _CHANGE = {
     "зажег фонарь": ("lamp","фонарь горит"), "зажгла фонарь": ("lamp","фонарь горит"),
     "открыл дверь": ("door","дверь открыта"), "открыла дверь": ("door","дверь открыта"),
     "закрыл дверь": ("door","дверь закрыта"), "закрыла дверь": ("door","дверь закрыта"),
+}
+_CONDITIONS = {
+    "кольцо треснуло": ("кольцо","треснуло"), "медальон открыт": ("медальон","открыт"),
+    "медальон закрыт": ("медальон","закрыт"), "корона повреждена": ("корона","повреждена"),
+    "письмо запечатано": ("письмо","запечатано"), "письмо вскрыто": ("письмо","вскрыто"),
+    "ключ сломан": ("ключ","сломан"), "ключ починен": ("ключ","починен"),
+    "чашка разбита": ("чашка","разбита"), "книга закрыта": ("книга","закрыта"),
+    "книга открыта": ("книга","открыта"), "лента порвана": ("лента","порвана"),
+}
+_ACT_ON = {
+    "открыла медальон": ("медальон","открыт"), "открыл медальон": ("медальон","открыт"),
+    "вскрыла письмо": ("письмо","вскрыто"), "вскрыл письмо": ("письмо","вскрыто"),
+    "сломала ключ": ("ключ","сломан"), "сломал ключ": ("ключ","сломан"),
+    "починила ключ": ("ключ","починен"), "починил ключ": ("ключ","починен"),
 }
 _WHO = {"assistant":"Тэнмиюка", "user":"персонаж пользователя"}
 
@@ -141,11 +159,11 @@ def _details(clause, role):
     if re.match(r"^(?:беру|держу|кладу|снимаю|надеваю|отдаю|сажусь|встаю) ",clause):
         clause="я "+clause
     if role=="user":
-        multiple=re.fullmatch(r"(?:здесь |на столе |у меня |у тебя )?(?:есть |лежат )?(?:два|две|три) (ключа|фонаря|письма|книги|чашки|ленты)",clause)
+        multiple=re.fullmatch(r"(?:здесь |на столе |у меня |у тебя )?(?:есть |лежат )?(?:два|две|три) (ключа|фонаря|письма|книги|чашки|ленты|кольца|медальона|короны)",clause)
         if multiple:
-            item={"ключа":"ключ","фонаря":"фонарь","письма":"письмо","книги":"книга","чашки":"чашка","ленты":"лента"}[multiple[1]]
+            item={"ключа":"ключ","фонаря":"фонарь","письма":"письмо","книги":"книга","чашки":"чашка","ленты":"лента","кольца":"кольцо","медальона":"медальон","короны":"корона"}[multiple[1]]
             return ("ambiguous:"+item,True)
-    denied_item=re.fullmatch(r"(?P<item>ключ|книга|письмо|чашка|лента|фонарь) (?:уже |больше )?не (?:у меня|у тебя|на столе|у окна|у двери)",clause)
+    denied_item=re.fullmatch(r"(?P<item>ключ|книга|письмо|чашка|лента|фонарь|медальон|кольцо|корона) (?:уже |больше )?не (?:у меня|у тебя|на столе|у окна|у двери)",clause)
     if denied_item and role=="user":
         return ("item:"+denied_item["item"], None)
     if role=="user" and clause in _AMBIENCE:
@@ -157,6 +175,12 @@ def _details(clause, role):
         if role=="user" or actor=="assistant":
             key,value=_CHANGE[action]
             return ("change:"+key,value)
+    if role=="user" and clause in _CONDITIONS:
+        item,value=_CONDITIONS[clause]
+        return ("condition:"+item,value)
+    if who in ("я","ты","королева","тэнмиюка") and action in _ACT_ON and (role=="user" or _actor(who,role)=="assistant"):
+        item,value=_ACT_ON[action]
+        return ("condition:"+item,value)
     m=_WEAR.fullmatch(clause)
     if m:
         actor=_actor(m["on"] or m["who"],role)
@@ -248,7 +272,7 @@ def _scan(text,role):
             marker=_classify(clause,role)
             # A generated reply cannot assign a pose to the user, move both
             # characters, or establish that a proposed joint act took place.
-            if marker and (role=="user" or marker[0] in ("assistant","assistant_offer") or marker[0].startswith(("wear:assistant:", "item:", "change:"))): found.append(marker)
+            if marker and (role=="user" or marker[0] in ("assistant","assistant_offer") or marker[0].startswith(("wear:assistant:", "item:", "change:", "condition:"))): found.append(marker)
     return found
 
 
@@ -267,7 +291,7 @@ def _pairs(history):
 
 _READING = re.compile(r"(?:продолжи(?:м)?|напиши|опиши|покажи) (?:эту |нашу )?(?:(?:длинную|большую|развернутую) сцену|сцену (?:как в (?:книге|романе)|подробно|целиком)|как в (?:книге|романе))")
 _LENS = re.compile(r"(?:покажи|опиши|замедли) (?:реакцию королевы|этот момент|крупным планом|паузу|сцену крупным планом)|(?:задержись на паузе|медленнее|ближе, крупным планом)")
-_ASK = re.compile(r"(?:где (?:сейчас )?(?:ключ|фонарь|письмо|чашка|лента|книга)|у кого (?:сейчас )?(?:ключ|фонарь|письмо|чашка|лента|книга)|что на (?:мне|тебе|королеве)|что (?:стало с фонарем|изменилось в сцене))")
+_ASK = re.compile(r"(?:где (?:сейчас )?(?:ключ|фонарь|письмо|чашка|лента|книга|медальон|кольцо|корона)|у кого (?:сейчас )?(?:ключ|фонарь|письмо|чашка|лента|книга|медальон|кольцо|корона)|что на (?:мне|тебе|королеве)|что (?:стало с фонарем|изменилось в сцене))")
 
 
 def _stage(text, history, *, seed=None):
@@ -287,18 +311,46 @@ def _stage(text, history, *, seed=None):
         for kind,value in markers:
             if kind.startswith("ambiguous:"):
                 state[kind]=True
-                state.pop("item:"+kind.partition(":")[2],None)
+                item=kind.partition(":")[2]
+                for k in list(state):
+                    if k=="item:"+item or k=="condition:"+item or k.endswith("|item:"+item):
+                        del state[k]
                 continue
-            if kind.startswith("item:") and state.get("ambiguous:"+kind.partition(":")[2]):
+            if kind.startswith(("condition:","item:")) and state.get("ambiguous:"+kind.partition(":")[2]):
                 continue
             if role=="assistant" and kind.startswith("item:") and state.get(kind)=="user":
                 continue  # Her own action can't silently take a prop from the user.
+            if role=="assistant" and kind.startswith("condition:") and state.get("item:"+kind.partition(":")[2])=="user":
+                continue
+            if kind.startswith("item:"):
+                for k in list(state):
+                    if k.startswith("away|") and k.endswith("|"+kind):
+                        del state[k]  # unique known object newly placed by an allowed source
             if kind=="clear": clear()
             elif kind in ("separated","place"):
                 if kind=="separated" or state.get("place")!=value:
+                    old=state.get("place")
+                    if old:
+                        # Keep at most two explicitly established rooms off-camera;
+                        # they are never shown as current facts until an explicit return.
+                        for key,val in list(state.items()):
+                            if key.startswith("room:") or (key.startswith("item:") and val not in _WHO):
+                                state["away|"+old+"|"+key]=val
                     for key in list(state):
-                        if not (key.startswith(("wear:","ambiguous:")) or (key.startswith("item:") and state[key] in _WHO)):
+                        if not (key.startswith(("away|","wear:","condition:","ambiguous:")) or
+                                (key.startswith("item:") and state[key] in _WHO)):
                             del state[key]
+                    if kind=="place":
+                        prefix="away|"+value+"|"
+                        for key in list(state):
+                            if key.startswith(prefix):
+                                state[key[len(prefix):]]=state.pop(key)
+                    # Stable cap after JSON roundtrips (slot keys are sorted).
+                    rooms=sorted({k.split("|",2)[1] for k in state if k.startswith("away|")})
+                    keep=set(([old] if old else [])+[r for r in rooms if r!=old][:1])
+                    for k in list(state):
+                        if k.startswith("away|") and k.split("|",2)[1] not in keep:
+                            del state[k]
                 if kind=="place": state["place"]=value
             elif kind=="together": state.update(user=value,assistant=value)
             elif kind in ("event","assistant_offer","user_offer"):
@@ -315,6 +367,14 @@ def _stage(text, history, *, seed=None):
         intent=scene_intent(raw,recent) if line else ""
         if intent=="stop" or not line or _RESET.search(line) or _BANNED_CLAUSE.search(line) or _ALT.search(line):
             clear(); active=False; return
+        cmd=line_command(line)
+        if cmd:
+            action,_,framed,body=cmd
+            if action=="close" or not (active or framed):
+                clear(); active=False; return
+            # Ephemeral transfer cannot consult/smuggle older saved lines. Their
+            # anchors are available only in the separately confirmed checkpoint.
+            clear(); active=True; apply(_scan(body,"user"),"user"); return
         start=_START.match(line)
         if start:
             # «В нашей сцене» can be a continuation. A new named scene always
@@ -327,7 +387,7 @@ def _stage(text, history, *, seed=None):
             active=True
         current=_scan(line,"user")
         signal=line.rstrip(" .!?")
-        reading=bool(_READING.fullmatch(signal) or _LENS.fullmatch(signal) or _ASK.fullmatch(signal))
+        reading=bool(signal in DIRECTOR or _READING.fullmatch(signal) or _LENS.fullmatch(signal) or _ASK.fullmatch(signal))
         if active and (start or reading or intent in ("start","continue") or current or _FOLLOW.fullmatch(signal) or signal in _GESTURES):
             empty_beats=0 if current or start else empty_beats+1
             if empty_beats>_MAX_EMPTY_BEATS:
@@ -370,6 +430,9 @@ def anchor_labels(state,events):
         if k.startswith("item:"):
             holder={"assistant":"у Тэнмиюки","user":"у персонажа пользователя"}.get(v,v)
             labels.append(k.partition(":")[2].capitalize()+": "+holder+".")
+    for k,v in state.items():
+        if k.startswith("condition:"):
+            labels.append("Установленное состояние: "+k.partition(":")[2]+" — "+v+".")
     setting=[v for k,v in state.items() if k.startswith("room:")]
     if setting: labels.append("Сейчас в кадре: "+"; ".join(setting)+".")
     if events: labels.append("Уже описано по порядку: "+"; ".join(events)+".")
@@ -379,9 +442,13 @@ def anchor_labels(state,events):
 def scene_hint(text, history=()):
     """Finite fictional anchors, or empty outside a clearly continuing scene."""
     active,state,events=_stage(text,history)
-    if not active or not (state or events): return ""
+    if not active: return ""
     labels=anchor_labels(state,events)
     signal=_line(text).rstrip(" .!?")
+    cmd=line_command(_line(text))
+    if cmd and cmd[0]=="resume":
+        labels.append("Возврат к выбранной сюжетной линии «"+cmd[1]+"». Используй только сведения именно этой линии. Если в доступном контексте нет ни одного её факта, не подставляй другую линию: попроси напомнить одну опорную деталь.")
+    if signal in DIRECTOR: labels.append(DIRECTOR[signal])
     if _READING.match(signal):
         labels.append("Пиши связной книжной прозой: абзац меняет положение дел, следующая реплика отвечает на это изменение. Не пересказывай начало и не добирай длину перечислением жестов.")
     if _LENS.fullmatch(signal):

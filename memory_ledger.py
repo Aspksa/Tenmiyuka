@@ -1,0 +1,130 @@
+"""Private, read-only temporal view. The journal stores *no* note/quote/prompt text.
+
+A version is a fact about a local database write, not proof that the contents are
+true. No prompt-builder imports this module. Superseded or revoked values cannot
+be reconstructed from this ledger. SQLite backups are a separate feature.
+"""
+from datetime import datetime, timezone, timedelta
+from experience import _CLOSED, note_importance, classify
+from local_retrieval import _private
+
+LEDGER_MIGRATION = (
+    """CREATE TABLE memory_versions(
+         seq INTEGER PRIMARY KEY, note_id TEXT NOT NULL, version INTEGER NOT NULL,
+         action TEXT NOT NULL CHECK(action IN ('baseline','created','changed','revoked')),
+         changed_utc TEXT NOT NULL, source_lost INTEGER NOT NULL DEFAULT 0 CHECK(source_lost IN(0,1))
+       )""",
+    "CREATE INDEX memory_versions_note ON memory_versions(note_id,seq DESC)",
+    # Record the observed baseline only, not a fictional reconstruction of older versions.
+    """INSERT INTO memory_versions(note_id,version,action,changed_utc)
+       SELECT id,version,'baseline',updated_utc FROM memory_notes ORDER BY updated_utc,id""",
+    """CREATE TRIGGER memory_ledger_created AFTER INSERT ON memory_notes BEGIN
+         INSERT INTO memory_versions(note_id,version,action,changed_utc)
+         VALUES(NEW.id,NEW.version,'created',NEW.updated_utc);
+       END""",
+    """CREATE TRIGGER memory_ledger_changed AFTER UPDATE ON memory_notes
+       WHEN NEW.version<>OLD.version OR NEW.text<>OLD.text OR NEW.source_id IS NOT OLD.source_id
+         OR NEW.kind<>OLD.kind BEGIN
+         INSERT INTO memory_versions(note_id,version,action,changed_utc,source_lost)
+         VALUES(NEW.id,NEW.version,'changed',
+           CASE WHEN OLD.source_id IS NOT NULL AND NEW.source_id IS NULL AND NEW.version=OLD.version
+             THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') ELSE NEW.updated_utc END,
+           OLD.source_id IS NOT NULL AND NEW.source_id IS NULL AND NEW.version=OLD.version);
+       END""",
+    """CREATE TRIGGER memory_ledger_revoked AFTER DELETE ON memory_notes BEGIN
+         INSERT INTO memory_versions(note_id,version,action,changed_utc)
+         VALUES(OLD.id,OLD.version,'revoked',strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+       END""",
+    """CREATE TABLE experience_sources(
+          candidate_id TEXT NOT NULL REFERENCES experience_candidates(id) ON DELETE CASCADE,
+          message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+          PRIMARY KEY(candidate_id,message_id)
+       ) WITHOUT ROWID""",
+    """INSERT INTO experience_sources SELECT e.id,m.id FROM experience_candidates e
+       JOIN messages m ON m.id=e.message_id AND m.conversation_id=e.cid AND trim(m.content,char(9,10,13,32))=e.quote
+       WHERE e.superseded=0 AND e.status<>'dismissed'""",
+    """CREATE INDEX experience_sources_message ON experience_sources(message_id)""",
+    # Capture loss of the exact source before FK cascades remove its candidate.
+    # Only IDs/version/date survive; a new explicit manual edit may establish a
+    # fresh version. A deleted or edited quote never silently becomes a manual note.
+    """CREATE TRIGGER memory_ledger_source_delete BEFORE DELETE ON messages BEGIN
+         INSERT INTO memory_versions(note_id,version,action,changed_utc,source_lost)
+           SELECT DISTINCT n.id,n.version,'changed',strftime('%Y-%m-%dT%H:%M:%fZ','now'),1
+           FROM experience_candidates e JOIN memory_notes n ON n.id=e.memory_id AND n.version=e.note_version
+           WHERE e.status='accepted' AND e.superseded=0 AND (e.message_id=OLD.id OR e.prior_id=OLD.id)
+             AND NOT EXISTS (SELECT 1 FROM memory_versions v WHERE v.note_id=n.id AND v.version=n.version AND v.source_lost=1
+                 AND v.seq=(SELECT max(last.seq) FROM memory_versions last WHERE last.note_id=n.id));
+       END""",
+    """CREATE TRIGGER memory_ledger_source_edit BEFORE UPDATE OF content,role,conversation_id ON messages
+       WHEN NEW.content<>OLD.content OR NEW.role<>OLD.role OR NEW.conversation_id<>OLD.conversation_id BEGIN
+         INSERT INTO memory_versions(note_id,version,action,changed_utc,source_lost)
+           SELECT DISTINCT n.id,n.version,'changed',strftime('%Y-%m-%dT%H:%M:%fZ','now'),1
+           FROM experience_candidates e JOIN memory_notes n ON n.id=e.memory_id AND n.version=e.note_version
+           WHERE e.status='accepted' AND e.superseded=0 AND (e.message_id=OLD.id OR e.prior_id=OLD.id)
+             AND NOT EXISTS (SELECT 1 FROM memory_versions v WHERE v.note_id=n.id AND v.version=n.version AND v.source_lost=1
+                 AND v.seq=(SELECT max(last.seq) FROM memory_versions last WHERE last.note_id=n.id));
+       END""",
+    """CREATE TRIGGER experience_evidence_edit AFTER UPDATE OF content,role,conversation_id ON messages BEGIN
+         DELETE FROM experience_sources WHERE message_id=OLD.id OR candidate_id IN
+           (SELECT id FROM experience_candidates WHERE prior_id=OLD.id);
+       END""",
+)
+
+_LIMIT = 32
+
+
+def view(db, secret=None):
+    """32 recent writes; only the current, non-sensitive version can expose text.
+
+    The query takes one read snapshot; joins are restricted to current exact
+    version + approved source. Prior timestamps are journal dates, NOT story dates.
+    """
+    sql="""SELECT v.note_id,v.version,v.action,v.changed_utc,v.source_lost,n.kind,n.text,c.title,
+                  e.kind,e.detail,e.quote,e.message_id,m.content,m.created_utc,
+                  n.source_id,EXISTS(SELECT 1 FROM experience_sources s WHERE s.candidate_id=e.id AND s.message_id=e.message_id),
+                  v.seq=(SELECT max(p.seq) FROM memory_versions p WHERE p.note_id=v.note_id)
+           FROM memory_versions v LEFT JOIN memory_notes n ON n.id=v.note_id AND n.version=v.version
+           LEFT JOIN conversations c ON c.id=n.source_id
+           LEFT JOIN experience_candidates e ON n.id=e.memory_id AND n.version=e.note_version
+             AND n.source_id=e.cid AND e.status='accepted' AND e.superseded=0
+             AND (n.text=e.text OR (e.closed=1 AND n.text=? || e.text))
+           LEFT JOIN messages m ON m.id=e.message_id AND m.conversation_id=e.cid
+           ORDER BY v.seq DESC LIMIT ?"""
+    with db._connect() as con:
+        rows=con.execute(sql,(_CLOSED,_LIMIT+1)).fetchall()
+    result=[]
+    for ident,version,action,stamp,lost,kind,content,title,ek,detail,quote,mid,literal,observed,cid,has_source,last in rows[:_LIMIT]:
+        current=bool(last and kind and action!="revoked")
+        # Rows whose source was already detached before the migration have no
+        # reconstructable provenance. Do not redisplay generated text from them.
+        if current and not cid:
+            from memory_graph import _AUTO_PREFIX
+            lost=lost or content.startswith(_AUTO_PREFIX+("Сведения о названном проекте", "Оценка стиля предыдущего ответа"))
+        available=current and not lost and not _private(content,secret)
+        mismatch=ek is not None and (not has_source or not literal or literal.strip()!=quote)
+        if mismatch:
+            available=False
+        warn=("Текст источника изменён; требуется повторная проверка." if current and mismatch else
+              "Источник удалён; текст не показывается." if current and lost else
+              "Запись отозвана." if action=="revoked" else
+              "Историческая версия; прежний текст не хранится в журнале." if not current else
+              "Содержимое скрыто." if not available else
+              "Подтверждена реплика, не выполнение обещания." if ek=="promise" else
+              "Это исходное состояние при обновлении, а не история старых правок." if action=="baseline" else None)
+        # Report concrete age for volatile project facts, not an assertion that
+        # old information is wrong. No automatic external verification or update.
+        if current and available and detail=="knowledge" and observed:
+            try:
+                observed_time=datetime.fromisoformat(observed)
+                if observed_time.tzinfo and datetime.now(timezone.utc)-observed_time>timedelta(days=90):
+                    warn=(warn+" " if warn else "")+"Сведения старше 90 дней; проверьте актуальность."
+            except (TypeError,ValueError,OverflowError):
+                pass
+        cat,evidence=classify(ek or kind,detail)
+        result.append(dict(memoryId=ident,version=version,action=action,when=stamp,current=current,
+                           category=cat if available else None,evidence=evidence if available else "metadata_only",
+                           importance=note_importance(quote or content,detail) if available else None,
+                           text=content if available else None,sourceTitle=title if available and title
+                           and not _private(title,secret) else None,observedAt=observed if available else None,
+                           warning=warn))
+    return {"entries":result,"more":len(rows)>_LIMIT}

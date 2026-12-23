@@ -164,6 +164,37 @@ def note_importance(quote, detail=None):
     return "important" if detail=="moment" or _IMPORTANT.match(_norm(quote)) else "ordinary"
 
 
+def classify(kind, detail, *, pending=False):
+    """Classify evidence, not the person. A confirmed promise is still only a statement."""
+    category=("character" if detail=="character" else "lesson" if kind in {"lesson","feedback"}
+              else "knowledge" if detail=="knowledge" else "event" if kind in {"event","promise"} else "knowledge")
+    evidence=("model_statement" if kind=="promise" else "unconfirmed" if pending else
+              "confirmed_fiction" if detail in {"scene","character"} else
+              "author_report" if kind in {"feedback","event","preference"} else "author_confirmed")
+    return category,evidence
+
+
+# An asserted project property (not a command to run a file). Named project
+# and complete bounded basename are required; do not infer facts from code.
+_PROJECT_FACT=re.compile(r"(?:теперь )?в проекте (?P<project>тэнмиюка|tenmiyuka|музуёри|мизуйори|mizuyori) "
+                         r"(?:файл запуска|запускной файл)\s*[:—-]\s*(?P<value>[a-z][a-z0-9_-]{0,20}\.bat)")
+_PROJECTS={"тэнмиюка":"tenmiyuka","мизуйори":"mizuyori","музуёри":"mizuyori"}
+_STYLE_ERROR=re.compile(r"(?:в (?:прошлом|предыдущем) ответе |ты )"
+                        r"(?:снова |опять )?(?:повторила вопрос|повторила одну и ту же фразу|слишком часто повторяла обращение|"
+                        r"задала сразу несколько вопросов|ответила слишком официально)")
+def _style_feedback_source(con,cid,uid,previous,n,secret):
+    if not previous or not _STYLE_ERROR.fullmatch(n):
+        return None
+    pid,prior=previous
+    if len(prior)>240 or _unsafe(prior,secret) or not _real_advice(con,cid,pid):
+        return None
+    # Link, but do not replicate arbitrary source prose into confirmed memory.
+    # No diagnosis of quality, no extrapolated lifelong user preference.
+    row=con.execute("""SELECT id,content FROM messages WHERE conversation_id=? AND role='assistant'
+                       AND id<? ORDER BY id DESC LIMIT 1""",(cid,uid)).fetchone()
+    return row if row==(pid,prior) else None
+
+
 def _character(n, prior=None):
     return _CHARACTER.fullmatch(n) or (n in _ENDORSE and prior and _SELF_TASTE.fullmatch(_norm(prior)))
 
@@ -172,6 +203,9 @@ def _slot(n,prior=None):
     """Only explicit values of a named slot; disliking X does not imply liking Y."""
     n = _preference_words(_EXIT_CUE.sub("",_norm(n),count=1))
     n = _IMPORTANT.sub("",n,count=1)
+    fact=_PROJECT_FACT.fullmatch(n)
+    if fact:
+        return "project-launcher:"+_PROJECTS.get(fact["project"],fact["project"]),fact["value"]
     taste=_character(n,prior)
     if taste:
         topic,value=_TASTES[taste["taste"]]
@@ -202,7 +236,7 @@ def _slot_matches(con,quote,prior=None):
     rows = con.execute("""SELECT e.quote,n.id,n.version,e.prior_quote FROM experience_candidates e
         JOIN memory_notes n ON n.id=e.memory_id AND n.text=e.text AND n.source_id=e.cid
                           AND n.kind='fact' AND n.version=e.note_version
-        WHERE e.kind='preference' AND e.status='accepted' AND e.superseded=0""")
+        WHERE (e.kind='preference' OR e.detail='knowledge') AND e.status='accepted' AND e.superseded=0""")
     return [(s,r[1],r[2]) for r in rows if (s:=_slot(r[0],r[3])) and s[0]==new[0]]
 
 
@@ -382,7 +416,8 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
             if actual==(pid,prior):
                 previous_taste=actual
     character=bool(authored or previous_taste)
-    in_scene = not exit_cue and _SCENE_EVENT.fullmatch(n) is not None
+    scene_text=_IMPORTANT.sub("",n,count=1)
+    in_scene = not exit_cue and _SCENE_EVENT.fullmatch(scene_text) is not None
     if not character and not in_scene and not exit_cue and scene_intent(q)=="start":
         return
     if not character and not in_scene and not exit_cue and previous_assistant:
@@ -442,7 +477,12 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
                 AND e.kind='event' AND e.detail IS NULL AND e.status!='dismissed'""",(cid,cid,user_id)).fetchone()
             if prior_moment and not _EVENT.fullmatch(_norm(prior_moment[1])):
                 prior_moment=None
-    if character:
+    style_error=_style_feedback_source(con,cid,user_id,previous_assistant,n,secret)
+    if style_error and not in_scene:
+        pid,prior=style_error
+        detail="style-error"
+        candidates.append(("feedback",q,"Оценка стиля предыдущего ответа со слов пользователя: "+q,user_id,pid,None))
+    elif character:
         detail="character"
         pid,prior=previous_taste or (None,None)
         candidates.append(("preference",q,_CHARACTER_PREFIX+(prior+"\nОдобрение автора: " if prior else "")+q,
@@ -473,6 +513,9 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
     elif in_scene:
         detail = "scene"
         candidates.append(("event", q, "Вымышленное событие (только внутри сцены): " + q, user_id, None, None))
+    elif _PROJECT_FACT.fullmatch(_IMPORTANT.sub("",n,count=1)):
+        detail="knowledge"
+        candidates.append(("event",q,"Сведения о названном проекте со слов пользователя: "+q,user_id,None,None))
     elif _pref(_IMPORTANT.sub("",n,count=1)):
         candidates.append(("preference", q, "Пользователь о предпочтении: " + q, user_id, None, None))
     elif _EVENT.fullmatch(n):
@@ -503,14 +546,23 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
                            + " (Выполнение не подтверждено.)", assistant_id, None, None))
     for kind, quote, content, mid, pid, prior in candidates:
         key = _norm(quote)
-        if kind=="preference":
+        slotted=(kind=="preference" or kind=="event" and detail=="knowledge")
+        if slotted:
             matches=_slot_matches(con,quote,prior)
             if matches and all(slot==_slot(quote,prior) for slot,_,_ in matches):
-                continue  # This is already a live confirmed preference, not new evidence of change.
-        target = _target(con,quote,prior) if kind=="preference" else None
+                # Repetition of the exact same source-qualified fact adds a receipt,
+                # not another note, not a higher confidence score.
+                for _,note,version in matches:
+                    old=con.execute("""SELECT id,quote,prior_quote FROM experience_candidates WHERE memory_id=?
+                        AND note_version=? AND cid=? AND kind=? AND status='accepted' AND superseded=0""",
+                        (note,version,cid,kind)).fetchone()
+                    if old and _norm(old[1])==_norm(quote) and old[2]==prior:
+                        con.execute("INSERT OR IGNORE INTO experience_sources VALUES(?,?)",(old[0],mid))
+                continue
+        target = _target(con,quote,prior) if slotted else None
         if target:
             key += "|" + target[0] + ":" + str(target[1])
-        if kind in ("event", "promise"):
+        if kind in ("event", "promise") and detail!="knowledge":
             stamp = con.execute("SELECT created_utc FROM messages WHERE id=? AND conversation_id=?", (mid, cid)).fetchone()
             if stamp and re.match(r"^\d{4}-\d{2}-\d{2}T", stamp[0]):
                 day = stamp[0][:10]
@@ -522,6 +574,9 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
                     (uuid4().hex, cid, mid, pid, kind, content, quote, prior, key,
                      detail if kind!="promise" else None, *(target or (None,None))))
+        con.execute("""INSERT OR IGNORE INTO experience_sources(candidate_id,message_id)
+            SELECT id,? FROM experience_candidates WHERE cid=? AND kind=? AND dedup=?
+            AND status<>'dismissed' AND superseded=0""",(mid,cid,kind,key))
     if candidates:
         con.execute("""DELETE FROM experience_candidates WHERE rowid IN
                        (SELECT rowid FROM experience_candidates
@@ -545,6 +600,26 @@ def _entry(con,row):
     e=dict(zip(_FIELDS,row))
     e["closed"],e["superseded"]=bool(e["closed"]),bool(e["superseded"])
     e["importance"]=note_importance(e["quote"],e["detail"])
+    e["category"],e["evidence"]=classify(e["kind"],e["detail"],pending=e["status"]!="accepted")
+    stamp=con.execute("SELECT created_utc,content,role FROM messages WHERE id=? AND conversation_id=?",(e["messageId"],e["sourceId"])).fetchone()
+    e["observedAt"]=stamp[0] if stamp else None
+    original=bool(stamp and stamp[1].strip()==e["quote"] and stamp[2]==("assistant" if e["kind"]=="promise" else "user"))
+    if original and e["priorQuote"] is not None:
+        former=con.execute("SELECT content FROM messages WHERE id=? AND conversation_id=?",
+                           (e["priorMessageId"],e["sourceId"])).fetchone()
+        original=bool(former and former[0]==e["priorQuote"])
+    primary=con.execute("SELECT 1 FROM experience_sources WHERE candidate_id=? AND message_id=?",
+                        (e["experienceId"],e["messageId"])).fetchone()
+    original=original and bool(primary)
+    e["sourceValid"]=original
+    e["warning"]=("Источник изменён. Нельзя подтвердить прежнюю цитату." if not original else
+                  "Историческое наблюдение, не действующее знание." if e["superseded"] else None)
+
+    e["evidenceCount"]=con.execute("SELECT count(*) FROM experience_sources WHERE candidate_id=?",(e["experienceId"],)).fetchone()[0]
+    e["evidenceSources"]=[{"messageId":i,"observedAt":t} for i,t in con.execute("""SELECT m.id,m.created_utc
+        FROM experience_sources s JOIN messages m ON m.id=s.message_id AND m.conversation_id=?
+        WHERE s.candidate_id=? ORDER BY s.message_id DESC LIMIT 3""",(e["sourceId"],e["experienceId"]))]
+
     if e["detail"]=="character":
         # Show a reason only if explicitly present, verbatim from the source.
         wording=e["priorQuote"] or e["quote"]
@@ -581,6 +656,7 @@ def _closure(con,e,closed):
 def _accept(con,e,body,secret):
     if e["status"]=="dismissed": raise ChatError("Сначала восстановите наблюдение.",409)
     if e["status"]=="accepted": return
+    if not e["sourceValid"]: raise ChatError("Текст источника изменён. Проверьте наблюдение.",409)
     value=_note_value(e,e["closed"])
     if secret and secret in value: raise ChatError("Нельзя записывать ключ в память.")
     now=datetime.now(timezone.utc).isoformat(timespec="microseconds")
@@ -600,7 +676,7 @@ def _accept(con,e,body,secret):
             raise ChatError("Прежняя запись недоступна для замены.",409)
         # Another tab may have accepted the opposite preference since this
         # suggestion was created. Never silently create a conflicting fact.
-        if e["kind"]=="preference" and _slot_matches(con,e["quote"],e["priorQuote"]):
+        if (e["kind"]=="preference" or e["detail"]=="knowledge") and _slot_matches(con,e["quote"],e["priorQuote"]):
             raise ChatError("С момента наблюдения предпочтения изменились. Проверьте записи в памяти вручную.",409)
         note,version=uuid4().hex,1
         kind="lesson" if e["kind"]=="feedback" else "fact"

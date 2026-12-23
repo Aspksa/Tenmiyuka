@@ -8,6 +8,7 @@ from itertools import combinations
 from experience import note_importance
 from local_retrieval import _private
 from memory import _terms
+from persistent_vectors import SENDABLE_NOTE
 
 _MAX_NODES = 12
 _SCAN = 48
@@ -35,6 +36,7 @@ _SELECT = """SELECT n.id,n.version,n.kind,n.text,n.source_id,c.title,
                AND e.status='accepted' AND e.superseded=0 AND e.cid=n.source_id
                AND e.note_version=n.version AND
                (n.text=e.text OR (e.closed=1 AND n.text=? || e.text))
+             WHERE """+SENDABLE_NOTE+"""
              ORDER BY n.updated_utc DESC,n.id LIMIT ?"""
 _AUTO_PREFIX = ("Художественный вкус Тэнмиюки", "Вымышленное событие", "Пользователь о предпочтении:",
                 "Пользователь сообщил", "Важный момент со слов пользователя:", "Отзыв на конкретный ответ:",
@@ -48,7 +50,7 @@ def graph(db, *, secret=None):
     nodes, evidence, more = [], [], False
     with db._connect() as con:
         # A capped scan keeps opening the panel cheap even with a huge archive.
-        rows = con.execute(_SELECT,(_CLOSED,_SCAN+1)).fetchall()
+        rows = con.execute(_SELECT,(_CLOSED,_CLOSED,_SCAN+1)).fetchall()
     # Priority comes only from the user's own explicit marker and is used only
     # within this recent window. Stable ties keep the original recency order.
     ordered=sorted(rows[:_SCAN],key=lambda row:note_importance(row[6] or row[3],row[7])!='important')

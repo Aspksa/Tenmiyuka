@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from cloudru import ChatError
 import scene_continuity as stage
+from scene_threads import NAMES, DIRECTOR, line_command
 
 CHECKPOINT_MIGRATION = (
     """CREATE TABLE scene_checkpoints (
@@ -27,6 +28,27 @@ CHECKPOINT_MIGRATION = (
     """CREATE TRIGGER invalidate_scene_insert AFTER INSERT ON messages BEGIN
        DELETE FROM scene_checkpoints WHERE cid=NEW.conversation_id AND NEW.id BETWEEN first_id AND last_id; END""",
 )
+# Added independently so existing checkpoints need neither rewriting nor replay.
+SCENE_LINES_MIGRATION = (
+    """CREATE TABLE scene_lines(
+        cid TEXT NOT NULL REFERENCES scene_checkpoints(cid) ON DELETE CASCADE,
+        name TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('active','paused','closed')),
+        first_id INTEGER NOT NULL, last_id INTEGER NOT NULL, state_json TEXT NOT NULL CHECK(length(state_json)<=6400),
+        events_json TEXT NOT NULL CHECK(length(events_json)<=960), PRIMARY KEY(cid,name))""",
+    "CREATE UNIQUE INDEX scene_line_active ON scene_lines(cid) WHERE status='active'",
+)
+_LINE_SELECT="SELECT name,status,first_id,last_id,state_json,events_json FROM scene_lines WHERE cid=?"
+def _lines_available(conn):
+    # During the original checkpoint backfill on an older database, this
+    # later migration has not run yet. No named lines existed in that version.
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scene_lines'").fetchone() is not None
+
+def _branch(row,base):
+    if (not row or row[0] not in NAMES.values() or row[1] not in ("active","paused") or
+            not (type(row[2]) is int and type(row[3]) is int and base[0]<=row[2]<row[3]<=base[1])):
+        return None
+    return _load((*base[:5],row[4],row[5]))
+
 _SELECT = "SELECT first_id,last_id,turn_count,version,epoch,state_json,events_json FROM scene_checkpoints WHERE cid=?"
 _ID = re.compile(r"[0-9a-f]{32}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -51,6 +73,12 @@ def _vocabulary():
     for item in stage._ITEMS.values():
         allowed["item:"+item] = {"user", "assistant", "у окна", "у двери", "на столе"}
         allowed["ambiguous:"+item] = {True}
+    for item,value in [*stage._CONDITIONS.values(),*stage._ACT_ON.values()]:
+        allowed.setdefault("condition:"+item,set()).add(value)
+    for k,values in list(allowed.items()):
+        if k.startswith(("room:","item:")):
+            for room in allowed["place"]:
+                allowed["away|"+room+"|"+k]=values-set(stage._WHO)
     return allowed, events
 
 
@@ -95,8 +123,45 @@ def record_checkpoint(conn,cid,user_id,answer_id,text,answer,*,secret=None):
         conn.execute("DELETE FROM scene_checkpoints WHERE cid=?",(cid,))
         return
     line=stage._line(text)
-    if stage._START.match(line) and not line.startswith(("в нашей сцене","в этой сцене","в сцене")):
+    cmd=line_command(line) if not (stage._RESET.search(line) or stage._ALT.search(line) or stage._BANNED_CLAUSE.search(line)) else None
+    if line.startswith("новая сцена") or (not cmd and stage._START.match(line) and not line.startswith(("в нашей сцене","в этой сцене","в сцене"))):
         seed=None
+    if row and seed is None:
+        # Cascades to named timelines too (including after a gap/corruption).
+        conn.execute("DELETE FROM scene_checkpoints WHERE cid=?",(cid,))
+    existing=seed is not None
+    active_line=None
+    line_first=user_id
+    lines=_lines_available(conn)
+    if lines and existing:
+        current=conn.execute(_LINE_SELECT+" AND status='active'",(cid,)).fetchone()
+        if current:
+            if _branch(current,row)!=seed:
+                raise ValueError("Invalid active scene line")
+            active_line,line_first=current[0],current[2]
+    action=None
+    if cmd and lines and (existing or (cmd[2] and cmd[0]=="open")):
+        action,name,_,body=cmd
+        target=conn.execute(_LINE_SELECT+" AND name=?",(cid,name)).fetchone()
+        if active_line:
+            conn.execute("UPDATE scene_lines SET status='paused' WHERE cid=? AND name=?",(cid,active_line))
+        active_line=None
+        if action=="open":
+            # A fresh opening never copies anchors, even when reusing a name.
+            active_line,line_first,seed=name,user_id,None
+        elif action=="resume" and target and _branch(target,row) is not None:
+            active_line,line_first,seed=name,target[2],_branch(target,row)
+        else:
+            seed=None
+            if action=="close" and target:
+                conn.execute("UPDATE scene_lines SET status='closed',state_json='{}',events_json='[]',last_id=? WHERE cid=? AND name=?",(answer_id,cid,name))
+        text=("В нашей сцене: "+body) if active_line else "В нашей сцене"
+        if not active_line:
+            # A closed/nonexistent branch must not take on model-generated evidence.
+            if not stage._assistant_line(answer):
+                conn.execute("DELETE FROM scene_checkpoints WHERE cid=?",(cid,))
+                return
+            answer="Хорошо."
     # Explicit recall is not itself a new story event.
     if seed is not None and _RECALL.fullmatch(line.rstrip(" .!?")):
         text="Продолжи нашу сцену"
@@ -105,7 +170,7 @@ def record_checkpoint(conn,cid,user_id,answer_id,text,answer,*,secret=None):
         if row:
             conn.execute("DELETE FROM scene_checkpoints WHERE cid=?",(cid,))
         return
-    first,count,version,epoch=(row[0],row[2]+1,row[3]+1,row[4]) if seed is not None else (user_id,1,1,uuid4().hex)
+    first,count,version,epoch=(row[0],row[2]+1,row[3]+1,row[4]) if existing else (user_id,1,1,uuid4().hex)
     record=(first,answer_id,count,version,epoch,_json(state),_json(list(events)))
     if _load(record) is None:
         raise ValueError("Invalid closed-vocabulary checkpoint")
@@ -113,6 +178,12 @@ def record_checkpoint(conn,cid,user_id,answer_id,text,answer,*,secret=None):
                     VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(cid) DO UPDATE SET first_id=excluded.first_id,
                     last_id=excluded.last_id,turn_count=excluded.turn_count,version=excluded.version,epoch=excluded.epoch,
                     state_json=excluded.state_json,events_json=excluded.events_json""",(cid,*record))
+    if active_line:
+        conn.execute("""INSERT INTO scene_lines(cid,name,status,first_id,last_id,state_json,events_json)
+                    VALUES(?,?,'active',?,?,?,?) ON CONFLICT(cid,name) DO UPDATE SET status='active',
+                    first_id=excluded.first_id,last_id=excluded.last_id,state_json=excluded.state_json,events_json=excluded.events_json""",
+                    (cid,active_line,line_first,answer_id,record[5],record[6]))
+
 
 
 def backfill_checkpoints(conn):
@@ -134,12 +205,35 @@ def _suitable(text,count):
         return False
     if _RECALL.fullmatch(line):
         return True
-    return count>stage._MAX_PAIRS and any(p.fullmatch(line) for p in (stage._FOLLOW,stage._LENS,stage._READING,stage._ASK))
+    return count>stage._MAX_PAIRS and (line in DIRECTOR or any(p.fullmatch(line) for p in (stage._FOLLOW,stage._LENS,stage._READING,stage._ASK)))
 
 
 class SceneCheckpoints:
     def __init__(self,db):
         self.db=db
+
+    def lines(self,cid):
+        """For the local inspector only: fixed names, lifecycle, scoped sources."""
+        if not cid:
+            return []
+        if not isinstance(cid,str) or not _ID.fullmatch(cid):
+            raise ChatError("Некорректный диалог.")
+        with self.db._connect() as con:
+            con.execute("BEGIN")
+            row=con.execute(_SELECT,(cid,)).fetchone()
+            if _load(row) is None or not _lines_available(con):
+                return []
+            head=con.execute("SELECT id FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT 1",(cid,)).fetchone()
+            if head!=(row[1],):
+                return []
+            result=[]
+            for item in con.execute(_LINE_SELECT+" ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END,name LIMIT 7",(cid,)):
+                if (item[0] not in NAMES.values() or item[1] not in ("active","paused","closed") or
+                    type(item[2]) is not int or type(item[3]) is not int or not row[0]<=item[2]<item[3]<=row[1] or
+                    (item[1]!="closed" and _branch(item,row) is None)):
+                    return []
+                result.append({"name":item[0],"status":item[1],"firstMessageId":item[2],"lastMessageId":item[3]})
+            return result
 
     def preview(self,cid,text=None):
         if not cid:
@@ -150,12 +244,27 @@ class SceneCheckpoints:
             con.execute("BEGIN")
             row=con.execute(_SELECT,(cid,)).fetchone()
             anchors=_load(row)
-            if anchors is None or (text is not None and not _suitable(text,row[2])):
+            branch=None
+            signal=stage._line(text) if text is not None else ""
+            cmd=line_command(signal) if signal and not (stage._RESET.search(signal) or stage._ALT.search(signal) or stage._BANNED_CLAUSE.search(signal)) else None
+            if anchors is not None and _lines_available(con):
+                if cmd:
+                    if cmd[0]!="resume" or signal.startswith("новая сцена"):
+                        return {"checkpoint":None}
+                    branch=con.execute(_LINE_SELECT+" AND name=?",(cid,cmd[1])).fetchone()
+                    anchors=_branch(branch,row)
+                else:
+                    branch=con.execute(_LINE_SELECT+" AND status='active'",(cid,)).fetchone()
+                    if branch and _branch(branch,row)!=anchors:
+                        return {"checkpoint":None}
+            if anchors is None or (text is not None and not cmd and not _suitable(text,row[2])):
                 return {"checkpoint":None}
             head=con.execute("SELECT id FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT 1",(cid,)).fetchone()
             if head!=(row[1],):
                 return {"checkpoint":None}
             labels=stage.anchor_labels(*anchors)
+            if branch:
+                labels.insert(0,f"Только сюжетная линия «{branch[0]}» (источники в диапазоне №{branch[2]}–{branch[3]}). Не смешивай её с другими линиями.")
         if not labels:
             return {"checkpoint":None}
         first,last,_,version,epoch,_,_=row

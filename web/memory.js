@@ -117,7 +117,7 @@
   }
   function suggestion(e) {
     const row = elem('article'); row.className = 'experienceCard';
-    const specifics={topic:'Открытая тема',joke:'Своя шутка',expression:'Наше выражение',moment:'Важный момент',scene:'Событие художественной сцены',character:'Художественный вкус Тэнмиюки',success:'Что помогло',failure:'Что не помогло'};
+    const specifics={topic:'Открытая тема',joke:'Своя шутка',expression:'Наше выражение',moment:'Важный момент',scene:'Событие художественной сцены',character:'Художественный вкус Тэнмиюки',knowledge:'Знание из разговора','style-error':'Замеченная ошибка общения',success:'Что помогло',failure:'Что не помогло'};
     const name=e.replacement?(e.detail==='character'?'Изменился вкус героини':'Изменилось предпочтение'):specifics[e.detail] || kinds[e.kind] || 'Предложение';
     const source = state?.chats?.find(c => c.id === e.sourceId)?.title || 'Сохранённый диалог';
     const sourceLine=elem('small','Диалог: '+source);
@@ -134,11 +134,13 @@
     if(e.replacement) row.append(elem('small','Основание'), sourceQuote(e.quote,'Цитата из диалога'));
     else if (e.text !== e.quote) row.append(elem('small','Основание'),sourceQuote(e.quote,'Цитата из диалога'), elem('p','В память: '+e.text));
     else row.append(sourceQuote(e.quote,'Цитата для памяти'));
+    if(Number.isInteger(e.evidenceCount) && e.evidenceCount>1)row.append(elem('small','Отдельных подтверждающих реплик: '+e.evidenceCount));
+    if(typeof e.warning==='string' && e.warning)row.append(elem('small',e.warning));
     if(e.detail==='character' && typeof e.reason==='string' && e.reason.trim())row.append(elem('small','Названная причина: '+e.reason));
     if (e.kind === 'promise') row.append(elem('small','Запись о сказанном, не напоминание.'));
     if (!state?.safe) {
       const ops=elem('div'); ops.className='memoryActions';
-      if(!e.replacement || e.replacement.valid===true) {
+      if(e.sourceValid!==false && (!e.replacement || e.replacement.valid===true)) {
         const label=e.replacement?'Подтвердить замену':'В память';
         const accept=button(label,()=>void decide('accept',e));
         accept.setAttribute('aria-label',label+': '+e.text); ops.append(accept);
@@ -333,20 +335,100 @@
   graph.addEventListener('toggle',()=>{if(!graph.open){++graphGeneration;graphCanvas.replaceChildren();graphDetail.replaceChildren();graphSelected=null;}else void refreshGraph();});
   const checkpointBox=elem('details'),checkpointLabel=elem('summary','Текущая сцена');checkpointBox.id='sceneCheckpoint';
   const checkpointText=elem('p');checkpointText.className='checkpointText';
-  checkpointBox.append(checkpointLabel,elem('p','Автоматическая локальная контрольная точка. Это художественные данные, не реальные события. Передача в модель требует отдельного просмотра.'),checkpointText);
+  const sceneLines=elem('p');sceneLines.className='sceneLines';
+  checkpointBox.append(checkpointLabel,elem('p','Автоматическая локальная контрольная точка. Это художественные данные, не реальные события. Передача в модель требует отдельного просмотра.'),checkpointText,sceneLines);
   panel.insertBefore(checkpointBox,form);
   let checkpointGeneration=0;
   async function refreshCheckpoint(){
     const ticket=++checkpointGeneration;checkpointBox.hidden=state?.checkpoints!==true;
     if(checkpointBox.hidden || !panel.open || !checkpointBox.open)return;
-    if(!current){checkpointText.textContent='Нет текущей сцены.';return;}
+    if(!current){checkpointText.textContent='Нет текущей сцены.';sceneLines.textContent='';return;}
     const id=current;checkpointText.textContent='Читаю локальную сцену…';
     try{const data=await request('scene-checkpoint',{id});if(ticket!==checkpointGeneration || current!==id || !checkpointBox.open || !panel.open)return;
       checkpointText.textContent=data?.checkpoint?.text || 'Активной сохранённой сцены нет.';
+      const states={active:'активна',paused:'отложена',closed:'завершена'};
+      const lines=Array.isArray(data?.lines)?data.lines.filter(l=>typeof l.name==='string' && states[l.status]):[];
+      sceneLines.textContent=lines.length?'Линии: '+lines.map(l=>l.name+' ('+states[l.status]+')').join(' · '):'';
     }catch(e){if(ticket===checkpointGeneration)checkpointText.textContent=e.message || 'Контрольная точка недоступна.';}
   }
   checkpointBox.addEventListener('toggle',()=>void refreshCheckpoint());
-  function refreshAll() { return Promise.all([refresh(),refreshProposals(),refreshShelf(),refreshGraph(),refreshCheckpoint()]); }
+  const ledgerBox=elem('details'),ledgerCaption=elem('summary','Опыт и хронология памяти');
+  ledgerBox.id='memoryLedger';
+  const ledgerList=elem('div'),ledgerNotice=elem('p');ledgerNotice.setAttribute('role','status');
+  ledgerBox.append(ledgerCaption,elem('p','Версии, основания, важность и записи, которые стоит перепроверить. Старый текст не восстанавливается.'),ledgerList,ledgerNotice);
+  panel.insertBefore(ledgerBox,form);
+  let ledgerGeneration=0;
+  const groupLabels={event:'Событие',knowledge:'Знание',lesson:'Урок',character:'Художественная личность'};
+  const proofLabels={author_confirmed:'Подтверждённая запись',author_report:'Со слов пользователя',model_statement:'Реплика персонажа, не внешний факт',confirmed_fiction:'Подтверждённый вымысел',metadata_only:'Только история версии'};
+  const actionLabels={baseline:'Состояние при обновлении',created:'Добавлено',changed:'Изменено',revoked:'Удалено'};
+  function ledgerCard(e){
+    const card=elem('article');card.className='ledgerCard';
+    const group=groupLabels[e.category] || 'Запись памяти',action=actionLabels[e.action] || 'Изменение';
+    card.append(elem('strong',action+' · '+group+(e.importance==='important'?' · важное':'')));
+    if(typeof e.when==='string'){
+      const dt=new Date(e.when);card.append(elem('small',Number.isFinite(dt.valueOf())?dt.toLocaleString('ru-RU')+' · версия '+e.version:'Версия '+e.version));
+    }
+    if(e.current===true && typeof e.text==='string'){card.append(elem('p',e.text));if(e.sourceTitle)card.append(elem('small','Источник: '+e.sourceTitle));if(e.observedAt){const dt=new Date(e.observedAt);if(Number.isFinite(dt.valueOf())) card.append(elem('small','Сообщение: '+dt.toLocaleString('ru-RU')));}}
+    else card.append(elem('small','Текст предыдущей версии не хранится в журнале.'));
+    if(proofLabels[e.evidence])card.append(elem('small',proofLabels[e.evidence]));
+    if(typeof e.warning==='string' && e.warning){const hint=elem('p',e.warning);hint.className='ledgerWarning';card.append(hint);}
+    return card;
+  }
+  async function refreshLedger(){
+    const ticket=++ledgerGeneration;ledgerBox.hidden=state?.ledger!==true;
+    if(ledgerBox.hidden || !panel.open || !ledgerBox.open)return;
+    ledgerNotice.textContent='Читаю журнал…';
+    try{const data=await request('memory-ledger');if(ticket!==ledgerGeneration || !panel.open || !ledgerBox.open)return;
+      if(!Array.isArray(data.entries)||data.entries.length>100)throw Error('Некорректный журнал памяти.');
+      ledgerList.replaceChildren(...data.entries.map(ledgerCard));ledgerNotice.textContent=data.entries.length?(data.more?'Показаны недавние изменения.':''):'Записей пока нет.';
+    }catch(e){if(ticket===ledgerGeneration){ledgerList.replaceChildren();ledgerNotice.textContent=e.message || 'Журнал недоступен.';}}
+  }
+  ledgerBox.addEventListener('toggle',()=>void refreshLedger());
+  const vectorBox=elem('details'),vectorCaption=elem('summary','Постоянный векторный индекс');vectorBox.id='vectorIndex';
+  const vectorNotice=elem('p');vectorNotice.setAttribute('role','status');
+  const vectorMeter=elem('progress');vectorMeter.max=1;vectorMeter.value=0;vectorMeter.setAttribute('aria-label','Покрытие локального индекса');
+  const vectorAction=button('Построить индекс',()=>void toggleVector());
+  vectorBox.append(vectorCaption,elem('p','Локальная обработка подходящих сообщений и подтверждённых записей. Сеть и Cloud.ru не используются. Поиск по словам остаётся доступен.'),vectorNotice,vectorMeter,vectorAction);
+  panel.insertBefore(vectorBox,form);
+  let vectorRunning=false,vectorGeneration=0,vectorCurrent=null;
+  function showVector(data){
+    const fields=['total','indexed','skipped','remaining','chunks'];
+    if(!data || fields.some(k=>!Number.isSafeInteger(data[k]) || data[k]<0))throw Error('Некорректный статус индекса.');
+    vectorCurrent=data;
+    vectorMeter.max=Math.max(1,data.total);vectorMeter.value=Math.min(data.total,data.indexed+data.skipped);
+    vectorNotice.textContent='Готово: '+data.indexed+' · пропущено: '+data.skipped+' · осталось: '+data.remaining+' · векторов: '+data.chunks+(data.modelReady?'':' · сначала установите локальную модель.');
+    vectorAction.textContent=vectorRunning?'Остановить после пакета':data.complete?'Проверить обновления индекса':'Построить или продолжить индекс';
+    vectorAction.disabled=Boolean(state?.safe || (!vectorRunning && !data.modelReady));
+  }
+  async function refreshVector(){
+    vectorBox.hidden=state?.vectorIndex!==true;
+    if(vectorBox.hidden || !panel.open || !vectorBox.open || vectorRunning)return;
+    const ticket=++vectorGeneration;
+    try{const data=await request('semantic-index-status');if(ticket!==vectorGeneration || !panel.open || !vectorBox.open)return;showVector(data);}
+    catch(e){if(ticket===vectorGeneration) {vectorNotice.textContent=e.message || 'Индекс недоступен.';vectorAction.disabled=true;}}
+  }
+  async function toggleVector(){
+    if(vectorRunning){vectorRunning=false;vectorAction.textContent='Завершаю текущий пакет…';vectorAction.disabled=true;return;}
+    if(!state || state.safe || !vectorCurrent?.modelReady || busy || !vectorBox.open)return;
+    if(!confirm('Построить постоянный смысловой индекс на этом компьютере? Это использует процессор и дисковое место, не отправляя переписку в облако.'))return;
+    vectorRunning=true;const ticket=++vectorGeneration;vectorAction.textContent='Остановить после пакета';
+    try{
+      // Each request is a separate, bounded local batch. No hidden background
+      // work continues when this panel closes or the user stops the build.
+      while(vectorRunning && panel.open && vectorBox.open && ticket===vectorGeneration && !busy){
+        const before=vectorCurrent?.remaining;
+        const data=await request('semantic-index-step',{confirmed:true});
+        if(ticket!==vectorGeneration)return;
+        showVector(data);
+        if(!vectorRunning || data.complete || !data.modelReady || data.busy || (!data.processedChunks && before===data.remaining))break;
+        await new Promise(resolve=>setTimeout(resolve,120));
+      }
+    }catch(e){if(ticket===vectorGeneration)vectorNotice.textContent=e.message || 'Индексирование остановлено.';}
+    finally{if(ticket===vectorGeneration){vectorRunning=false;vectorAction.disabled=Boolean(state?.safe || !vectorCurrent?.modelReady);vectorAction.textContent='Построить или продолжить индекс';if(panel.open&&vectorBox.open)void refreshVector();}}
+  }
+  vectorBox.addEventListener('toggle',()=>{if(!vectorBox.open){vectorRunning=false;}else void refreshVector();});
+  panel.addEventListener('toggle',()=>{if(!panel.open)vectorRunning=false;});
+  function refreshAll() { return Promise.all([refresh(),refreshProposals(),refreshShelf(),refreshGraph(),refreshCheckpoint(),refreshLedger(),refreshVector()]); }
   async function refresh() {
     const ticket = ++generation;
     if (!panel.open || !state) return;
@@ -374,7 +456,7 @@
     reset: () => {
       picked.clear(); count(); resetForm(); filter.value = ''; notice.textContent = '';
       lastDismissed=null; undo.hidden=true; proposalNotice.textContent=''; proposalItems.replaceChildren();
-      shelfNotice.textContent=''; openItems.replaceChildren(); closedItems.replaceChildren();graphSelected=null;graphCanvas.replaceChildren();graphDetail.replaceChildren();checkpointText.textContent='';
+      shelfNotice.textContent=''; openItems.replaceChildren(); closedItems.replaceChildren();graphSelected=null;graphCanvas.replaceChildren();graphDetail.replaceChildren();checkpointText.textContent='';sceneLines.textContent='';ledgerList.replaceChildren();ledgerNotice.textContent='';
       items.querySelectorAll('input:checked').forEach(el => {el.checked=false;}); void refreshAll();
     }, refresh:refreshAll
   };
