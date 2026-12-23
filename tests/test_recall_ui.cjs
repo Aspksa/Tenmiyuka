@@ -9,6 +9,9 @@ const turn={conversationId:'old',userId:8,assistantId:9,digest:'stable-test-dige
 const {text:ignored,...ref}=turn;
 async function smoke(browser,width){
   const page=await browser.newPage({viewport:{width,height:800}});
+  const cdp=await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setTimezoneOverride',{timezoneId:width===390?'Asia/Vladivostok':'America/Caracas'});
+  const eastMinutes=width===390?600:-240;
   const prompts=[],errors=[],sends=[],lookups=[],statusReads=[];
   let fail=false,drop=false,mode='match',gate=null;
   let stored={id:'now',rev:0,text:'',requestId:'',sentText:''};
@@ -69,7 +72,7 @@ async function smoke(browser,width){
     assert.deepEqual(await dialog.locator('pre').allTextContents(),[note.text,turn.text]);
     assert.equal(await dialog.locator('img').count(),0);
     assert(await dialog.evaluate(el=>el.scrollWidth===el.clientWidth));
-    assert.deepEqual(lookups[0],{text:'Что мы решили раньше?',id:'now',offsetMinutes:await page.evaluate(()=>-new Date().getTimezoneOffset()) || 0});
+    assert.deepEqual(lookups[0],{text:'Что мы решили раньше?',id:'now',offsetMinutes:eastMinutes});
     await dialog.getByRole('button',{name:'Отмена',exact:true}).click();
     assert.equal(await input.inputValue(),'Что мы решили раньше?');assert.equal(sends.length,0);
     await clickSend();await dialog.getByRole('button',{name:'Отправить',exact:true}).click();
@@ -101,9 +104,24 @@ async function smoke(browser,width){
     await input.evaluate(el=>{el.value='Другая редакция';el.dispatchEvent(new Event('input'));});
     release();await page.waitForFunction(()=>document.querySelector('#notice').textContent.includes('изменились'));
     assert.equal(lookups.length,before+1);assert.equal(sends.length,3);assert.equal(errors.length,0,errors.join('\n'));
+    // Includes both a send without auto recall and lost-reply recovery. The device
+    // offset is not a UTC timestamp or an IANA zone/location name in the send body.
+    assert.deepEqual(sends.map(s=>s.offsetMinutes),[eastMinutes,eastMinutes,eastMinutes]);
+    await clickSend();await dialog.waitFor();
+    await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'Asia/Kathmandu'});
+    await dialog.getByRole('button',{name:'Отправить',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('#notice').textContent.includes('изменились'));
+    assert.equal(sends.length,3);assert.equal(await input.inputValue(),'Другая редакция');
+    await clickSend();await dialog.waitFor();
+    assert.equal(lookups.at(-1).offsetMinutes,345);
+    await dialog.getByRole('button',{name:'Отправить',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('#notice').textContent.includes('Ответ сохранён'));
+    assert.equal(sends.length,4);assert.equal(sends[3].offsetMinutes,345);
+    assert.deepEqual(statusReads,[sends[1].requestId]);
+    assert.deepEqual(errors,[]);
   }finally{await page.close();}
 }
 (async()=>{const browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage','--disable-gpu']});
-  try {for(const w of [390,1440])await smoke(browser,w);console.log('PASS 390/1440: recall consent, exact previews, manual selection, disable/cancel, stale edit, zero-match, lost reply, local failure, no provider calls.');}
+  try {for(const w of [390,1440])await smoke(browser,w);console.log('PASS 390/1440: recall consent, exact previews, manual selection, disable/cancel, stale edit, zero-match, lost reply, local failure, signed UTC offsets and stale timezone, no provider calls.');}
   finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

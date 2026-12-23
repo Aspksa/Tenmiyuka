@@ -221,6 +221,12 @@ class Database:
                                ORDER BY id DESC LIMIT ?""", (cid, limit or -1)).fetchall()
             return [{"role": role, "content": content, "model": model} for role,content,model in reversed(rows)]
 
+    def last_message_time(self, cid):
+        """One local timestamp for already-selected conversation continuity."""
+        with self._connect() as db:
+            row = db.execute("SELECT created_utc FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT 1", (cid,)).fetchone()
+            return row[0] if row else None
+
     def reserve_request(self, rid, fingerprint, owner):
         """Only the transaction that creates this row may invoke the provider."""
         with self._write() as db:

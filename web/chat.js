@@ -359,12 +359,15 @@ $('sendForm').onsubmit = async event => {
   if ($('send').disabled || busy) return;
   await run(async () => {
     const raw=$('text').value, text=raw.trim(), sources=files();
-    const body = {id:current, model:selected, text, project:$('project').checked, files:sources, confirmed:true};
+    // One device offset (minutes east of UTC) for this user-initiated send and its local preview.
+    const offsetMinutes=-new Date().getTimezoneOffset();
+    const body = {id:current, model:selected, text, offsetMinutes, project:$('project').checked, files:sources, confirmed:true};
     const manual=memory()?.payload() || {}, memoryPreview=memory()?.preview() || '';
     const enabled=$('autoRecall').checked;
     // Freeze the exact intent before asynchronous local selection. IDs and
     // versions are rechecked server-side, including after a cross-tab edit.
     const unchanged=()=>current===body.id && selected===body.model && $('text').value===raw &&
+      -new Date().getTimezoneOffset()===offsetMinutes &&
       !draft?.requestId && $('autoRecall').checked===enabled && $('project').checked===body.project &&
       JSON.stringify(files())===JSON.stringify(sources) &&
       JSON.stringify(memory()?.payload() || {})===JSON.stringify(manual) && (memory()?.preview() || '')===memoryPreview;
@@ -372,7 +375,7 @@ $('sendForm').onsubmit = async event => {
     if(enabled) {
       note('Подбираю контекст на этом компьютере…');
       try {
-        const data=await request('recall-preview',{text,id:body.id,offsetMinutes:-new Date().getTimezoneOffset()});
+        const data=await request('recall-preview',{text,id:body.id,offsetMinutes});
         ({notes,turns}=localEvidence(data,Boolean(manual.memory?.length)));
       } catch(_) {
         note('Локальный подбор недоступен. Ничего не отправлено. Можно отключить подбор в разделе «Долгая память».');

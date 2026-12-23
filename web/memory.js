@@ -117,7 +117,7 @@
   }
   function suggestion(e) {
     const row = elem('article'); row.className = 'experienceCard';
-    const specifics={topic:'Открытая тема',joke:'Своя шутка',moment:'Важный момент',success:'Что помогло',failure:'Что не помогло'};
+    const specifics={topic:'Открытая тема',joke:'Своя шутка',expression:'Наше выражение',moment:'Важный момент',success:'Что помогло',failure:'Что не помогло'};
     const name=e.replacement?'Изменилось предпочтение':specifics[e.detail] || kinds[e.kind] || 'Предложение';
     const source = state?.chats?.find(c => c.id === e.sourceId)?.title || 'Сохранённый диалог';
     const sourceLine=elem('small','Диалог: '+source);

@@ -59,11 +59,15 @@ _OPEN = r"(?:что (?:мы )?не закончили|что (?:у нас )?ос
 def _cue(text):
     s = " ".join(unicodedata.normalize("NFKC", text).casefold().replace("ё","е").split()).rstrip(".?!")
     s = re.sub(r"^(?:(?:пожалуйста|давай|напомни|скажи|помнишь)[, ]+){0,2}", "", s)
+    if re.fullmatch(r"(?:вспомни )?(?:(?:какие (?:у нас )?)?(?:наши |общие )|какие у нас )шутки(?: и (?:наши |особые |общие )?выражения)?", s):
+        return "shared" if "выражения" in s else "jokes"
+    if re.fullmatch(r"(?:вспомни )?(?:какие (?:у нас )?)?(?:наши (?:особые |общие )?|особые |общие )выражения", s):
+        return "expressions"
     if re.fullmatch(_OPEN, s):
         return "open"
     if re.fullmatch(_YESTERDAY, s):
         return "yesterday"
-    if re.fullmatch(r"(?:на чем|где) (?:мы )?остановились", s):
+    if re.fullmatch(r"(?:на чем|где) (?:мы )?остановились|продолжим(?: наш (?:разговор|диалог))?", s):
         return "bare"
     return "last" if re.fullmatch(_LAST, s) else None
 
@@ -130,7 +134,7 @@ def _notes(con, text, secret):
     rows = con.execute(f"WITH wanted(word,term_no) AS (VALUES {slots}) "+NOTES + """ JOIN memory_words w ON w.note_id=n.id
         JOIN wanted k ON k.word=w.word WHERE NOT EXISTS (
           SELECT 1 FROM experience_candidates e WHERE e.memory_id=n.id
-          AND e.closed=1 AND e.note_version=n.version AND e.text=n.text
+          AND (e.closed=1 OR e.superseded=1) AND e.note_version=n.version
         ) GROUP BY n.id HAVING count(DISTINCT k.term_no)>=?
         ORDER BY count(DISTINCT k.term_no) DESC,n.updated_utc DESC,n.id LIMIT 24""",
         (*[item for pair in wanted for item in pair],threshold))
@@ -145,11 +149,18 @@ def _notes(con, text, secret):
 
 
 
-def _open_notes(con, secret):
-    rows = con.execute(NOTES + """ WHERE EXISTS (
+def _reviewed_notes(con, cue, secret):
+    # These category buttons/cues are not a broad lexical search. Only the
+    # currently confirmed, still unedited note with a matching observation
+    # qualifies. A similarly titled manual note is not a shared joke.
+    filters = {"open": "(e.kind='promise' OR e.detail='topic')",
+               "jokes": "e.detail='joke'", "expressions": "e.detail='expression'",
+               "shared": "e.detail IN ('expression','joke')"}
+    selected = filters[cue]
+    rows = con.execute(NOTES + f""" WHERE EXISTS (
         SELECT 1 FROM experience_candidates e WHERE e.memory_id=n.id
-          AND e.status='accepted' AND (e.kind='promise' OR e.detail='topic')
-          AND e.closed=0 AND e.superseded=0 AND e.note_version=n.version AND e.text=n.text
+          AND e.status='accepted' AND {selected}
+          AND e.closed=0 AND e.superseded=0 AND e.note_version=n.version AND e.cid=n.source_id AND e.text=n.text
         ) ORDER BY n.updated_utc DESC,n.id LIMIT 24""")
     found = []
     for row in rows:
@@ -186,8 +197,8 @@ class Recall:
         zone = timezone(timedelta(minutes=offsetMinutes))
         with self.db._connect() as con:
             con.execute("BEGIN")
-            if cue == "open":
-                result["memories"] = _open_notes(con,secret)
+            if cue in ("open","shared","jokes","expressions"):
+                result["memories"] = _reviewed_notes(con,cue,secret)
                 return result
             if not cue:
                 result["memories"] = _notes(con,text,secret)

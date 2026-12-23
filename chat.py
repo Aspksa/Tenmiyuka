@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -23,6 +24,34 @@ FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona
          "bootstrap/deps.py", "tools/build_recovery.py", "package.json", "package-lock.json",
          "requirements.lock", "tests/test_server.py", "tests/test_storage.py",
          "tests/test_chat.py", "tests/windows-smoke.ps1", ".github/workflows/windows-launch.yml")
+
+
+def _clock():
+    return datetime.now(timezone.utc)
+
+
+def chat_moment(offset, previous):
+    """Use a browser's UTC offset, not a location or untrusted client clock.
+
+    Return only bounded style hints, not timestamps, to the prompt builder.
+    Previous is the selected thread's last stored UTC message timestamp.
+    """
+    now = _clock()
+    daypart = None
+    if offset is not None:
+        if type(offset) is not int or not -840 <= offset <= 840:
+            raise ChatError("Некорректный часовой пояс.")
+        h = (now + timedelta(minutes=offset)).hour
+        daypart = "morning" if 5 <= h < 12 else "day" if 12 <= h < 18 else "evening" if 18 <= h < 23 else "night"
+    resumed = False
+    if previous:
+        try:
+            then = datetime.fromisoformat(previous)
+            if then.tzinfo is not None:
+                resumed = now - then >= timedelta(hours=4)
+        except (ValueError,TypeError,OverflowError):
+            pass
+    return daypart, resumed
 
 
 class Chat:
@@ -230,7 +259,8 @@ class Chat:
             if size > 24000:
                 break
             start -= 2
-        hint = context_hint(text, history[start:])
+        daypart, resumed = chat_moment(body.get("offsetMinutes"), self.db.last_message_time(cid) if cid and history[start:] else None)
+        hint = context_hint(text, history[start:], daypart=daypart, resumed=resumed)
         if hint:
             messages[0]["content"] += "\n\n" + hint
         messages.extend({"role": m["role"], "content": m["content"]} for m in history[start:])

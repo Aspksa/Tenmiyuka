@@ -22,8 +22,23 @@ _HINTS = {
     "brief": "Для этой реплики попросили краткость: дай суть без вступления.",
     "detail": "Для этой реплики попросили подробности: приведи обоснование или пример.",
     "light": "Короткую разговорную реплику можно поддержать одной-двумя фразами, если смысл не требует большего.",
-    "variety": "Недавние ответы начинались одинаково. Начни сразу с относящейся к делу детали, не повторяй заход.",
+    "variety": "Недавние ответы начинались одинаково. Начни с самой детали, не повторяй заход или привычное обращение.",
     "pause": "Похоже на просьбу остановиться: не продолжай предыдущую сцену или совет по инерции.",
+    "morning": "На это приветствие подойдёт короткое утреннее приветствие.",
+    "day": "На это приветствие подойдёт короткое дневное приветствие.",
+    "evening": "На это приветствие подойдёт короткое вечернее приветствие.",
+    "night": "Сейчас может быть ночь: ответь на приветствие без предположений о сне человека.",
+    "good_news": "Человек делится хорошей новостью. Отметь сам результат, без громких оценок и догадок о его чувствах.",
+    "bad_news": "Человек делится неприятной новостью. Откликнись на конкретную трудность без дежурного утешения, шутки и непрошеных советов.",
+    "rest": "Человек попросил отдыха или тишины. Ответь коротко, без новой темы, вопросов и обещаний написать позже.",
+    "bye": "Это прощание. Попрощайся коротко; не добавляй новую задачу и не обещай выйти на связь первой.",
+    "topic": "Просят предложить тему. Дай одну интересную мысль или вопрос в ответ на это приглашение, а не список занятий.",
+    "chat": "Человек хочет просто поболтать. Не превращай беседу в консультацию или анкету.",
+    "tease": "Человек пригласил к доброй подколке. Можно пошутить о ситуации, но не о его уязвимости.",
+    "no_vocative": "В этом ответе обойдись без повторного обращения: тепло передай вниманием к словам.",
+    "plain_style": "Просят говорить проще: перейди сразу к сути и не объясняй перестройку стиля.",
+    "no_questions": "Просят не задавать вопросов: откликнись на уже сказанное и остановись.",
+    "resume": "Человек сам вернулся к прежней теме. Продолжи по доступной реплике; не выдумывай, что происходило в перерыве.",
     "unclear": "Ссылка на предыдущую реплику неоднозначна. Если выбор важен, уточни коротко, не выбирай за человека.",
 }
 _FOLLOW = re.compile(r"(?:да(?:вай)?|еще|дальше|продолж(?:ай|и)|продалжай|а дальше|а потом|что дальше|далше|а почему|и как|а потом что|а если наоборот|и что в итоге|что дальше делать|что было потом|а дальше что|так,? что дальше|что еще|а что еще|а дальше как)")
@@ -50,6 +65,42 @@ def _plain(text):
     if not isinstance(text, str) or len(text) > 4000:
         return ""  # Don't guess from a cut-off quote or an excerpt missing its ending.
     return " ".join(_LITERALS.sub(" ", text).casefold().replace("ё", "е").split()).strip(" .,!?:;…—–*")
+
+
+# Current-turn-only cues. These are not persistent attitudes or diagnoses.
+_GREETING = re.compile(r"(привет(?:ик)?|превет|привее?т|здравствуй|доброе утро|добрый день|добрый вечер)"
+                       r"(?:[, ]+(?:тэнмиюка|как дела))?")
+_GREETING_PART = {"доброе утро": "morning", "добрый день": "day", "добрый вечер": "evening"}
+_REST = re.compile(r"(?:хочу (?:просто )?отдохнуть|давай помолчим|хочу тишины|побудем в тишине|не хочу сейчас разговаривать)")
+_BYE = re.compile(r"(?:ну[, ]+)?(?:все[, ]+)?(?:пока|до завтра|до встречи|спокойной ночи|доброй ночи|до связи)(?:[, ]+(?:спасибо|тэнмиюка))?")
+_TOPIC = re.compile(r"(?:предложи (?:интересную )?тему(?: для (?:разговора|беседы))?|"
+                    r"о чем (?:нам )?(?:поговорить|поболтать)|удиви меня(?: интересной мыслью)?|начни (?:сама )?разговор)")
+_CHAT = re.compile(r"(?:хочу (?:просто )?(?:поболтать|поговорить)|давай (?:просто )?(?:поболтаем|поговорим))")
+_TEASE = re.compile(r"(?:можешь (?:меня )?по-доброму подколоть|подколи меня(?: по-доброму)?|подшути надо мной(?: по-доброму)?)")
+_RESUME = re.compile(r"(?:давай )?(?:продолжим(?: с того же места)?|вернемся к (?:нашему )?разговору|на чем (?:мы )?остановились)")
+_EACH_REPLY = r"(?:каждый раз|в каждой фразе|в каждом (?:сообщении|ответе))"
+_STYLE_CUES = (
+    (re.compile(r"(?:говори|пиши|отвечай) (?:попроще|проще|без официоза)(?:, пожалуйста)?"), "plain_style"),
+    (re.compile(r"(?:давай без вопросов|поменьше вопросов|не задавай(?: постоянно)?(?: мне)? (?:вопросов|вопросы)|без встречных вопросов)"), "no_questions"),
+    (re.compile(r"(?:говори|пиши|отвечай) (?:немного )?теплее(?:, пожалуйста)?"), "warm"),
+    (re.compile(r"(?:не (?:повторяй|говори) хозяин |не называй меня хозяином |не обращайся ко мне )" + _EACH_REPLY), "no_vocative"),
+)
+# Allow this one literally named form of address in a correction, not arbitrary
+# quoted content (in particular, not a quoted command about using a nickname).
+_QUOTED_ADDRESS = re.compile(r'не (?:называй меня|говори|повторяй) [«"“]хозяин(?:ом)?[»"”] ' + _EACH_REPLY)
+# Explicit appraisal only, not a keyword like «экзамен» that could be hypothetical.
+_NEWS = re.compile(r"^(?:(?:у меня|вот) )?(?P<kind>хорошая|отличная|плохая|плохие|хорошие|грустная) "
+                   r"новост(?:ь|и)(?:[.!:,;—– -]|$)")
+_RESULT = re.compile(r"(?:я )?(?:сегодня |наконец )?(?P<neg>не )?(?:сдал[аи]? экзамен|получил[аи]? права)")
+_RETURN_PREFIX = re.compile(r"^(?:привет|я вернулся|я вернулась)[!,.: ]+")
+_VOCATIVE = re.compile(r"(?:^|[,!.?]\s*)хозяин(?:[,!.?]|$)")
+
+
+def _daily_mode(t):
+    for pattern, key in ((_REST, "rest"), (_BYE, "bye"), (_TOPIC, "topic"), (_CHAT, "chat"), (_TEASE, "tease")):
+        if pattern.fullmatch(t):
+            return key
+    return ""
 
 
 def _mode(t):
@@ -143,7 +194,7 @@ def _follow_context(pairs):
     """Only explicit continuations bridge turns; a stop or a new subject ends the chain."""
     for user, reply in pairs:
         answer, prior = _plain(reply), _plain(user)
-        if not prior:
+        if not prior or _daily_mode(prior) in {"rest", "bye"}:
             return "", ""
         if not answer or re.search(r"\b(?:или|либо)\b", answer):
             return "unclear", ""
@@ -158,26 +209,60 @@ def _follow_context(pairs):
     return "", ""
 
 
-def context_hint(text, history=()):
+def context_hint(text, history=(), *, daypart=None, resumed=False):
     """Fixed optional delivery hints for this reply, never memories or user-supplied text."""
     t = _plain(text)
     if not t or t in {"ну", "м", "мм", "угу", "хм", "эм"}:
         return ""
     pairs = list(_recent_pairs(history))
-    mode, length = _mode(t), _length(t)
-    follow = bool(_FOLLOW.fullmatch(t))
+    mode, length = _daily_mode(t) or _mode(t), _length(t)
+    greeting = _GREETING.fullmatch(t)
+    if greeting:
+        mode = "talk"
+    news = _NEWS.match(t)
+    if not mode and "?" not in text and not re.search(r"\b(?:но|однако|плохая и хорошая|хорошая и плохая)\b", t):
+        outcome = _RESULT.fullmatch(t)
+        if news:
+            mode = "bad_news" if news["kind"] in {"плохая", "плохие", "грустная"} else "good_news"
+        elif outcome:
+            mode = "bad_news" if outcome["neg"] else "good_news"
+    explicit_resume = bool(_RESUME.fullmatch(_RETURN_PREFIX.sub("", t, count=1)))
+    follow = bool(_FOLLOW.fullmatch(t)) or explicit_resume
+    # A bare yes after a gap is not consent to continue an old conversation.
+    if resumed is True and t in {"да", "давай"}:
+        follow = False
     if not mode and follow:
-        mode, previous_length = _follow_context(pairs)
+        active = pairs
+        if resumed is True or explicit_resume:
+            # «До завтра» isn't itself a topic. Don't jump over «стоп».
+            active = list(pairs)
+            while active and _daily_mode(_plain(active[0][0])) in {"rest", "bye"}:
+                active.pop(0)
+        mode, previous_length = _follow_context(active)
         length = length or previous_length
     hints = [value for value in (mode, length) if value]
+    if resumed is True and follow and mode not in {"", "unclear", "pause"}:
+        hints.append("resume")
+    if greeting:
+        # The user's literal greeting always beats the clock. Never interpolate clock input.
+        part = _GREETING_PART.get(greeting[1], daypart)
+        if isinstance(part, str) and part in ("morning", "day", "evening", "night"):
+            hints.append(part)
+    if _QUOTED_ADDRESS.fullmatch(" ".join(text.casefold().split()).strip(" .!?")):
+        hints.append("no_vocative")
+    for pattern, key in _STYLE_CUES:
+        if pattern.fullmatch(t):
+            hints.append(key)
     if mode != "pause" and _REPEAT_CUE.search(t):
         hints.append("no_repeat")
     # Short input alone is not a permanent preference or evidence of mood. A
     # greeting can be brief; a two-word calculation or direct question needs its answer.
     if not length and mode == "talk" and len(t.split()) <= 3:
         hints.append("light")
-    if mode not in {"pause", "unclear"} and len(pairs) >= 2:
+    if mode not in {"pause", "unclear", "rest", "bye"} and len(pairs) >= 2:
         first = _opener(pairs[0][1])
         if first and first == _opener(pairs[1][1]):
             hints.append("variety")
+        elif "no_vocative" not in hints and all(_VOCATIVE.search(_plain(reply)) for _, reply in pairs[:2]):
+            hints.append("no_vocative")
     return _PREFIX + " ".join(_HINTS[name] for name in hints) if hints else ""

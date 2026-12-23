@@ -86,13 +86,50 @@ _JOKE_LABEL = re.compile(r"(?:это наша (?:общая )?шутка|наш�
 _PREF_CUE = re.compile(r"^(?:теперь |с этого момента |отныне )")
 
 
+# Direct conversational feedback, not a change to the persona or permissions.
+# Only complete, persistent formulations qualify; no raw trailing instructions.
+_CONVERSATION_STYLE = (
+    (re.compile(r"не (?:называй меня хозяином|обращайся ко мне) (?:в каждом (?:сообщении|ответе)|каждый раз)"),
+     ("address-frequency","occasionally")),
+    (re.compile(r"называй меня хозяином в каждом (?:сообщении|ответе)"),("address-frequency","each")),
+    (re.compile(r"не (?:задавай постоянно вопросы|задавай вопросы (?:постоянно|в каждом ответе)|"
+                r"заканчивай каждый ответ вопросом)"),("question-frequency","less")),
+    (re.compile(r"не повторяй (?:постоянно )?одно и то же"),("repetition","less")),
+    (re.compile(r"мне нравится,? когда ты шутишь"),("humor","welcome")),
+    (re.compile(r"мне не нравится,? когда ты шутишь"),("humor","avoid")),
+)
+_EXPRESSION = re.compile(r"(?:это )?наше (?:общее |особое )?выражение[: —-]+(.+)")
+_EXPRESSION_WORDS = _JOKE_WORDS | set("""
+первым делом потом главное есть будет все хорошо спокойно тише едешь дальше будешь
+пять минут тишины пора домой сначала после дела дел дело пауза перерыв утренний сигнал
+золотая минута мы на связи без суеты слов по делу доброе утро маленькими шагами
+держим хвост трубой пьем чашка прежде всего паники совет сначала кофе потом подвиги
+""".split())
+
+
+def _style(n):
+    return next((value for pattern,value in _CONVERSATION_STYLE if pattern.fullmatch(n)),None)
+
+
+def _shared_expression(n):
+    match=_EXPRESSION.fullmatch(n)
+    if not match:
+        return False
+    words=match[1].split()
+    return 2 <= len(words) <= 8 and set(words) <= _EXPRESSION_WORDS
+
+
 def _pref(n):
-    return _PREFERENCE.fullmatch(_PREF_CUE.sub("", n))
+    n = _PREF_CUE.sub("",n)
+    return _style(n) or _PREFERENCE.fullmatch(n)
 
 
 def _slot(n):
     """Only direct positive alternatives, not an inferred opposite of a dislike."""
     n = _PREF_CUE.sub("", _norm(n))
+    direct = _style(n)
+    if direct:
+        return direct
     if not _pref(n) or " не " in " "+n+" " or "раздраж" in n:
         return None
     for slot, vals in (
@@ -253,11 +290,34 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
     # Carry an explicit fictional setup across the turn boundary, even when
     # the next, short line in character resembles a real preference.
     in_scene = _SCENE_EVENT.fullmatch(n) is not None
+    # A fictional cue can be in the preceding user message even if the
+    # assistant's answer was just «Хорошо». Do not promote the next in-role
+    # line to a personal style preference/shared expression.
+    direct_style_or_expression = _style(_PREF_CUE.sub("",n)) or _shared_expression(n)
+    if previous_assistant and direct_style_or_expression:
+        before=con.execute("""SELECT content FROM messages WHERE conversation_id=? AND role='user'
+                              AND id<? ORDER BY id DESC LIMIT 1""",(cid,previous_assistant[0])).fetchone()
+        # A question about the queen's identity is not a role-play setup.
+        if before and _FICTION.search(before[0]) and not re.fullmatch(
+                r"(?:ты (?:ли )?королева(?:-лисица)?|какая ты королева|ты кто,? королева)[?.! ]*",
+                _norm(before[0])):
+            return
     prior_joke = (n in ("это наша шутка","это наша общая шутка","это теперь наша шутка")
                   and previous_assistant and len(previous_assistant[1]) <= 120
                   and not _unsafe(previous_assistant[1],secret,check_fiction=False)
                   and _joke("наша шутка: "+_norm(previous_assistant[1])))
-    if not in_scene and not prior_joke and not _joke(n) and (_FICTION.search(text) or (previous_assistant and _FICTION.search(previous_assistant[1]))):
+    prior_role = previous_assistant and _FICTION.search(previous_assistant[1])
+    if prior_role and direct_style_or_expression:
+        # Simple self-introduction often contains «королева». Keep actual
+        # narrative, action, quotations and explicit scene markers excluded.
+        identity_words = set("я твоя ваша великая тридцатихвостая королева лисица тэнмиюка "
+                             "привет здравствуй хозяин на связи это да мой хозяин здесь "
+                             "с тридцатью хвостами 30 из тенмиюки".split())
+        tokens = re.findall(r"[а-я0-9]+", _norm(previous_assistant[1]))
+        if (len(tokens)<=30 and "королева" in tokens and ("я" in tokens or "тэнмиюка" in tokens)
+                and set(tokens)<=identity_words and not _GUARD.search(previous_assistant[1])):
+            prior_role = False
+    if not in_scene and not prior_joke and not _joke(n) and (_FICTION.search(text) or prior_role):
         return
     candidates = []
     detail = None
@@ -270,6 +330,9 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
         if row==(pid,prior):
             detail="joke"
             candidates.append(("event",q,"Пользователь назвал реплику общей шуткой: "+prior,user_id,pid,prior))
+    elif _shared_expression(n):
+        detail = "expression"
+        candidates.append(("event", q, "Пользователь назвал общим выражением: " + q,user_id,None,None))
     elif _joke(n):
         detail = "joke"
         candidates.append(("event", q, "Пользователь назвал общей шуткой: " + q, user_id,None,None))
