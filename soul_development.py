@@ -212,6 +212,55 @@ def _paths(con,cid,secret,observations,rituals,bio,practices):
     return paths[:6],len(paths)>6 or limit or bio["limited"]
 
 
+# Literary rendering of closed, explicitly accepted clauses. Do not copy
+# arbitrary assistant prose, invent a motive, or claim a real internal life.
+_REASONS_FIRST={"ей нравится аромат":"мне нравится аромат","ей нравится вкус":"мне нравится вкус",
+                "в прошлой сцене они пропустили деталь":"в прошлой сцене они пропустили деталь"}
+_REVISION_FIRST={"она изменила мнение о плане":"Я изменила мнение о плане.",
+                 "она решила пересмотреть свой подход":"Я решила пересмотреть свой подход.",
+                 "она по-прежнему считала свой выбор верным":"Я по-прежнему считаю свой выбор верным."}
+def _reflections(observations,stamps):
+    from experience import _CHARACTER,_norm,decision_fields
+    entries=[]; decisions={}
+    for (cid,mid),(kind,q,src,pid) in observations.items():
+        refs=[src]
+        if kind=="character":
+            m=_CHARACTER.fullmatch(_norm(q))
+            if not m or not m["reason"]:continue
+            # A taste sourced from a particular earlier outcome additionally
+            # needs that event and the original choice to remain reviewed.
+            from experience import _RESULT_TASTES
+            if m["reason"] in _RESULT_TASTES:
+                prior=decisions.get((cid,pid))
+                if not prior:continue
+                _,outcome,earlier=prior
+                if (m["taste"],_norm(prior[0]["choice"]),_norm(outcome or ""))!=_RESULT_TASTES[m["reason"]]:continue
+                refs=earlier+[src]
+            reason=_REASONS_FIRST.get(m["reason"],m["reason"])
+            line="Я предпочитаю "+m["taste"]+", потому что "+reason+"."
+            label="Личная позиция"
+        elif kind in ("scene-decision","scene-outcome"):
+            f=decision_fields(q)
+            if not f:continue
+            if kind=="scene-decision":
+                choice=f
+            else:
+                earlier=decisions.get((cid,pid))
+                if not earlier or earlier[1] or _norm(earlier[0]["choice"])!=_norm(f["choice"]):continue
+                choice,_,origins=earlier;refs=origins+[src]
+            decisions[cid,mid]=(choice,f["outcome"],refs)
+            if not choice["reason"] or not f["outcome"]:continue
+            reason=choice["reason"]
+            lead="Я решила "+choice["choice"]+"."
+            result=f["outcome"][0].upper()+f["outcome"][1:]+"."
+            ending=_REVISION_FIRST.get(_norm(f["revision"] or ""))
+            line=lead+" "+result+(" "+ending if ending else "")
+            label="Пересмотр решения" if ending and "по-прежнему" not in ending else "После решения"
+        else:continue
+        entries.append(dict(label=label,text=line,reason=reason,when=stamps[cid,mid],sources=refs))
+    entries.reverse()
+    return entries
+
 def development(con,cid="",secret=None,*,biography_view=None):
     from experience import _norm,decision_fields
     from local_retrieval import _private
@@ -219,16 +268,17 @@ def development(con,cid="",secret=None,*,biography_view=None):
     from growth_profile import _basis
     from memory_ledger import _character_history
     rows=con.execute("""SELECT e.id,e.cid,e.message_id,e.prior_id,e.detail,e.quote,e.prior_quote,
-            n.id,n.version,n.text,c.title,p.content"""+_VALID+_ACTIVE+""" AND e.detail IN
+            n.id,n.version,n.text,c.title,p.content,n.updated_utc"""+_VALID+_ACTIVE+""" AND e.detail IN
             ('scene','scene-tradition','scene-decision','scene-outcome','character','observed-habit')"""+(" AND e.cid=?" if cid else "")+
             " ORDER BY e.message_id DESC LIMIT 129",(cid,) if cid else ()).fetchall()
     diary=[];habits=[];decisions={};comparisons=[];stages=defaultdict(dict);rituals=[]
-    observations={};practices={}
+    observations={};practices={};stamps={}
     limited=len(rows)>128
-    for eid,tid,mid,pid,detail,q,pq,nid,version,note,title,prior in reversed(rows[:128]):
+    for eid,tid,mid,pid,detail,q,pq,nid,version,note,title,prior,updated in reversed(rows[:128]):
         if any(_private(x,secret) for x in (q,pq or "",note,title,prior or "")):continue
         source=dict(conversationId=tid,messageId=mid,memoryId=nid,version=version)
         observations[tid,mid]=(detail,q,source,pid)
+        stamps[tid,mid]=updated
         if detail=="character" and version>1:
             h,extra=_character_history(con,nid,version,secret);limited|=extra
             for new,old in zip(h,h[1:]):
@@ -284,7 +334,7 @@ def development(con,cid="",secret=None,*,biography_view=None):
         biography_view=biography(con,cid,secret)
     paths,more_paths=_paths(con,cid,secret,observations,rituals,biography_view,practices)
     limited|=more_paths
-    result=dict(paths=paths,diary=sorted(diary,key=lambda x:x["when"],reverse=True),habits=habits[::-1],
+    result=dict(reflections=_reflections(observations,stamps),paths=paths,diary=sorted(diary,key=lambda x:x["when"],reverse=True),habits=habits[::-1],
                 comparisons=comparisons[::-1],arcs=arcs[::-1],traditions=rituals[::-1])
     limited|=any(len(v)>6 for v in result.values())
     return dict({k:values[:6] for k,values in result.items()},canonWarnings=_warnings(con,cid,secret),limited=limited)

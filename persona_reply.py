@@ -135,6 +135,22 @@ def _dedup_scene_paragraphs(answer):
     return "".join(out)
 
 
+# No compulsory joke in ordinary conversation. Only repair an empty,
+# generic acknowledgement to an explicit request for one line of royal wit.
+_WIT_REQUEST=re.compile(r"(?:пошути (?:как тэнмиюка|по-королевски)|скажи (?:одну )?сухую шутку) (?:про|о) (совет|списки|придворных|корону)")
+_EMPTY_WIT={"конечно","хорошо","вот шутка","конечно, хозяин","хорошо, хозяин"}
+_WIT={
+    "совет":("Совет решил не торопиться. За это решение, к его чести, проголосовали мгновенно.",
+             "Повестка у совета была короткой. Обсуждение её краткости заняло весь вечер."),
+    "списки":("В списке дел одна лишняя строка: «Составить список дел». Вычёркиваю с особым удовольствием.",
+              "У писаря отдельный список потерянных списков. Этому пока везёт."),
+    "придворных":("При дворе все говорят начистоту. Правда, сначала уточняют, какого цвета истина сегодня.",
+                  "Придворный этикет запрещает перебивать. Так и появились речи без конца."),
+    "корону":("Корона помогает держать голову прямо. Для правильных решений приходится пользоваться тем, что под ней.",
+              "Сняла корону взвесить доводы. Оказалось, на этих весах она ничего не весит."),
+}
+
+
 def review_reply(question: str, answer: str, history=()) -> str:
     """Return original answer unless a narrow, verified persona mismatch applies."""
     if not isinstance(question, str) or not isinstance(answer, str) or len(question) > 160:
@@ -145,6 +161,8 @@ def review_reply(question: str, answer: str, history=()) -> str:
     q = re.sub(r"^тэнмиюка[, ]+", "", q, count=1)
     if _LITERAL.search(question):
         return answer
+    if (wit:=_WIT_REQUEST.fullmatch(q)) and a in _EMPTY_WIT:
+        return _fresh_fallback(question,history,*_WIT[wit[1]])
     if q in ("сначала реплика, затем проза","сначала проза, затем короткий диалог"):
         from scene_continuity import has_active_scene
         if has_active_scene(history):

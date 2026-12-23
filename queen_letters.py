@@ -57,6 +57,50 @@ POST_MIGRATION=(
     """CREATE TRIGGER queen_letter_order AFTER INSERT ON queen_letters
        BEGIN INSERT INTO queen_mail_order(answer_id) VALUES(NEW.answer_id); END""",
 )
+# Widen the existing mailbox slot constraint without changing any published
+# local IDs, archive cursors or AUTOINCREMENT watermarks. Existing notes never
+# backfill anniversary letters. All migration steps share one SQLite transaction.
+SPECIAL_POST_MIGRATION=(
+    "ALTER TABLE queen_post_schedule ADD COLUMN special INTEGER NOT NULL DEFAULT 1 CHECK(special IN (0,1))",
+    "CREATE TEMP TABLE saved_post_order AS SELECT seq,post_id FROM queen_mail_order WHERE post_id IS NOT NULL",
+    "CREATE TEMP TABLE saved_post_high AS SELECT seq FROM sqlite_sequence WHERE name='queen_post'",
+    """CREATE TABLE queen_post_new(id INTEGER PRIMARY KEY AUTOINCREMENT,local_day TEXT NOT NULL,
+        slot TEXT NOT NULL CHECK(slot IN ('morning','evening','special')),created_utc TEXT NOT NULL,
+        subject TEXT NOT NULL,body TEXT NOT NULL,seen INTEGER NOT NULL DEFAULT 0 CHECK(seen IN (0,1)),
+        favorite INTEGER NOT NULL DEFAULT 0 CHECK(favorite IN (0,1)),UNIQUE(local_day,slot))""",
+    "INSERT INTO queen_post_new SELECT * FROM queen_post",
+    "DROP TABLE queen_post",
+    "ALTER TABLE queen_post_new RENAME TO queen_post",
+    "UPDATE sqlite_sequence SET seq=max(seq,coalesce((SELECT seq FROM saved_post_high),0)) WHERE name='queen_post'",
+    "INSERT INTO queen_mail_order(seq,post_id) SELECT seq,post_id FROM saved_post_order",
+    "DROP TABLE saved_post_order","DROP TABLE saved_post_high",
+    "CREATE INDEX queen_post_unread ON queen_post(seen,id)",
+    """CREATE TRIGGER queen_post_order AFTER INSERT ON queen_post
+       BEGIN INSERT INTO queen_mail_order(post_id) VALUES(NEW.id); END""",
+    """CREATE TABLE queen_special_receipts(local_day TEXT PRIMARY KEY NOT NULL,
+        event_message_id INTEGER UNIQUE REFERENCES messages(id) ON DELETE SET NULL,
+        mark_message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+        note_id TEXT REFERENCES memory_notes(id) ON DELETE SET NULL,
+        candidate_id TEXT REFERENCES experience_candidates(id) ON DELETE SET NULL,
+        post_id INTEGER UNIQUE REFERENCES queen_post(id) ON DELETE SET NULL)""",
+    "CREATE INDEX special_mark ON queen_special_receipts(mark_message_id)",
+    "CREATE INDEX special_note ON queen_special_receipts(note_id)",
+    "CREATE INDEX special_candidate ON queen_special_receipts(candidate_id)",
+    """CREATE TRIGGER special_changed_message AFTER UPDATE OF content,role,conversation_id,model ON messages
+       WHEN OLD.content IS NOT NEW.content OR OLD.role IS NOT NEW.role OR OLD.conversation_id IS NOT NEW.conversation_id OR OLD.model IS NOT NEW.model
+       BEGIN DELETE FROM queen_post WHERE id IN (SELECT post_id FROM queen_special_receipts WHERE event_message_id=OLD.id OR mark_message_id=OLD.id); END""",
+    """CREATE TRIGGER special_changed_note AFTER UPDATE OF version,text,kind,source_id ON memory_notes
+       BEGIN DELETE FROM queen_post WHERE id IN (SELECT post_id FROM queen_special_receipts WHERE note_id=OLD.id); END""",
+    """CREATE TRIGGER special_changed_experience AFTER UPDATE OF status,memory_id,note_version,superseded,closed ON experience_candidates
+       BEGIN DELETE FROM queen_post WHERE id IN (SELECT post_id FROM queen_special_receipts WHERE candidate_id=OLD.id); END""",
+    """CREATE TRIGGER special_missing_source AFTER DELETE ON experience_sources
+       WHEN OLD.message_id IN (SELECT mark_message_id FROM queen_special_receipts WHERE candidate_id=OLD.candidate_id)
+       BEGIN DELETE FROM queen_post WHERE id IN (SELECT post_id FROM queen_special_receipts WHERE candidate_id=OLD.candidate_id); END""",
+    """CREATE TRIGGER special_source_lost AFTER UPDATE OF candidate_id,note_id,event_message_id,mark_message_id ON queen_special_receipts
+       WHEN NEW.candidate_id IS NULL OR NEW.note_id IS NULL OR NEW.event_message_id IS NULL OR NEW.mark_message_id IS NULL
+       BEGIN DELETE FROM queen_post WHERE id=NEW.post_id; END""",
+)
+
 _REPLY_PREFIX=re.compile(r"Ответь на письмо Тэнмиюки №([1-9][0-9]{0,18}):(?:\r?\n|$)")
 _POSITIVE=lambda v:type(v) is int and 1<=v<=2**63-1
 
@@ -309,20 +353,59 @@ def tick(database,now=None):
     if old is not None and _period(moment)[0]<=old:return
     with database._write() as con:_step(con,moment)
 
+# The writer only receives a freshly accepted, explicit user nomination. No
+# sweep over old chats, no interpretation of applause or assistant claims.
+# Use a closed completed-achievement subset of the existing event recognizer;
+# walking the dog, testing an app, a plan or failure are not a milestone.
+_MILESTONE=re.compile(r"(?:(?:сегодня|вчера|наконец) )?(?:(?:я|мы) )?(?:(?:сегодня|вчера|наконец) )?"
+    r"(?:(?:закончил[аи]?|завершил[аи]?|дописал[аи]?|написал[аи]?) "
+    r"(?:(?:первую|вторую|новую|последнюю) )?(?:главу|сцену|книгу|отчет|проект|черновик)|"
+    r"сдал[аи]? (?:экзамен(?: по вождению)?|отчет|проект))")
+_SPECIAL_TEXT=(
+    "На полях летописи есть знак для таких дней. Не корона и не печать: просто точка там, где длинное дело наконец можно считать законченным. Ты сам отметил этот момент. Пусть у него будет своя строка.",
+    "Сегодня придворный писарь вполне обойдётся без длинной речи. Ты отметил важный итог; я оставлю для него чистую страницу. Не для следующего поручения. Для того, что уже сделано.",
+    "У королевских поздравлений дурная привычка: они длиннее самого повода. Моё будет коротким. Ты дошёл до результата и назвал его важным. С этим я тебя и поздравляю.",
+)
+def mark_achievement(con,e,secret=None,now=None):
+    """Same transaction as active-source acceptance; a day/source tombstone prevents reissues on undo."""
+    if e["detail"]!="moment" or e["kind"]!="event" or e["status"]!="pending" or not e["sourceValid"]:return
+    from experience import _MOMENT,_norm
+    from local_retrieval import _private
+    literal=_MOMENT.fullmatch(_norm(e["quote"]))
+    source=literal[1] if literal else _norm(e["priorQuote"] or "")
+    event=e["messageId"] if literal else e["priorMessageId"]
+    if not event or not _MILESTONE.fullmatch(source):return
+    # Deliberately keep mail body and subject free of chat text and titles.
+    row=con.execute("""SELECT n.id,c.title FROM experience_candidates x JOIN memory_notes n ON n.id=x.memory_id
+        AND n.version=x.note_version AND n.text=x.text AND n.source_id=x.cid JOIN conversations c ON c.id=x.cid
+        JOIN queen_post_schedule p ON p.id=1 AND p.special=1
+        WHERE x.id=? AND x.status='accepted' AND x.superseded=0 AND x.closed=0""",(e["experienceId"],)).fetchone()
+    if not row or any(_private(v,secret) for v in (row[1],e["quote"],source)):return
+    now=now or local_now()
+    day=now.date().isoformat()
+    created=con.execute("""INSERT OR IGNORE INTO queen_special_receipts(local_day,event_message_id,mark_message_id,note_id,candidate_id)
+        VALUES(?,?,?,?,?)""",(day,event,e["messageId"],row[0],e["experienceId"])).rowcount
+    if not created:return
+    prose="Хозяин,\n\n"+_SPECIAL_TEXT[now.date().toordinal()%len(_SPECIAL_TEXT)]+"\n\nТэнмиюка"
+    i=con.execute("""INSERT INTO queen_post(local_day,slot,created_utc,subject,body) VALUES(?,'special',?,?,?)""",
+        (day,now.astimezone(timezone.utc).isoformat(timespec='milliseconds'),"Печать на полях",prose)).lastrowid
+    con.execute("UPDATE queen_special_receipts SET post_id=? WHERE local_day=?",(i,day))
+
 def _pref(con):
-    m,e=con.execute('SELECT morning,evening FROM queen_post_schedule WHERE id=1').fetchone()
-    return dict(morning=bool(m),evening=bool(e),timezone='local',enabledSlots=[k for k,v in [('morning',m),('evening',e)] if v])
+    m,e,s=con.execute('SELECT morning,evening,special FROM queen_post_schedule WHERE id=1').fetchone()
+    return dict(morning=bool(m),evening=bool(e),special=bool(s),timezone='local',enabledSlots=[k for k,v in [('morning',m),('evening',e)] if v])
 
 _POST_COLS='id,slot,created_utc,subject,seen,favorite'
 def _local(row):
     i,slot,date,subject,seen,fav=row
-    return dict(origin='local-template',localLetterId=i,slot=slot,kind='personal' if slot=='morning' else 'reflection',
-                title='Утреннее письмо Тэнмиюки' if slot=='morning' else 'Вечернее размышление Тэнмиюки',
+    kind,title={'morning':('personal','Утреннее письмо Тэнмиюки'),'evening':('reflection','Вечернее размышление Тэнмиюки'),
+                'special':('special','Особое письмо Тэнмиюки')}[slot]
+    return dict(origin='local-template',localLetterId=i,slot=slot,kind=kind,title=title,
                 createdAt=date,subject=subject,read=bool(seen),favorite=bool(fav))
 
 def _post_route(database,route,body,safe,secret):
     if route=='queen-post-settings':
-        if set(body)-{'morning','evening'} or any(type(v) is not bool for v in body.values()):raise ChatError('Проверьте параметры расписания.')
+        if set(body)-{'morning','evening','special'} or any(type(v) is not bool for v in body.values()):raise ChatError('Проверьте параметры расписания.')
         if body:
             if safe:raise ChatError('Резервный режим доступен только для чтения.',403)
             with database._write() as con:

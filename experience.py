@@ -1131,6 +1131,9 @@ class Experience:
             status = entry["status"]
             if route == "experience-accept":
                 _accept(con,entry,body,secret)
+                if status=="pending" and entry["detail"]=="moment":
+                    from queen_letters import mark_achievement
+                    mark_achievement(con,entry,secret)
             elif route in ("experience-close","experience-reopen"):
                 _closure(con,entry,route=="experience-close")
             else:

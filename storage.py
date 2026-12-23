@@ -10,6 +10,7 @@ import sqlite3
 import sys
 from uuid import uuid4
 import queen_letters
+from world_research import WORLD_MIGRATION
 from growth_comparison import COMPARISON_MIGRATION
 from memory import MEMORY_MIGRATION
 from chat_drafts import DRAFT_MIGRATION
@@ -109,6 +110,25 @@ MIGRATIONS = (
     ),
     COMPARISON_MIGRATION,
     queen_letters.POST_MIGRATION,
+    queen_letters.SPECIAL_POST_MIGRATION,
+    WORLD_MIGRATION,
+    (
+        """CREATE TABLE world_dispatch(
+              digest TEXT PRIMARY KEY NOT NULL,request_id TEXT NOT NULL UNIQUE
+              REFERENCES chat_requests(request_id) ON DELETE CASCADE)""",
+        """CREATE TABLE world_receipts(
+              answer_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+              prompt_id INTEGER NOT NULL UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
+              cid TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+              dispatch_digest TEXT NOT NULL UNIQUE REFERENCES world_dispatch(digest) ON DELETE CASCADE,
+              provider TEXT NOT NULL,destination TEXT NOT NULL,query TEXT NOT NULL,sources_json TEXT NOT NULL,evidence TEXT NOT NULL,
+              source_count INTEGER NOT NULL,feedback TEXT NOT NULL DEFAULT 'unchecked'
+              CHECK(feedback IN ('unchecked','supported','incorrect','uncertain')),note TEXT NOT NULL DEFAULT '')""",
+        "CREATE INDEX world_receipts_chat ON world_receipts(cid,answer_id)",
+        """CREATE TRIGGER world_receipt_invalidated AFTER UPDATE OF content,model,role,conversation_id ON messages
+              WHEN NEW.content IS NOT OLD.content OR NEW.model IS NOT OLD.model OR NEW.role IS NOT OLD.role OR NEW.conversation_id IS NOT OLD.conversation_id
+              BEGIN DELETE FROM world_receipts WHERE answer_id=OLD.id OR prompt_id=OLD.id; END""",
+    ),
 )
 VERSION = len(MIGRATIONS)
 
@@ -167,6 +187,10 @@ class Database:
         db.execute("SELECT seq,answer_id,post_id FROM queen_mail_order LIMIT 0")
         db.execute("SELECT cid,message_id,offset_px FROM chat_positions LIMIT 0")
         db.execute("SELECT request_id,fingerprint,owner,status,answer_id,rejection_code FROM chat_requests LIMIT 0")
+        db.execute("SELECT local_day,event_message_id FROM queen_special_receipts LIMIT 0")
+        db.execute("SELECT id,version,record_json FROM world_sources LIMIT 0")
+        db.execute("SELECT digest,request_id FROM world_dispatch LIMIT 0")
+        db.execute("SELECT answer_id,prompt_id,cid,dispatch_digest,provider,destination,query,sources_json,evidence,feedback,note,source_count FROM world_receipts LIMIT 0")
         db.execute("SELECT id,version,kind,text,source_id,updated_utc FROM memory_notes LIMIT 0")
         db.execute("SELECT word,note_id FROM memory_words LIMIT 0")
         db.execute("SELECT slot,cid,rev,text,request_id,sent_text,updated_utc FROM chat_drafts LIMIT 0")
@@ -307,6 +331,58 @@ class Database:
                                ORDER BY id DESC LIMIT ?""", (cid, limit or -1)).fetchall()
             return [dict({"role": role, "content": content, "model": model}, **({"messageId": mid} if include_ids else {}), **({"createdAt": dt} if include_dates else {})) for role,content,model,mid,dt in reversed(rows)]
 
+    def model_input_messages(self,cid,limit=20):
+        """A previous source-assisted turn is a boundary, not permission to
+        re-send its website material to normal chat or reuse it as assistant advice."""
+        with self._connect() as con:
+            if not con.execute("SELECT 1 FROM conversations WHERE id=?",(cid,)).fetchone():raise KeyError(cid)
+            rows=con.execute("""SELECT role,content,model FROM messages WHERE conversation_id=? AND id>(
+                    SELECT coalesce(max(a.id),0) FROM world_dispatch w JOIN chat_requests r USING(request_id)
+                    JOIN messages a ON r.answer_id=a.id WHERE a.conversation_id=?)
+                    ORDER BY id DESC LIMIT ?""",(cid,cid,limit)).fetchall()
+        return [dict(role=role,content=text,model=model) for role,text,model in reversed(rows)]
+
+    @staticmethod
+    def _research_flags(con,cid,rows):
+        ids=[r['messageId'] for r in rows if r.get('role')=='assistant' and 'messageId' in r]
+        if ids:
+            byid={i:dict(sourceCount=n,provider=p) for i,n,p in con.execute(
+                'SELECT answer_id,source_count,provider FROM world_receipts WHERE cid=? AND answer_id IN ('+','.join('?'*len(ids))+')',(cid,*ids))}
+            for r in rows:
+                if r.get('messageId') in byid:r['worldResearch']=byid[r['messageId']]
+
+    def world_receipt(self,cid,mid,*,feedback=None,note='',secret=None):
+        """The exact frozen evidence that was sent; never look up current web
+        pages or promote the reader's verdict to externally established truth."""
+        with (self._write() if feedback is not None else self._connect()) as con:
+            row=con.execute("""SELECT r.dispatch_digest,r.provider,r.destination,r.query,r.evidence,r.sources_json,
+                  r.feedback,r.note,a.model,u.content,a.content FROM world_receipts r JOIN messages a ON a.id=r.answer_id
+                  AND a.conversation_id=r.cid JOIN messages u ON u.id=r.prompt_id AND u.conversation_id=r.cid
+                  JOIN world_dispatch w ON w.digest=r.dispatch_digest JOIN chat_requests c ON c.request_id=w.request_id
+                  AND c.answer_id=a.id AND c.status='complete' WHERE r.cid=? AND r.answer_id=?""",(cid,mid)).fetchone()
+            if not row or secret and any(secret in x for x in row[1:] if isinstance(x,str)):raise KeyError(mid)
+            digest,provider,destination,q,evidence,sources,old,old_note,model,question,_=row
+            if feedback is not None:
+                con.execute('UPDATE world_receipts SET feedback=?,note=? WHERE answer_id=? AND cid=?',(feedback,note,mid,cid))
+                old,old_note=feedback,note
+            items=json.loads(sources)
+            return dict(receipt=dict(conversationId=cid,messageId=mid,model=model,question=question,
+                provider=provider,destination=destination,query=q,sources=items,sourceIds=[x['id'] for x in items],
+                text=evidence,digest=digest,feedback=dict(status=old,note=old_note)))
+
+    def world_lessons(self,provider,model):
+        """Counts are user evaluations of entire answers, not ratings of each
+        cited source. Reopening or retracting a judgment immediately changes the view."""
+        with self._connect() as con:
+            counts=dict(con.execute("""SELECT w.feedback,count(*) FROM world_receipts w
+              JOIN messages m ON m.id=w.answer_id WHERE w.provider=? AND m.model=? AND w.feedback!='unchecked'
+              GROUP BY w.feedback""",(provider,model)))
+        n=sum(counts.values())
+        return dict(reviewed=n,counts={k:counts.get(k,0) for k in ('supported','incorrect','uncertain')},
+                    guidance=('В двух или более ответах с этим поиском и моделью вы отметили ошибку. Перед следующим ответом сопоставьте утверждение с независимым источником.'
+                        if counts.get('incorrect',0)>=2 else 'Есть отмеченная неопределённость. Проверьте первоисточник, прежде чем полагаться на вывод.'
+                        if counts.get('uncertain',0)>0 else ''),modelTrained=False)
+
     # The only stored bookmark fields are the foreign keys. Do not copy prose or
     # create any memory, feedback, vector, lesson or request on a bookmark tap.
     _SCENE_SOURCE = """ JOIN messages a ON a.id=h.answer_id AND a.conversation_id=h.cid AND a.role='assistant'
@@ -405,6 +481,7 @@ class Database:
             older = rows[0][0] if rows and db.execute("SELECT 1 FROM messages WHERE conversation_id=? AND id<? LIMIT 1",(cid,rows[0][0])).fetchone() else None
             newer = rows[-1][0] if rows and db.execute("SELECT 1 FROM messages WHERE conversation_id=? AND id>? LIMIT 1",(cid,rows[-1][0])).fetchone() else None
             entries=[dict(role=r,content=c,model=m,**({"messageId":i} if include_ids else {}),**({"createdAt":dt} if include_dates else {})) for i,r,c,m,dt in rows]
+            if include_ids:self._research_flags(db,cid,entries)
             if scene_marks and include_ids:self._scene_flags(db,cid,entries,secret)
             if letter_marks and include_ids:queen_letters.flags(db,cid,entries,secret)
             return {"messages":entries,"hasMore":older is not None,"nextBeforeId":older,"nextAfterId":newer}
@@ -421,6 +498,7 @@ class Database:
             def entry(row):
                 return {"messageId":row[0],"role":row[1],"content":row[2],"model":row[3],**({"createdAt":row[5]} if include_dates else {})}
             assistant=entry(rows[0])
+            self._research_flags(db,rows[0][4],[assistant])
             if scene_marks:self._scene_flags(db,rows[0][4],[assistant],secret)
             if letter_marks:queen_letters.flags(db,rows[0][4],[assistant],secret)
             return {"assistant":assistant,"user":entry(rows[1]),"previousId":rows[2][0] if len(rows)>2 else None}
@@ -452,12 +530,16 @@ class Database:
             row = db.execute("SELECT created_utc FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT 1", (cid,)).fetchone()
             return row[0] if row else None
 
-    def reserve_request(self, rid, fingerprint, owner):
+    def reserve_request(self, rid, fingerprint, owner, *,world_digest=None):
         """Only the transaction that creates this row may invoke the provider."""
         with self._write() as db:
-            return db.execute("""INSERT INTO chat_requests(request_id,fingerprint,owner,status)
+            inserted=db.execute("""INSERT INTO chat_requests(request_id,fingerprint,owner,status)
                 VALUES(?,?,?,'pending') ON CONFLICT(request_id) DO NOTHING""",
                 (rid, fingerprint, owner)).rowcount == 1
+            if inserted and world_digest:
+                if not db.execute("INSERT INTO world_dispatch(digest,request_id) VALUES(?,?) ON CONFLICT(digest) DO NOTHING",(world_digest,rid)).rowcount:
+                    raise ValueError("world-approval-already-used")
+            return inserted
 
     def request_record(self, rid):
         with self._connect() as db:
@@ -470,14 +552,20 @@ class Database:
             db.execute("""UPDATE chat_requests SET status='unknown',rejection_code=?
                           WHERE request_id=? AND owner=? AND status='pending'""", (rejection_code,rid,owner))
 
-    def append_turn(self, cid, text, answer, model, *, request_id=None, owner=None, secret=None, lesson_refs=(), letter_reply=None, comparison_profile=None):
+    def append_turn(self, cid, text, answer, model, *, request_id=None, owner=None, secret=None, lesson_refs=(), letter_reply=None, comparison_profile=None,world=None):
         now = utc_now()
         with self._write() as db:
             previous = None
             if cid:
                 row = db.execute("SELECT id,content,role FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT 1", (cid,)).fetchone()
                 if row and row[2] == "assistant":
-                    previous = (row[0], row[1])
+                    # Historical schema migration fixtures have no research
+                    # dispatch table; those earlier replies were ordinary chat.
+                    has_world = db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='world_dispatch'").fetchone()
+                    is_world = has_world and db.execute(
+                        "SELECT 1 FROM world_dispatch w JOIN chat_requests r USING(request_id) WHERE r.answer_id=?",(row[0],)).fetchone()
+                    if not is_world:
+                        previous = (row[0], row[1])
                 if not db.execute("UPDATE conversations SET updated_utc=? WHERE id=?", (now, cid)).rowcount:
                     raise KeyError("Unknown conversation")
             else:
@@ -486,56 +574,63 @@ class Database:
             insert = "INSERT INTO messages(conversation_id,role,content,model,created_utc) VALUES(?,?,?,?,?)"
             user_id = db.execute(insert, (cid, "user", text, model, now)).lastrowid
             answer_id = db.execute(insert, (cid, "assistant", answer, model, now)).lastrowid
-            # A local rule failure must not discard a successful provider result.
-            # Roll only suggestions back; keep the two original messages and durable request.
-            db.execute("SAVEPOINT experience_turn")
-            try:
-                record_turn(db, cid, user_id, answer_id, text, answer, previous, secret=secret)
-            except (ValueError, TypeError, sqlite3.Error) as exc:
-                db.execute("ROLLBACK TO experience_turn")
-                print("Local experience not recorded: " + type(exc).__name__, file=sys.stderr)
-            finally:
-                db.execute("RELEASE experience_turn")
-            # Track only explicitly attached, current lesson versions. Trial
-            # bookkeeping must not discard a successful response or cause retry.
-            db.execute("SAVEPOINT lesson_trial_turn")
-            try:
-                record_trials(db,cid,user_id,answer_id,text,answer,previous,lesson_refs=lesson_refs,secret=secret,comparison_profile=comparison_profile)
-            except (ValueError,TypeError,sqlite3.Error) as exc:
-                db.execute("ROLLBACK TO lesson_trial_turn")
-                print("Local lesson receipt not recorded: " + type(exc).__name__, file=sys.stderr)
-            finally:
-                db.execute("RELEASE lesson_trial_turn")
-            # Indexing is local and derived: failure cannot erase a model response.
-            db.execute("SAVEPOINT history_index_turn")
-            try:
-                index_pair(db, cid, user_id, answer_id, text, answer, secret=secret)
-            except (ValueError, TypeError, sqlite3.Error) as exc:
-                db.execute("ROLLBACK TO history_index_turn")
+            if world is not None:
+                if request_id is None:raise StorageError("Missing world request.")
+                db.execute("""INSERT INTO world_receipts(answer_id,prompt_id,cid,dispatch_digest,provider,destination,query,
+                            sources_json,evidence,source_count) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                            (answer_id,user_id,cid,world['digest'],world['provider'],world['destination'],world['query'],
+                             json.dumps(world['sources'],ensure_ascii=False),world['text'],len(world['sources'])))
+            else:
+                # A local rule failure must not discard a successful provider result.
+                # Roll only suggestions back; keep the two original messages and durable request.
+                db.execute("SAVEPOINT experience_turn")
                 try:
-                    mark_index_pending(db, user_id, answer_id)
-                except sqlite3.Error as repair_error:
-                    print("Local history repair not queued: " + type(repair_error).__name__, file=sys.stderr)
-                print("Local history not indexed: " + type(exc).__name__, file=sys.stderr)
-            finally:
-                db.execute("RELEASE history_index_turn")
-            # A checkpoint is derived from completed messages, not a second answer.
-            db.execute("SAVEPOINT scene_checkpoint_turn")
-            try:
-                record_checkpoint(db,cid,user_id,answer_id,text,answer,secret=secret)
-            except (ValueError,TypeError,sqlite3.Error) as exc:
-                db.execute("ROLLBACK TO scene_checkpoint_turn")
-                db.execute("DELETE FROM scene_checkpoints WHERE cid=?",(cid,))
-                print("Local scene checkpoint not recorded: " + type(exc).__name__, file=sys.stderr)
-            finally:
-                db.execute("RELEASE scene_checkpoint_turn")
+                    record_turn(db, cid, user_id, answer_id, text, answer, previous, secret=secret)
+                except (ValueError, TypeError, sqlite3.Error) as exc:
+                    db.execute("ROLLBACK TO experience_turn")
+                    print("Local experience not recorded: " + type(exc).__name__, file=sys.stderr)
+                finally:
+                    db.execute("RELEASE experience_turn")
+                # Track only explicitly attached, current lesson versions. Trial
+                # bookkeeping must not discard a successful response or cause retry.
+                db.execute("SAVEPOINT lesson_trial_turn")
+                try:
+                    record_trials(db,cid,user_id,answer_id,text,answer,previous,lesson_refs=lesson_refs,secret=secret,comparison_profile=comparison_profile)
+                except (ValueError,TypeError,sqlite3.Error) as exc:
+                    db.execute("ROLLBACK TO lesson_trial_turn")
+                    print("Local lesson receipt not recorded: " + type(exc).__name__, file=sys.stderr)
+                finally:
+                    db.execute("RELEASE lesson_trial_turn")
+                # Indexing is local and derived: failure cannot erase a model response.
+                db.execute("SAVEPOINT history_index_turn")
+                try:
+                    index_pair(db, cid, user_id, answer_id, text, answer, secret=secret)
+                except (ValueError, TypeError, sqlite3.Error) as exc:
+                    db.execute("ROLLBACK TO history_index_turn")
+                    try:
+                        mark_index_pending(db, user_id, answer_id)
+                    except sqlite3.Error as repair_error:
+                        print("Local history repair not queued: " + type(repair_error).__name__, file=sys.stderr)
+                    print("Local history not indexed: " + type(exc).__name__, file=sys.stderr)
+                finally:
+                    db.execute("RELEASE history_index_turn")
+                # A checkpoint is derived from completed messages, not a second answer.
+                db.execute("SAVEPOINT scene_checkpoint_turn")
+                try:
+                    record_checkpoint(db,cid,user_id,answer_id,text,answer,secret=secret)
+                except (ValueError,TypeError,sqlite3.Error) as exc:
+                    db.execute("ROLLBACK TO scene_checkpoint_turn")
+                    db.execute("DELETE FROM scene_checkpoints WHERE cid=?",(cid,))
+                    print("Local scene checkpoint not recorded: " + type(exc).__name__, file=sys.stderr)
+                finally:
+                    db.execute("RELEASE scene_checkpoint_turn")
             if request_id is not None:
                 if db.execute("""UPDATE chat_requests SET status='complete', answer_id=?
                     WHERE request_id=? AND owner=? AND status='pending'""",
                     (answer_id, request_id, owner)).rowcount != 1:
                     raise StorageError("Lost local request reservation.")
                 try:
-                    queen_letters.record(db,cid,user_id,answer_id,text,answer,secret=secret,reply=letter_reply)
+                    if world is None:queen_letters.record(db,cid,user_id,answer_id,text,answer,secret=secret,reply=letter_reply)
                 except (ValueError,TypeError,sqlite3.Error) as exc:
                     # Do not discard a committed literary answer over a reading badge.
                     print("Local letter not marked: " + type(exc).__name__, file=sys.stderr)

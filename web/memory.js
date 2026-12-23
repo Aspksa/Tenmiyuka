@@ -597,7 +597,7 @@
   function drawPersonalDevelopment(data,target){
     if(!data)return;
     const groups=[
-      ['diary','Летопись перемен'],['habits','Привычки из подтверждённых поправок'],
+      ['reflections','Дневник размышлений'],['diary','Летопись перемен'],['habits','Привычки из подтверждённых поправок'],
       ['comparisons','Прежнее и новое решение'],['arcs','Долгий путь королевы'],
       ['traditions','Традиции из совместных сцен'],['paths','Опыт, который меняет характер']
     ];
@@ -609,13 +609,14 @@
       group.append(elem('strong',title),elem('small','Только подтверждённые записи с основаниями.'));
       for(const row of rows){
         const card=growthCard(row.label,'',typeof row.detail==='string'?row.detail:'');
+        if(key==='reflections'&&typeof row.text==='string'){const reflection=elem('blockquote',row.text);reflection.className='soulWriting';card.append(reflection);}
         if(typeof row.before==='string'&&typeof row.after==='string'){
           const compare=elem('dl');compare.className='decisionFields';
           for(const [label,value] of [['Было',row.before],['Стало',row.after]])compare.append(elem('dt',label),elem('dd',value));
           card.append(compare);
         }
         if(typeof row.reason==='string'&&row.reason.trim()){
-          const why=elem('dl');why.className='decisionFields';why.append(elem('dt','Почему изменилась'),elem('dd',row.reason));card.append(why);
+          const why=elem('dl');why.className='decisionFields';why.append(elem('dt',key==='reflections'?'Основание':'Почему изменилась'),elem('dd',row.reason));card.append(why);
         }
         const chain=Array.isArray(row.steps)?row.steps:row.stages;
         if(Array.isArray(chain)){

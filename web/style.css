@@ -806,3 +806,57 @@ body>header::after{
   #messages .royalLetterBody[data-ink],#localLetterDialog .royalLetterBody{background:Canvas;color:CanvasText}
   #localLetterDialog .royalSignature,.mailFavoriteMark{color:CanvasText}
 }
+
+/* Quiet local research: one globe icon in the composer, one optional notebook. */
+#worldButton{color:#d5b17b;flex:none;margin-inline:2px}
+.worldSearching{display:flex;align-items:center;gap:12px;padding:8px 0;color:#e5c595;font-size:.81rem}
+.worldSearching[hidden]{display:none}
+.worldSeal{position:relative;display:grid;place-items:center;flex:none;width:36px;height:36px;border:1px solid #8e6d3d;border-radius:50%;color:#e9c88c;background:#c78d3111}
+.worldSeal svg{width:24px;height:24px;stroke-width:1.2}
+.worldSeal::before,.worldSeal::after{content:"";position:absolute;inset:-3px;border:1px solid #d5ad6155;border-radius:50%;border-top-color:#f1dbab;border-bottom-color:transparent;pointer-events:none}
+.worldSeal::after{inset:5px;border-right-color:#f1dbab;border-top-color:transparent}
+@media (prefers-reduced-motion:no-preference){.worldSeal::before{animation:worldOrbit 2.4s linear infinite}.worldSeal::after{animation:worldOrbit 3s linear infinite reverse}@keyframes worldOrbit{to{transform:rotate(360deg)}}}
+#worldDialog{width:min(94vw,700px);max-height:88dvh;overflow:auto;overscroll-behavior:contain;color:#e9dfd0;background:linear-gradient(134deg,#2c261e,#1b1a1b 65%);border:1px solid #665136;border-radius:18px;padding:clamp(15px,3vw,26px)}
+#worldDialog h2{color:#ecd3a5;display:flex;gap:9px;align-items:center;font:500 1.3rem/1.3 Georgia,serif}
+#worldDialog h2 svg{width:23px;height:23px}
+#worldDialog p{font-size:.84rem;line-height:1.55;overflow-wrap:anywhere}
+#worldDialog input,#worldDialog select{max-inline-size:100%;min-width:0}
+.worldSearchForm{display:grid;gap:9px}
+.worldSearchForm label{font-size:.81rem;color:#d0ba98}
+#worldConfig,#worldKnowledge{border-top:1px solid #78634555;padding-block:9px;margin-top:12px}
+#worldConfig summary,#worldKnowledge summary{cursor:pointer;color:#deb984}
+#worldEndpoint{flex:1}
+#worldPreview{border-inline-start:2px solid #b69455;padding:8px 10px;background:#d7ad6c0b;white-space:pre-wrap}
+#worldResults h3{font:500 1.15rem/1.4 Georgia,serif;color:#edcf9f;margin-bottom:4px}
+#worldSourceList,#worldSaved{display:grid;gap:0}
+.worldSource{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;padding:12px 0;border-top:1px solid #6b5b4555}
+.worldSource input{margin-top:5px;accent-color:#c1a06b}
+.worldSource strong,.worldSavedItem strong{display:block;color:#ecd1a3;font-size:.92rem;overflow-wrap:anywhere;line-height:1.4}
+.worldSource small,.worldSavedItem small{display:block;font-size:.74rem;line-height:1.45;color:#c5b7a3;overflow-wrap:anywhere}
+.worldSource p,.worldSavedItem p{white-space:pre-wrap;color:#ded5c7;margin:6px 0}
+.worldActions{justify-content:flex-end;flex-wrap:wrap;gap:8px;margin-block:12px}
+#worldGraph{display:block;width:100%;max-height:320px;background:radial-gradient(ellipse,#c99a3f10,transparent 65%);overflow:visible}
+#worldGraph line{stroke:#8e765173;stroke-width:1.5}
+#worldGraph circle{fill:#4b3b28;stroke:#ad8950;stroke-width:1.5}
+#worldGraph .sourceNode circle{fill:#303036;stroke:#aaadba}
+#worldGraph g:focus-visible circle,#worldGraph g.selected circle{stroke:#f5dc9b;stroke-width:3}
+#worldGraph text{fill:#e2c99e;font-size:12px;pointer-events:none}
+#worldGraph g{cursor:pointer}
+.worldSavedItem{border-top:1px solid #6b5b4555;padding:11px 0}
+.worldSavedItem .row{justify-content:flex-end;flex-wrap:wrap}
+@media(max-width:480px){#worldDialog{padding:14px}#worldButton{margin-inline:0}.worldActions button{flex:1}.worldSource strong{font-size:.88rem}}
+@media(forced-colors:active){.worldSeal,.worldSeal::after,.worldSeal::before{border-color:CanvasText;color:CanvasText;animation:none}#worldGraph line,#worldGraph circle{stroke:CanvasText}#worldGraph text{fill:CanvasText}}
+.worldReceipt{margin:8px 0 0;padding:5px 9px;border:1px solid #6f5637;border-radius:20px;color:#d9bd8f;font-size:.76rem;background:transparent}
+.worldReceiptDialog{width:min(94vw,640px);max-height:85dvh;overflow:auto;overscroll-behavior:contain;color:#e9dfd0;background:linear-gradient(134deg,#2c261e,#1b1a1b 65%);border:1px solid #665136;border-radius:16px;padding:clamp(15px,3vw,26px)}
+.worldReceiptDialog h2{color:#ecd3a5;font:500 1.15rem/1.35 Georgia,serif}
+.worldReceiptDialog textarea{width:100%;min-height:75px}
+#worldDialog a,.worldReceiptDialog a{display:inline-block;max-inline-size:100%;overflow-wrap:anywhere;white-space:normal;font-size:.81rem}
+#worldDialog .row>input{min-inline-size:0}
+#worldDialog .worldActions{min-inline-size:0}
+#worldDialog #worldEndpointSave{flex:none}
+.worldSavedItem.worldSelected{border-inline-start:2px solid #d5ab69;padding-inline-start:8px;background:#d5ab6909}
+.worldRead{display:block;color:#dbbf93;font-size:.81rem;padding:5px 8px;margin-block-start:5px;max-inline-size:100%;border:1px solid #6f5637;border-radius:8px}
+.worldSearchActions{justify-content:flex-end;flex-wrap:wrap}
+.worldSearchActions #worldSearch{flex:1}
+#worldSkip{color:#c4b8a5;background:transparent}
+@media(max-width:480px){#worldGraph text{font-size:19px}#worldGraph circle{r:14px}#worldGraph line{stroke-width:2px}}

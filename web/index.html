@@ -24,6 +24,7 @@
 <symbol id="down" viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></symbol>
 <symbol id="folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
 <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+<symbol id="worldIcon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18M5 7h14M5 17h14"/></symbol>
 <symbol id="settings" viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></symbol>
 </svg>
 <header><div class="brand"><svg aria-hidden="true"><use href="#fox"/></svg><div class="brandText"><span>Тэнмиюка</span><small>Tenmiyuka · 30 хвостов</small></div></div>
@@ -51,10 +52,12 @@
 <button type="button" class="jumpLatest" id="jumpLatest" hidden aria-label="К последнему ответу"><svg aria-hidden="true"><use href="#down"/></svg>К последнему ответу</button>
 <div id="readerStatus" role="status" hidden></div>
 <div id="notice" role="status" hidden></div>
+<div id="worldSearching" class="worldSearching" role="status" hidden><span class="worldSeal" aria-hidden="true"><svg><use href="#worldIcon"/></svg></span><span>Тэнмиюка изучает мир…</span></div>
 <div id="recoveryBar" class="row" hidden><button type="button" id="checkResult">Проверить результат</button><button type="button" id="releaseRequest" hidden>Закрыть отслеживание</button></div>
 <form id="sendForm">
 <textarea rows="2" id="text" maxlength="12000" placeholder="Напишите сообщение…" title="Черновик хранится на этом компьютере. Не вставляйте секреты." aria-label="Сообщение"></textarea>
 <div class="row"><button id="attach" type="button" title="Выбрать файлы проекта" aria-label="Выбрать файлы проекта"><svg><use href="#plus"/></svg><span id="attached">Файлы</span></button>
+<button type="button" id="worldButton" class="icon" aria-label="Познание мира" title="Поиск и знания" hidden><svg aria-hidden="true"><use href="#worldIcon"/></svg></button>
 <button type="button" id="activeModel" title="Модель" aria-label="Выбрать модель" hidden></button>
 <button id="send" class="primary icon" title="Отправить" aria-label="Отправить" disabled><svg><use href="#up"/></svg></button></div>
 </form>
@@ -96,7 +99,19 @@
 </aside>
 </main>
 <dialog id="history"><div class="row"><h2>История диалогов</h2><button id="closeHistory" class="icon" aria-label="Закрыть"><svg><use href="#close"/></svg></button></div><label class="historySearchLabel" for="historySearch">Поиск по переписке</label><input id="historySearch" type="search" maxlength="400" placeholder="Слова, тема или дата…" title="Например: вчера ремонт или с 2026-12-01 по 2026-12-07 ремонт" autocomplete="off"><p id="historySearchStatus" role="status" aria-live="polite"></p><details id="sceneMarks" hidden><summary>Избранные сцены</summary><p id="sceneMarksStatus" role="status"></p><div id="sceneMarksList"></div><button id="sceneMarksMore" type="button" hidden>Ещё сцены</button></details><div id="threads"></div></dialog>
-<dialog id="lettersDialog" aria-labelledby="lettersTitle"><div class="row"><h2 id="lettersTitle"><svg aria-hidden="true"><use href="#envelopeIcon"/></svg>Письма королевы</h2><button id="closeLetters" class="icon" aria-label="Закрыть письма"><svg><use href="#close"/></svg></button></div><p class="lettersIntro">Личные и официальные послания из вашей переписки.</p><details id="queenSchedule" hidden><summary>Расписание писем</summary><div class="queenScheduleSlots"><label><input id="queenMorning" type="checkbox" disabled> Утром · 09:00</label><label><input id="queenEvening" type="checkbox" disabled> Вечером · 17:00</label></div><p id="queenScheduleStatus" role="status">По времени компьютера. Письма создаются локально, без Cloud.ru.</p></details><div class="lettersFilter"><label for="lettersFilter">Показать</label><select id="lettersFilter"><option value="all">Все письма</option><option value="unread">Непрочитанные</option><option value="favorites">Избранные</option></select></div><p id="lettersListStatus" role="status"></p><div id="lettersList"></div><button id="lettersMore" type="button" hidden>Ещё письма</button></dialog>
+<dialog id="lettersDialog" aria-labelledby="lettersTitle"><div class="row"><h2 id="lettersTitle"><svg aria-hidden="true"><use href="#envelopeIcon"/></svg>Письма королевы</h2><button id="closeLetters" class="icon" aria-label="Закрыть письма"><svg><use href="#close"/></svg></button></div><p class="lettersIntro">Личные и официальные послания из вашей переписки.</p><details id="queenSchedule" hidden><summary>Расписание писем</summary><div class="queenScheduleSlots"><label><input id="queenMorning" type="checkbox" disabled> Утром · 09:00</label><label><input id="queenEvening" type="checkbox" disabled> Вечером · 17:00</label><label id="queenSpecialRow" hidden><input id="queenSpecial" type="checkbox" disabled> Особые события</label></div><p id="queenScheduleStatus" role="status">По времени компьютера. Письма создаются локально, без Cloud.ru.</p></details><div class="lettersFilter"><label for="lettersFilter">Показать</label><select id="lettersFilter"><option value="all">Все письма</option><option value="unread">Непрочитанные</option><option value="favorites">Избранные</option></select></div><p id="lettersListStatus" role="status"></p><div id="lettersList"></div><button id="lettersMore" type="button" hidden>Ещё письма</button></dialog>
+<dialog id="worldDialog" aria-labelledby="worldTitle">
+<div class="row"><h2 id="worldTitle"><svg aria-hidden="true"><use href="#worldIcon"/></svg>Познание мира</h2><button id="worldClose" class="icon" type="button" aria-label="Закрыть поиск"><svg><use href="#close"/></svg></button></div>
+<p class="worldIntro">Поисковику отправляется только показанный публичный запрос. Переписка остаётся на ПК.</p>
+<div class="worldSearchForm">
+<label for="worldQuery">Что исследуем?</label><input id="worldQuery" maxlength="200" type="search" placeholder="Например: как работает северное сияние" autocomplete="off">
+<label for="worldProvider">Источник поиска</label><select id="worldProvider"><option value="wiki-ru">Энциклопедия · русский</option><option value="wiki-en">Энциклопедия · английский</option><option value="searxng" disabled>Общий веб-поиск · SearXNG</option></select>
+<details id="worldConfig"><summary>Подключить общий веб-поиск</summary><p>Укажи адрес своего SearXNG с поддержкой JSON. Без него доступна только энциклопедия.</p><label for="worldEndpoint">Адрес поиска</label><div class="row"><input id="worldEndpoint" type="url" placeholder="https://…/search" autocomplete="off" maxlength="600"><button type="button" id="worldEndpointSave">Сохранить</button></div></details>
+<p id="worldPreview" hidden></p><div class="row worldSearchActions"><button id="worldSearch" class="primary" type="button">Проверить запрос</button><button id="worldSkip" type="button" hidden>Без поиска</button></div>
+</div>
+<p id="worldStatus" role="status"></p><div id="worldResults" hidden><h3>Источники</h3><p id="worldComparison"></p><div id="worldSourceList"></div><div class="row worldActions"><button type="button" id="worldSave">Сохранить знания</button><button type="button" id="worldAnswer" class="primary">Ответить по источникам</button></div></div>
+<details id="worldKnowledge"><summary>Граф и память знаний</summary><p>Связи показывают происхождение сведений, а не доказанный факт.</p><svg id="worldGraph" viewBox="0 0 640 300" role="img" aria-label="Граф источников знаний"></svg><p id="worldGraphInfo" aria-live="polite"></p><div id="worldSaved"></div></details>
+</dialog>
 <dialog id="recallDialog" aria-labelledby="recallTitle" aria-describedby="recallSummary">
 <h2 id="recallTitle">Что отправится в Cloud.ru</h2>
 <p id="recallSummary"></p>
