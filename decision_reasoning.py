@@ -6,10 +6,11 @@ This isn't an evaluator of the model's hidden reasoning or external truth.
 from __future__ import annotations
 from dataclasses import dataclass
 import re
+from reasoning_frames import interpret
 
 KINDS=frozenset(('compare','verify','update','plan','uncertain'))
 _LIT=re.compile(r'[`«»“”"<>]|^\s*>',re.M)
-_LEADS=('сравни ', 'что выбрать','поправка:', 'новое условие:', 'а почему именно так','а если срок важнее','а если цена важнее', 'что потеряю, если выберу',
+_LEADS=('сопоставь ','сравнй ','срани ','сравни-ка ','помоги выбрать','уточню:', 'исправление:', 'сравни ', 'что выбрать','поправка:', 'новое условие:', 'а почему именно так','а если срок важнее','а если цена важнее', 'что потеряю, если выберу',
         'если ', 'правило:', 'наблюдение:', 'до изменения:', 'цель:', 'тогда:')
 _DEPTH={'коротко':'Ответь одним выводом с существенной оговоркой.',
         'по шагам':'Дай краткие проверяемые основания и итог, без внутреннего монолога.'}
@@ -25,11 +26,20 @@ def _parts(text):
     s=text.casefold().replace('ё','е').strip()
     if not s.startswith(_LEADS):return []
     parts=[' '.join(x.split()) for x in re.split(r'(?<!\d)\.(?:\s+|$)|(?<=\d)\.(?=\s+|$)|[;\n]+',s) if x.strip()]
-    return parts if 1<=len(parts)<=12 else []
+    if not 1<=len(parts)<=12:return []
+    # Only repair control words in their grammatical slots. No edit distance
+    # search in titles, values, names or filenames; the model gets raw input.
+    parts[0]=re.sub(r'^(?:сопоставь|сравнй|срани|сравни-ка) (?=(?:вариант|два |[аa] и [бb]))','сравни ',parts[0])
+    parts[0]=re.sub(r'^помоги выбрать(?=[: ,])','что выбрать',parts[0])
+    parts[0]=re.sub(r'^(?:уточню|исправление): (?=(?:вариант )?[абab]\s*[:—-]|(?:теперь )?приоритет)','поправка: ',parts[0])
+    for i,clause in enumerate(parts):
+        m=re.fullmatch(r'(?:приоритет|приоритт|главное|важнее|для меня важнее)\s*[:—-]?\s*(стоимость|бюджет|дешевле|скорость|быстрее|срок доставки|цена|срок)',clause)
+        if m:parts[i]='приоритет: '+('цена' if m[1] in {'стоимость','бюджет','дешевле','цена'} else 'срок')
+    return parts
 
 # Exact currency + duration units. Bare numbers, currencies other than RUB,
 # upper bounds, ranges, priorities without an explicit request: never ranked.
-_METRIC=r'(?:(?:цена\s*[:=]?\s*)?([0-9]{1,8})(?:[,.]([0-9]{1,2}))?\s*(?:₽|руб\.?|рублей|рубля|рубль)|(?:срок\s*[:=]?\s*)?([0-9]{1,5})\s*(?:дней|дня|день))'
+_METRIC=r'(?:(?:(?:цена|стоимость)\s*[:=]?\s*)?([0-9]{1,8})(?:[,.]([0-9]{1,2}))?\s*(?:₽|руб\.?|рублей|рубля|рубль)|(?:(?:срок|доставка)\s*[:=]?\s*)?([0-9]{1,5})\s*(?:дней|дня|день))'
 _OPTION=re.compile(r'(?:вариант )?([абab])\s*:\s*('+_METRIC+r')(?:\s*[,и]\s*('+_METRIC+r'))?')
 _ONE=re.compile(_METRIC)
 _PRI=re.compile(r'(?:приоритет|главное|важнее)\s*[:—-]?\s*(цена|срок)')
@@ -217,6 +227,11 @@ def _logic(parts):
     if (goal[0],not goal[1]) in closure:
         return Check('verify','При заявленных посылках следует отрицание проверяемого утверждения. Назови конкретную посылку; это условный вывод, а не проверка реального мира.')
     if supposed:return Check('uncertain','Для вывода по явным правилам недостаточно подтверждённых в примере посылок. Гипотезу можно рассмотреть условно, но не подставлять как установленный факт.')
+    # In a broken chain identify precisely which written premise lacks a bridge.
+    # Only expose ordinal labels (the raw propositions stay in the user's data).
+    for pos,(source,target) in enumerate(rules,1):
+        if target==goal and source not in closure and (source[0],not source[1]) not in closure:
+            return Check('uncertain',f'Для вывода не хватает основания условия №{pos}. Покажи конкретный незаполненный переход в словах автора: какую предпосылку надо подтвердить. Не добавляй недостающее правило как факт.')
     return Check('uncertain','Запрошенный вывод не следует из прямого применения данных условий. Не обращай условие задом наперёд и не объявляй недоказанное ложным; уточни, какая посылка нужна.')
 
 _FIELD=re.compile(r'(до изменения|после изменения|еще изменилось|наблюдение|гипотеза|цель|уже сделано|не хватает|тогда|сейчас): ([^:;!?]{2,160})')
@@ -247,10 +262,13 @@ def _fields(parts,memory):
 
 def check(text,history=(),*,memory_attached=False):
     parts=_parts(text)
-    if not parts:return None
+    if not parts:
+        frame=interpret(text,history)
+        return Check(frame[0],_PREFIX+frame[1]) if frame else None
     depth=_DEPTH.get(parts[-1],'')
     if depth:parts=parts[:-1]
     if not parts:return None
     matrix=_matrix(parts)
     result=_compare(matrix) if matrix else (_follow(parts,history) or _logic(parts) or _fields(parts,memory_attached is True))
+    if result is None and (frame:=interpret(text,history)):result=Check(*frame)
     return Check(result.kind,_PREFIX+result.hint+(' '+depth if depth else '')) if result else None

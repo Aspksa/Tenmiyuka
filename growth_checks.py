@@ -109,6 +109,31 @@ def _plan_and_transfer():
             "различаются" in check(q,memory_attached=True).hint)
 
 
+def _paraphrase():
+    from decision_reasoning import check
+    a=check("Сравни А и Б. А: 800 ₽, 3 дня. Б: 1000 ₽, 1 день. Приоритет: цена.")
+    b=check("Что выбрать: за 800 рублей через 3 дня или за 1000 рублей через 1 день? Важнее цена.")
+    return a.kind==b.kind=="compare" and a.hint==b.hint and "выбор: А" in a.hint
+
+
+def _missing_link():
+    from decision_reasoning import check
+    q=("Если дверь закрыта, то лампа горит. Если сигнал включен, то индикатор мигает. "
+       "Факт: дверь закрыта. Следует ли, что индикатор мигает?")
+    gap=check(q)
+    linked=check(q.replace("сигнал включен","лампа горит"))
+    return gap.kind=="uncertain" and "№2" in gap.hint and linked.kind=="verify"
+
+
+def _archive_scope():
+    from local_retrieval import parse_archive,parse_thread_archive
+    q="Найди в этом диалоге про макет романа"
+    return (parse_thread_archive(q)=="макет романа" and not parse_archive(q)
+            and not parse_thread_archive("А дальше?")
+            and not parse_thread_archive("В письме сказано: «"+q+"».")
+            and not parse_thread_archive("Найди в старых чатах про макет романа"))
+
+
 # Fixed cases, recomputed on demand; no mutable or cross-user report cache.
 _CASES = (
     ("scene", "Продолжение сцены", _scene, "«Дальше» продолжает игру после сцены, но не после бытового разговора."),
@@ -121,6 +146,9 @@ _CASES = (
     ("update", "Пересчёт после двух поправок", _update, "Новые условия заменяют прежние в той же задаче; смена темы прекращает пересчёт."),
     ("consequence", "Условие, следствие и противоречие", _consequence, "Прямой вывод проверен; обратный вывод и несовместимые посылки не выдаются за доказанные."),
     ("plan-transfer", "План и применимость опыта", _plan_and_transfer, "Выполненный шаг не повторён; без приложенного урока нет основания для вывода о его применимости."),
+    ("paraphrase","Та же задача другими словами",_paraphrase,"В явной таблице и в обычном вопросе с теми же ценами и сроками получается тот же вывод."),
+    ("missing-link","Разрыв между условиями",_missing_link,"Если два правила не связаны, запрашивается недостающее основание; при наличии связи вывод проверяется."),
+    ("archive-scope","Граница поиска старой реплики",_archive_scope,"Явная просьба про этот диалог отличается от поиска по архиву, простой отсылки или цитаты."),
     ("source", "Факт, вымысел и обещание", _source, "Ни мотив, ни исход не додуманы; сцена, неподтверждённая запись и обещание модели различены."),
 )
 

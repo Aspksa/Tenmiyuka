@@ -717,3 +717,8 @@ body>header::after{
 #messages .messageDetails>.reasoningReceipt{display:block;color:#dbbf93;font-size:.75rem;line-height:1.5;overflow-wrap:anywhere}
 @media (max-width:780px){#memoryGraph .growthSource{min-block-size:44px}}
 @media (forced-colors:active){#memoryLedger .labComparison{border-color:GrayText}#messages .messageDetails>.reasoningReceipt{color:CanvasText}}
+
+/* A compact evidence list, not a leaderboard. */
+#memoryLedger .modelComparisonRow{border-inline-start:1px solid #80613d77;padding-inline-start:9px;margin-block:8px;min-inline-size:0;overflow-wrap:anywhere}
+#memoryLedger .modelComparisonRow>.soulSources{margin-block:3px}
+@media (forced-colors:active){#memoryLedger .modelComparisonRow{border-color:GrayText}}

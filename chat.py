@@ -15,6 +15,7 @@ from memory import Memory
 from chat_drafts import draft_route
 import queen_letters
 import decision_reasoning
+from growth_comparison import plain_profile
 from persona import SYSTEM_PROMPT
 from persona_reply import review_reply
 from dialogue_context import context_hint
@@ -27,9 +28,9 @@ from lesson_review import trial_view, evolution_view
 from persistent_vectors import status as vector_status, build_step as vector_build_step
 from experience import Experience
 from conversation_recall import Recall
-from local_retrieval import model_history, parse_archive, _private
+from local_retrieval import model_history, parse_archive, parse_thread_archive, _private
 
-FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py", "scene_checkpoints.py", "semantic_embeddings.py", "memory_graph.py", "persistent_vectors.py", "memory_ledger.py", "scene_threads.py", "lesson_review.py", "growth_profile.py", "growth_timeline.py", "growth_checks.py", "growth_lab.py", "growth_priorities.py", "queen_biography.py", "queen_letters.py", "decision_reasoning.py", "soul_development.py", "web/index.html",
+FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py", "scene_checkpoints.py", "semantic_embeddings.py", "memory_graph.py", "persistent_vectors.py", "memory_ledger.py", "scene_threads.py", "lesson_review.py", "growth_profile.py", "growth_timeline.py", "growth_checks.py", "growth_lab.py", "growth_priorities.py", "queen_biography.py", "queen_letters.py", "decision_reasoning.py", "reasoning_frames.py", "growth_comparison.py", "soul_development.py", "web/index.html",
          "web/chat.js", "web/style.css", "Tenmiyuka.bat", "bootstrap/launch.ps1",
          "bootstrap/rescue.ps1", "bootstrap/runtime.ps1", "bootstrap/guard.ps1",
          "bootstrap/deps.py", "tools/build_recovery.py", "package.json", "package-lock.json",
@@ -479,10 +480,10 @@ class Chat:
             extra.append("Состояние Tenmiyuka: " + json.dumps(details, ensure_ascii=False))
         for name in names:
             extra.append(f"Исходный файл {name}:\n" + self.source(name))
-        memory_context = self.memory.context(body.get("memory", []), confirmed=body.get("memoryConfirmed") is True)
+        memory_context = self.memory.context(body.get("memory", []), confirmed=body.get("memoryConfirmed") is True,current_text=text)
         if memory_context:
             extra.append(memory_context)
-        previous_context = self.recall.context(body.get("recall", []), cid, body.get("recallConfirmed") is True, secret=key)
+        previous_context = self.recall.context(body.get("recall", []), cid, body.get("recallConfirmed") is True, secret=key,query=text,model=model,offsetMinutes=body.get("offsetMinutes",0))
         if previous_context:
             extra.append(previous_context)
         checkpoint = self.checkpoints.context(body.get("checkpoint"),cid,confirmed=body.get("checkpointConfirmed") is True,text=text)
@@ -513,7 +514,7 @@ class Chat:
         hint = context_hint(text, history, daypart=daypart, resumed=resumed)
         if hint:
             messages[0]["content"] += "\n\n" + hint
-        if not (memory_context or previous_context or checkpoint or attached_letter) and parse_archive(text):
+        if not (memory_context or previous_context or checkpoint or attached_letter) and (parse_archive(text) or parse_thread_archive(text)):
             messages[0]["content"]+=("\n\nОтдельный подтверждённый фрагмент из архива или локальной памяти к этому запросу не приложен. "
                                      "Опирайся на видимую переписку и явно переданные материалы; не выдавай догадку за воспоминание. "
                                      "Не заявляй, что всё было обыскано или в архиве ничего нет.")
@@ -550,6 +551,7 @@ class Chat:
             answer = review_reply(text, raw, history)
             with self.activity_lock:
                 cid = self.db.append_turn(cid, text, answer, model, request_id=rid, owner=self.owner, secret=key,
+                                          comparison_profile=plain_profile(messages,text) if not cid and not extra and not attached_letter else None,
                                           lesson_refs=body.get("memory", []) if body.get("memoryConfirmed") is True else (),
                                           letter_reply=attached_letter["source"] if attached_letter else None)
                 self.active_cid=cid

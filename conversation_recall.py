@@ -13,8 +13,8 @@ import semantic_embeddings as embeddings
 import persistent_vectors as persistent
 
 from cloudru import ChatError
-from memory import _ID, _SELECT as NOTES, _entry, _terms
-from local_retrieval import _private, words_for, aggregate, term_key, fiction_text, texts_fictional, parse_archive, archive_window
+from memory import _ID, _SELECT as NOTES, _entry, _terms, current_statement_slot, contradicts_slot
+from local_retrieval import _private, words_for, aggregate, term_key, fiction_text, texts_fictional, parse_archive, parse_thread_archive, archive_window
 
 
 def _now():
@@ -186,7 +186,7 @@ def _time(stamp):
         return None
 
 
-def _render(row, cid, secret, fiction=False):
+def _render(row, cid, secret, fiction=False, *, same_thread=False):
     if not row:
         return None
     scid, uid, aid, title, user, answer, us, ans = row
@@ -196,7 +196,11 @@ def _render(row, cid, secret, fiction=False):
         return None
     time_label = _time(ans).strftime("%Y-%m-%d %H:%M UTC")
     label = "Цитата вымышленной сцены" if fiction or texts_fictional(user, answer) else "Фрагмент прошлого диалога"
-    text = (f"{label} «{title}» · {time_label}\n"
+    # An automatic title may be taken from a different model's first turn.
+    # No title quotation is needed to identify the currently open thread.
+    heading=(("Цитата вымышленной сцены из этого диалога" if label.startswith("Цитата") else
+              "Старый фрагмент этого диалога") if same_thread else f"{label} «{title}»")
+    text = (f"{heading} · {time_label}\n"
             f"Пользователь: {user}\nТэнмиюка: {answer}")
     # Bind source, destination, timestamps, both raw contents and their exact display.
     wire = json.dumps([*row,cid,text],ensure_ascii=True,separators=(",",":"))
@@ -439,7 +443,7 @@ def _local_turn(row,fictional,secret,words,chunk=None):
                    f"Пользователь: {_excerpt(user,words,anchor=offsets.get(1))}\nТэнмиюка: {_excerpt(answer,words,anchor=offsets.get(2))}"}
 
 
-def _find_pairs(con,query,cid,zone,secret,local,root=None):
+def _find_pairs(con,query,cid,zone,secret,local,root=None,*,current_model=None):
     window,subject,oldest=archive_window(query,_now().astimezone(zone).date())
     if window is False:
         return [],False
@@ -457,7 +461,17 @@ def _find_pairs(con,query,cid,zone,secret,local,root=None):
         pre=""
         sql="SELECT h.answer_id,h.fiction,0 AS hits,0 AS direct FROM history_pair_index h "
     sql+="JOIN messages a ON a.id=h.answer_id WHERE 1=1 "
-    if not local and cid:
+    if current_model is not None:
+        # Exclude the last ten pairs of THIS model even when other models were
+        # interleaved. Require the exact model of both halves of the stored pair.
+        # This is deliberately stricter than the normal adjacent context budget.
+        sql+=""" AND h.cid=? AND a.model=?
+               AND EXISTS(SELECT 1 FROM messages u WHERE u.id=h.user_id AND u.role='user'
+                          AND u.conversation_id=h.cid AND u.model=?)
+               AND h.answer_id<(SELECT m.id FROM messages m WHERE m.conversation_id=?
+                    AND m.role='assistant' AND m.model=? ORDER BY m.id DESC LIMIT 1 OFFSET 9) """
+        args.extend([cid,current_model,current_model,cid,current_model])
+    elif not local and cid:
         sql+=" AND h.cid<>? "
         args.append(cid)
     if window:
@@ -482,16 +496,25 @@ def _find_pairs(con,query,cid,zone,secret,local,root=None):
     keys=con.execute(pre+sql+" ORDER BY "+order+" LIMIT 48",args)
     result=[]
     maximum=10 if local else 1
+    first_score=None
     for aid,fictional,hits,direct in keys:
         row=con.execute(_PAIR+" AND a.id=?",(aid,)).fetchone()
-        turn=(_local_turn(row,fictional,secret,{w for w,_,_ in wanted}) if local else _render(row,cid,secret,fictional))
+        turn=(_local_turn(row,fictional,secret,{w for w,_,_ in wanted}) if local else _render(row,cid,secret,fictional,same_thread=current_model is not None))
         if not turn: continue
-        if len(result)==maximum: return result,True
+        if current_model is not None and (not row or bool(fictional)!=bool(wants_fiction(subject))
+                or (not fictional and texts_fictional(row[4],row[5]))):
+            continue
+        if len(result)==maximum:
+            # Equal-strength different episodes are ambiguous in this mode.
+            # The user can narrow the topic/date or use the local history view.
+            if current_model is not None and (hits,direct)==first_score:return [],True
+            return result,True
+        first_score=(hits,direct)
         turn["localDate"]=_time(row[-1]).astimezone(zone).date().isoformat()
         turn["matchType"]="date" if not wanted else ("lexical" if direct==hits else "related")
         turn["sourceType"]="scene" if fictional else "conversation"
         result.append(turn)
-    if window is None and not oldest and len(result)<maximum and _semantic_allowed(root,subject,secret):
+    if current_model is None and window is None and not oldest and len(result)<maximum and _semantic_allowed(root,subject,secret):
         exclude={r["assistantId"] for r in result}
         fictional=int(wants_fiction(subject))
         stored=persistent.search(con,root,"pair",subject,[fictional],exclude_cid=cid if not local else "",short=not local)
@@ -533,6 +556,58 @@ def _find_pairs(con,query,cid,zone,secret,local,root=None):
     return result,False
 
 
+def _old_in_thread(con,text,cid,model,offset,secret):
+    from cloudru import valid_model_id
+    if not cid or not valid_model_id(model) or not isinstance(text,str) or _private(text,secret):
+        return None
+    if type(offset) is not int or not -840<=offset<=840:return None
+    query=parse_thread_archive(text)
+    if not query or re.search(r"\bили\b",query):return None
+    zone=timezone(timedelta(minutes=offset))
+    turns,_=_find_pairs(con,query,cid,zone,secret,False,current_model=model)
+    if not turns:return None
+    turn=turns[0]
+    # The additional binding prevents reuse after changing question, selected
+    # model or local date interpretation; the underlying digest includes the
+    # exact source/destination, title, raw messages, timestamps and rendering.
+    wire=json.dumps(["older-current-v1",turn["digest"],text.strip(),model,offset],ensure_ascii=True,separators=(",",":"))
+    return dict(turn,scope="older-current",digest=hashlib.sha256(wire.encode("ascii")).hexdigest())
+
+
+def _current_conflicts(con,text,slot,secret,ordinary):
+    # Source-reviewed slot conflicts, plus direct manual notes surfaced by
+    # literal/semantic search. Full send validation does not depend on this cap.
+    candidates=list(ordinary)
+    # Look up shared slot vocabulary through existing postings, not a scan of
+    # every accepted experience on every statement. Also covers directly saved
+    # notes when opposing values ("кратко"/"подробно") share no literal terms.
+    slotname=slot[0]
+    anchors={
+        "length":"ответы кратко коротко подробно","theme":"тема",
+        "humor":"шутишь","address-frequency":"хозяином обращайся",
+        "question-frequency":"вопросы вопросом","repetition":"повторяй",
+        "question-count":"вопрос","register":"официоза","question-repeat":"вопрос",
+        "disagreement":"согласна",
+    }.get(slotname,"")
+    if slotname.startswith("project-launcher:"):anchors="файл запуска запускной"
+    elif slotname.startswith(("personal-attitude:","discussion-subject:")):
+        anchors=text+" "+slotname.partition(":")[2]
+    terms=_terms(anchors)[:24]
+    if terms:
+        marks=",".join("?" for _ in terms)
+        rows=con.execute(NOTES+" WHERE n.id IN (SELECT w.note_id FROM memory_words w WHERE w.word IN ("+
+                         marks+")) AND "+persistent._ACTIVE+" ORDER BY n.updated_utc DESC,n.id LIMIT 48",terms)
+        seen={item["memoryId"] for item in candidates}
+        candidates.extend(_entry(row) for row in rows if row[0] not in seen)
+    found=[]
+    for item in candidates:
+        if (contradicts_slot(slot,item["text"]) and not _private(item["text"],secret)
+                and not _private(item.get("sourceTitle") or "",secret)):
+            found.append({k:item.get(k) for k in ("memoryId","version","text","sourceId","sourceTitle")})
+            if len(found)==4:break
+    return found
+
+
 def _cid(cid):
     if not isinstance(cid,str) or (cid and not _ID.fullmatch(cid)):
         raise ChatError("Некорректный текущий диалог.")
@@ -564,6 +639,10 @@ class Recall:
             if cue in ("open","shared","jokes","expressions","scenes","story-traditions","decisions","decision-results") or cue in _SOCIAL_FILTERS:
                 result["memories"] = _reviewed_notes(con,cue,secret)
                 return result
+            if parse_thread_archive(text):
+                turn=_old_in_thread(con,text,cid,model,offsetMinutes,secret)
+                if turn:result["turns"].append(turn)
+                return result
             archive = parse_archive(text)
             if archive:
                 result["turns"],_ = _find_pairs(con,archive,cid,zone,secret,False,self.db.path.parent.parent)
@@ -574,6 +653,11 @@ class Recall:
                 suggestion=None if explicit else _situated_lesson(con,text,model,secret)
                 if suggestion:
                     ordinary=[suggestion]+[r for r in ordinary if r["memoryId"]!=suggestion["memoryId"]]
+                slot=current_statement_slot(text)
+                if slot:
+                    conflicts=_current_conflicts(con,text,slot,secret,ordinary)
+                    if conflicts:result["conflicts"]=conflicts
+                    ordinary=[r for r in ordinary if not contradicts_slot(slot,r["text"])]
                 result["memories"]=ordinary[:3]
                 return result
             args = [cid]
@@ -605,7 +689,7 @@ class Recall:
             turns,more=_find_pairs(con,query.strip(),"",timezone(timedelta(minutes=offsetMinutes)),secret,True,self.db.path.parent.parent)
         return {"turns":turns,"more":more,"status":"found" if turns else "not-found"}
 
-    def context(self, refs, cid="", confirmed=False, secret=None):
+    def context(self, refs, cid="", confirmed=False, secret=None, *,query=None,model=None,offsetMinutes=0):
         _cid(cid)
         if not isinstance(refs,list) or len(refs)>1:
             raise ChatError("Можно выбрать один фрагмент прошлого диалога.")
@@ -617,14 +701,20 @@ class Recall:
         if not isinstance(ref,dict):
             raise ChatError("Некорректный отрывок.")
         scid, uid, aid, digest = (ref.get(k) for k in ("conversationId","userId","assistantId","digest"))
-        if (not isinstance(scid,str) or not _ID.fullmatch(scid) or scid==cid
+        if (not isinstance(scid,str) or not _ID.fullmatch(scid)
                 or not all(type(i) is int and 0<i<=2**53-1 for i in (uid,aid))
                 or not isinstance(digest,str) or not re.fullmatch("[0-9a-f]{64}",digest)):
             raise ChatError("Некорректная ссылка на отрывок.")
         with self.db._connect() as con:
             con.execute("BEGIN")
-            row = con.execute(_PAIR+" AND a.conversation_id=? AND u.id=? AND a.id=?", (scid,uid,aid)).fetchone()
-            current = _render(row,cid,secret,_fiction_index(con,aid) if row else False)
+            if scid==cid:
+                current=_old_in_thread(con,query,cid,model,offsetMinutes,secret)
+                if current and (current["userId"]!=uid or current["assistantId"]!=aid):current=None
+            elif parse_thread_archive(query):
+                current=None  # an explicitly current-thread lookup cannot attach a different chat
+            else:
+                row = con.execute(_PAIR+" AND a.conversation_id=? AND u.id=? AND a.id=?", (scid,uid,aid)).fetchone()
+                current = _render(row,cid,secret,_fiction_index(con,aid) if row else False)
         if not current or not hmac.compare_digest(current["digest"],digest):
             raise ChatError(_REPAIR,409)
         return current["text"]

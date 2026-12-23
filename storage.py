@@ -10,6 +10,7 @@ import sqlite3
 import sys
 from uuid import uuid4
 import queen_letters
+from growth_comparison import COMPARISON_MIGRATION
 from memory import MEMORY_MIGRATION
 from chat_drafts import DRAFT_MIGRATION
 from experience import EXPERIENCE_MIGRATION, GROWTH_MIGRATION, record_turn
@@ -106,6 +107,7 @@ MIGRATIONS = (
             WHEN OLD.conversation_id IS NOT NEW.conversation_id
             BEGIN DELETE FROM chat_positions WHERE message_id=OLD.id; END""",
     ),
+    COMPARISON_MIGRATION,
 )
 VERSION = len(MIGRATIONS)
 
@@ -178,6 +180,7 @@ class Database:
         db.execute("SELECT note_id,version,candidate_id,accepted_utc FROM character_revisions LIMIT 0")
         db.execute("SELECT note_id,version,prompt_id,answer_id,single_ref,format_check,feedback_id,rating,outcome FROM lesson_trials LIMIT 0")
         db.execute("SELECT answer_id,prompt_id,cid,model,unselected,form,feedback_id,rating,outcome FROM reflection_turns LIMIT 0")
+        db.execute("SELECT answer_id,system_profile FROM comparison_receipts LIMIT 0")
         db.execute("SELECT candidate_id,evidence_id,prompt_id,answer_id,correction_id FROM habit_basis LIMIT 0")
         row = db.execute("SELECT launches,created_utc,last_launch_utc FROM app_state WHERE id=1").fetchone()
         if row is None:
@@ -463,7 +466,7 @@ class Database:
             db.execute("""UPDATE chat_requests SET status='unknown',rejection_code=?
                           WHERE request_id=? AND owner=? AND status='pending'""", (rejection_code,rid,owner))
 
-    def append_turn(self, cid, text, answer, model, *, request_id=None, owner=None, secret=None, lesson_refs=(), letter_reply=None):
+    def append_turn(self, cid, text, answer, model, *, request_id=None, owner=None, secret=None, lesson_refs=(), letter_reply=None, comparison_profile=None):
         now = utc_now()
         with self._write() as db:
             previous = None
@@ -493,7 +496,7 @@ class Database:
             # bookkeeping must not discard a successful response or cause retry.
             db.execute("SAVEPOINT lesson_trial_turn")
             try:
-                record_trials(db,cid,user_id,answer_id,text,answer,previous,lesson_refs=lesson_refs,secret=secret)
+                record_trials(db,cid,user_id,answer_id,text,answer,previous,lesson_refs=lesson_refs,secret=secret,comparison_profile=comparison_profile)
             except (ValueError,TypeError,sqlite3.Error) as exc:
                 db.execute("ROLLBACK TO lesson_trial_turn")
                 print("Local lesson receipt not recorded: " + type(exc).__name__, file=sys.stderr)

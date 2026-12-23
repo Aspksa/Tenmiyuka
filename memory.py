@@ -73,6 +73,31 @@ def _text(value, maximum):
     return value.strip()
 
 
+def current_statement_slot(text):
+    """An explicit current first-person datum, not a quoted/imagined preference.
+    Limited to slots whose mutually exclusive alternatives are defined by the
+    existing experience parser. Does not revise or persist a note.
+    """
+    from experience import _slot
+    if not isinstance(text,str) or len(text)>300 or re.search(r'[«»“”"`?;\n\r]',text):
+        return None
+    body=re.sub(r"^(?:(?:поправка|исправление)[:, ]+|сейчас |на этот раз )","",text.strip(),count=1,flags=re.I)
+    slot=_slot(body)
+    return slot if slot and not slot[0].startswith("fictional-") else None
+
+
+def contradicts_slot(slot,text):
+    if not slot:return False
+    # Strip only machine-created, explicit labels; arbitrary matching words in
+    # an old diary, free-form advice, a character's line etc. are not a conflict.
+    for prefix in ("Пользователь о предпочтении: ","Сведения о названном проекте со слов пользователя: ",
+                   "Пользователь о теме для разговора: "):
+        if text.startswith(prefix):
+            text=text[len(prefix):];break
+    old=current_statement_slot(text)
+    return bool(old and old[0]==slot[0] and old[1]!=slot[1])
+
+
 class Memory:
     def __init__(self, database):
         self.db = database
@@ -157,7 +182,7 @@ class Memory:
                 raise ChatError("Запись изменилась или уже удалена.", 409)
         return {"removed": True}
 
-    def context(self, refs, *, confirmed=False):
+    def context(self, refs, *, confirmed=False, current_text=None):
         if not isinstance(refs, list) or len(refs) > _MAX_CONTEXT:
             raise ChatError("Выберите не больше трёх записей памяти.")
         if not refs:
@@ -167,6 +192,7 @@ class Memory:
         from persistent_vectors import SENDABLE_NOTE
         from experience import _CLOSED
         from persona_reply import canon_conflict
+        slot=current_statement_slot(current_text)
         lines, seen = [], set()
         with self.db._connect() as con:
             con.execute("BEGIN")
@@ -179,6 +205,8 @@ class Memory:
                                   SENDABLE_NOTE,(ident,version,_CLOSED)).fetchone()
                 if row is None:
                     raise ChatError("Запись или её источник изменились. Проверьте и подтвердите актуальный текст заново.", 409)
+                if contradicts_slot(slot,row[1]):
+                    raise ChatError("Запись расходится с текущим указанием. Снимите её выбор; память не изменена.",409)
                 if canon_conflict(row[1]):
                     raise ChatError("Запись противоречит постоянному канону Тэнмиюки. Уточните её перед отправкой.",409)
                 lines.append(("Факт: " if row[0] == "fact" else "Урок: ") + row[1])

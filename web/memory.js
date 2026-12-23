@@ -778,6 +778,38 @@
     if(data.limited===true)folded.append(elem('small','Показана ограниченная выборка наблюдений.'));
     target.append(folded);
   }
+  function drawModelComparison(data,target){
+    if(!data||data.scope!=='local_observations'||!Array.isArray(data.groups)||!Array.isArray(data.retries)||!Array.isArray(data.controls))return;
+    const folded=growthSection('model-comparison','Сравнение моделей · одинаковые задачи');
+    folded.append(elem('p','Только уже сохранённые отдельные ответы с одинаковой задачей и подтверждённо одинаковой исходной подготовкой. Не общий рейтинг моделей. Никаких дополнительных генераций.'));
+    const states={insufficient:'Недостаточно данных',mixed:'Наблюдались разные результаты',observed:'Есть явные наблюдения'};
+    const refs=(node,list)=>{const container=elem('div');container.className='soulSources';const seen=new Set();for(const r of bounded(list,6)){if(typeof r?.conversationId!=='string'||!Number.isSafeInteger(r.messageId)||r.messageId<=0)continue;const key=r.conversationId+':'+r.messageId;if(seen.has(key))continue;seen.add(key);container.append(sourceControl('Источник №'+r.messageId,r));if(Number.isSafeInteger(r.ratingMessageId)&&r.ratingMessageId>0&&r.ratingMessageId!==r.messageId){const ratingKey=r.conversationId+':'+r.ratingMessageId;if(!seen.has(ratingKey)){seen.add(ratingKey);container.append(sourceControl('Оценка №'+r.ratingMessageId,{conversationId:r.conversationId,messageId:r.ratingMessageId}));}}}if(container.childElementCount)node.append(container);};
+    let groups=0;
+    for(const group of bounded(data.groups,12)){
+      if(group?.sameTask!==true||!Object.hasOwn(states,group.status)||!Array.isArray(group.models)||group.models.length<1)continue;
+      const card=growthCard((group.models.length>1?'Одинаковое задание ':'Задание без пары ')+(++groups),states[group.status],'');
+      if(group.status==='mixed')card.classList.add('ledgerWarning');
+      for(const row of bounded(group.models,12)){
+        if(typeof row?.model!=='string'||!['success','failure','unknown','liked','disliked'].every(k=>validCount(row[k])))continue;
+        const block=elem('div');block.className='modelComparisonRow';
+        block.append(elem('strong',row.model),elem('small','Со слов автора: помогло '+row.success+' · не помогло '+row.failure+' · неизвестно '+row.unknown),elem('small','Отдельно оценки: понравилось '+row.liked+' · не понравилось '+row.disliked));refs(block,row.sources);card.append(block);
+      }
+      folded.append(card);
+    }
+    if(!groups)folded.append(elem('small','Пока нет сопоставимых сохранённых ответов. Старые ответы без подтверждения одинаковых условий не учитываются.'));
+    const retryStatus={reported_success:'Со слов автора: новый подход помог',reported_failure:'Со слов автора: снова не помогло',unknown:'Новый результат не подтверждён'};
+    if(data.retries.length){const section=elem('div');section.className='soulGroup';section.append(elem('strong','Повтор задачи после неудачи'),elem('small','Сходство задачи не доказывает, что изменение ответа было причиной результата.'));
+      for(const row of bounded(data.retries,8)){
+        if(typeof row?.label!=='string'||typeof row.model!=='string'||!Object.hasOwn(retryStatus,row.status))continue;
+        const card=growthCard(row.label,retryStatus[row.status],row.model+(row.changedAnswer===true?' · текст ответа изменён':row.changedAnswer===false?' · тот же текст ответа':''));
+        for(const [label,ref] of [['Исходная попытка',row.from],['Следующая попытка',row.to]]){if(typeof ref?.conversationId==='string'&&Number.isSafeInteger(ref.messageId)&&ref.messageId>0)card.append(sourceControl(label+' · №'+ref.messageId,ref));}section.append(card);
+      }folded.append(section);
+    }
+    if(data.controls.length){const controls=elem('details');controls.append(elem('summary','Проверки сопоставимости'),elem('p','Синтетические проверки локальных правил, не испытание живой модели.'));
+      for(const row of bounded(data.controls,24)){if(typeof row?.label!=='string'||typeof row.passed!=='boolean')continue;const card=growthCard(row.label,row.passed?'Проверка прошла':'Не пройдена',row.detail);if(!row.passed)card.classList.add('ledgerWarning');controls.append(card);}folded.append(controls);}
+    if(data.limited===true)folded.append(elem('small','Показана ограниченная выборка.'));
+    target.append(folded);
+  }
   function drawGrowthChecks(data,target){
     if(!Array.isArray(data?.checks))return;
     const folded=growthSection('local-checks','Контрольные диалоги');
@@ -851,9 +883,9 @@
       folded.append(elem('small','Сравнение формы и отзывов не доказывает причинность или изменение модели.'));
       evolutionList.append(folded);
     }
-    if(data.profile || data.timeline || data.localChecks || data.lessonLab){
+    if(data.profile || data.timeline || data.localChecks || data.lessonLab || data.modelComparison){
       const expanded=growthSection('expanded','Подробнее о развитии');
-      drawGrowthProfile(data.profile,expanded);drawBiography(data.profile,expanded);drawGrowthTimeline(data.timeline,expanded,data.assessment);drawLessonLab(data.lessonLab,expanded);drawGrowthChecks(data.localChecks,expanded);
+      drawGrowthProfile(data.profile,expanded);drawBiography(data.profile,expanded);drawGrowthTimeline(data.timeline,expanded,data.assessment);drawLessonLab(data.lessonLab,expanded);drawModelComparison(data.modelComparison,expanded);drawGrowthChecks(data.localChecks,expanded);
       evolutionList.append(expanded);
     }
     if(data.limited===true)evolutionList.append(elem('small','Показана ограниченная выборка локальных наблюдений.'));

@@ -213,6 +213,20 @@ def parse_archive(text):
     return match[1] if match else None
 
 
+_THREAD_ARCHIVE = re.compile(
+    r"(?:вспомни|найди|поищи|посмотри) в (?:этом|текущем) (?:диалоге|чате)"
+    r"(?:[, :]+(?:про|о|об|где))?[, :]+(.+)")
+
+
+def parse_thread_archive(text):
+    """Only explicit current-thread archive requests, never quoted or generic continuations."""
+    if not isinstance(text,str) or len(text)>1000 or re.search(r'[«»“”"`\n\r]',text):
+        return None
+    s=" ".join(text.strip().casefold().replace("ё","е").split()).rstrip(".?!")
+    match=_THREAD_ARCHIVE.fullmatch(s)
+    return match[1] if match else None
+
+
 def date_filter(query):
     """Optional exact calendar day in the local search field (UTC if no offset)."""
     first,_,rest=query.strip().partition(" ")

@@ -111,7 +111,7 @@ def _single_advice(prior):
             and not any(_IMPERATIVE.match(p.strip()) for p in re.split(r"[,;.!?]|\b(?:и|затем|потом)\b",n)[1:]))
 
 
-def record_trials(conn,cid,user_id,answer_id,text,answer,previous_assistant,*,lesson_refs=(),secret=None):
+def record_trials(conn,cid,user_id,answer_id,text,answer,previous_assistant,*,lesson_refs=(),secret=None,comparison_profile=None):
     """Call inside append_turn transaction; refs are verified exact cloud-input refs, NOT suggestions."""
     if not isinstance(text,str) or not isinstance(answer,str) or any(_private(x,secret) for x in (text,answer)):
         return
@@ -150,6 +150,9 @@ def record_trials(conn,cid,user_id,answer_id,text,answer,previous_assistant,*,le
     real=_real_advice(conn,cid,answer_id)
     if max(len(text),len(answer)) <= 4000 and real:
         _observe(conn,cid,user_id,answer_id,text,answer,previous_assistant,row[0],lesson_refs,rating,result,secret)
+        if comparison_profile is not None:
+            from growth_comparison import record_profile
+            record_profile(conn,comparison_profile,user_id,answer_id,cid,lesson_refs)
     if not isinstance(lesson_refs,(list,tuple)) or not 1<=len(lesson_refs)<=3:
         return
     if not real:  # fictional dialogue cannot evaluate real habits
@@ -400,9 +403,11 @@ def evolution_view(db,cid="",*,secret=None):
         profile["compass"]=[{"label":label,"text":text} for label,text in CHARACTER_COMPASS]
         timeline=growth_timeline(con,cid,secret=secret)
         checks=growth_checks()
+        from growth_comparison import model_comparison
         from growth_lab import lesson_lab
         trials=list(groups.values())
         return dict(patterns=patterns,trials=trials,branches=counts,scanned=scanned,
                     limited=large or selected["more"] or len(records)>96 or scanned>=512,
                     profile=profile,timeline=timeline,localChecks=checks,lessonLab=lesson_lab(con,selected,secret),
+                    modelComparison=model_comparison(con,cid,selected,secret),
                     assessment=assessment(profile,timeline,checks,patterns,trials))

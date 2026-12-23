@@ -1264,14 +1264,21 @@ function localEvidence(data,hasManual) {
   for(const n of notes) if(typeof n?.text!=='string' || !n.text.trim() || typeof n.memoryId!=='string' || !Number.isInteger(n.version))
     throw Error('Не удалось проверить запись памяти.');
   for(const t of turns) if(typeof t?.text!=='string' || !t.text.trim() || typeof t.conversationId!=='string' ||
-      !Number.isInteger(t.userId) || !Number.isInteger(t.assistantId) || typeof t.digest!=='string' || !t.digest)
+      !Number.isInteger(t.userId) || !Number.isInteger(t.assistantId) || typeof t.digest!=='string' || !t.digest ||
+      (t.scope==='older-current'&&(!current||t.conversationId!==current))||
+      (t.conversationId===current&&t.scope!=='older-current'))
     throw Error('Не удалось проверить прошлую реплику.');
+  const conflicts=data.conflicts===undefined?[]:data.conflicts;
+  if(!Array.isArray(conflicts)||conflicts.length>4||conflicts.some(n=>typeof n?.memoryId!=='string'||!Number.isSafeInteger(n.version)||n.version<=0||typeof n.text!=='string'||!n.text.trim()))
+    throw Error('Не удалось проверить возможное противоречие памяти.');
   const checkpoint=data.checkpoint ?? null;
   if(checkpoint!==null && (typeof checkpoint.text!=='string' || !checkpoint.text.trim() || checkpoint.conversationId!==current ||
       !Number.isSafeInteger(checkpoint.firstMessageId) || !Number.isSafeInteger(checkpoint.lastMessageId) ||
       !Number.isSafeInteger(checkpoint.version) || typeof checkpoint.digest!=='string' || !/^[0-9a-f]{64}$/.test(checkpoint.digest)))
     throw Error('Не удалось проверить контрольную точку сцены.');
-  return {notes,turns,checkpoint};
+  // This is a local alert, never a candidate for the outgoing context.
+  const contradicted=new Set(conflicts.map(n=>n.memoryId+':'+n.version));
+  return {notes:notes.filter(n=>!contradicted.has(n.memoryId+':'+n.version)),turns,checkpoint,conflicts};
 }
 $('sendForm').onsubmit = async event => {
   event.preventDefault();
@@ -1291,7 +1298,7 @@ $('sendForm').onsubmit = async event => {
       !draft?.requestId && (state.streaming===true && $('streamAnswer').checked)===stream && $('autoRecall').checked===enabled && $('project').checked===body.project &&
       JSON.stringify(files())===JSON.stringify(sources) &&
       JSON.stringify(memory()?.payload() || {})===JSON.stringify(manual) && (memory()?.preview() || '')===memoryPreview;
-    let notes=[],turns=[],checkpoint=null,replySource=null,replyText='';
+    let notes=[],turns=[],checkpoint=null,replySource=null,replyText='',conflicts=[];
     const typedReply=state?.queenLetters===true?replyDraft(raw):null;
     if(typedReply){
       if(!typedReply.text.trim()){note('Напиши свой ответ на письмо.');return;}
@@ -1311,23 +1318,27 @@ $('sendForm').onsubmit = async event => {
       note('Подбираю контекст на этом компьютере…');
       try {
         const data=await request('recall-preview',{text,id:body.id,offsetMinutes,model:selected});
-        ({notes,turns,checkpoint}=localEvidence(data,Boolean(manual.memory?.length)));
+        ({notes,turns,checkpoint,conflicts}=localEvidence(data,Boolean(manual.memory?.length)));
       } catch(_) {
         note('Локальный подбор недоступен. Ничего не отправлено. Можно отключить подбор в разделе «Долгая память».');
         return;
       }
     }
     if(!unchanged()) {note('Черновик или выбранные данные изменились. Проверьте и отправьте ещё раз.');return;}
+    if(conflicts.some(n=>manual.memory?.some(m=>m.memoryId===n.memoryId&&m.version===n.version))){
+      note('Выбранная запись противоречит твоей текущей поправке. Сними отметку в разделе «Долгая память»; ничего не отправлено.');return;
+    }
     note();
     const summary=(replySource?'Твой ответ и показанное исходное письмо. Модель: ':'Сообщение и до 10 последних пар реплик текущего диалога. Модель: ')+selected+
       '. Возможна оплата по тарифу.'+(body.project?' Включена диагностика проекта.':'')+
       (sources.length?' Также отправятся файлы целиком: '+sources.join(', ')+'.':'');
-    if(notes.length || turns.length || checkpoint || replySource) {
+    if(notes.length || turns.length || checkpoint || replySource || conflicts.length) {
       const shown=[];
       if(replySource)shown.push(['Исходное письмо №'+replySource.messageId+' · точный текст',replyText]);
       if(memoryPreview) shown.push(['Вы выбрали вручную',memoryPreview]);
       for(const n of notes) shown.push([n.matchType==='reported_result'?'В похожем вопросе с этой моделью вы отметили, что совет помог':n.matchType==='semantic'?'Приблизительно похожая запись':n.kind==='lesson'?'Подобранный урок':'Подобранный факт',n.text]);
-      for(const t of turns) shown.push([t.matchType==='semantic'?'Приблизительно похожий прошлый разговор':'Фрагмент прошлого разговора',t.text]);
+      for(const t of turns) shown.push([t.scope==='older-current'?'Ранний фрагмент этого диалога · точный текст':t.matchType==='semantic'?'Приблизительно похожий прошлый разговор':'Фрагмент прошлого разговора',t.text]);
+      for(const c of conflicts) shown.push(['Локальное противоречие · запись не отправится и пока не изменена',c.text]);
       if(checkpoint)shown.push(['Контрольная точка художественной сцены',checkpoint.text]);
       const choice=await confirmRecall(summary+(replySource?' Подтверди отправку именно этого письма и твоего ответа.':' Для обычных сообщений разрешение действует до перезагрузки страницы; для подобранной памяти подтверждение требуется каждый раз.'),shown,Boolean(replySource));
       if(choice==='without') {
