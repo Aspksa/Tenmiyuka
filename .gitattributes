@@ -40,3 +40,5 @@ growth_priorities.py -text
 queen_biography.py -text
 soul_development.py -text
 queen_letters.py -text
+
+web/world_history.js -text
