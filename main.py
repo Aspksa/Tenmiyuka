@@ -133,25 +133,41 @@ def create_server(preferred: int = 0) -> ThreadingHTTPServer:
         allow_reuse_address = False
         allow_reuse_port = False
 
+        def __init__(self,*args,**kwargs):
+            super().__init__(*args,**kwargs)
+            self._post_stopped=threading.Event()
+            self._post_worker=None
+
         def serve_forever(self,poll_interval=0.5):
             if chat.safe:
                 return super().serve_forever(poll_interval)
-            # One quiet local worker. Never blocks accepting browser requests;
-            # never asks the chat provider, uses keys, or writes from --check.
-            stopped=threading.Event()
+            # One quiet local worker. Its lifetime is strictly bounded by the
+            # server: no SQLite handle may survive a successful shutdown.
             def deliver():
-                while not stopped.is_set():
+                while not self._post_stopped.is_set():
                     try:
                         queen_letters.tick(chat.db)
                     except DB_ERRORS as exc:
                         print("Local royal post deferred: "+type(exc).__name__,file=sys.stderr)
-                    if stopped.wait(15):return
-            worker=threading.Thread(target=deliver,name="local-royal-post",daemon=True)
-            worker.start()
+                    if self._post_stopped.wait(15):return
+            self._post_worker=threading.Thread(target=deliver,name="local-royal-post",daemon=True)
+            self._post_worker.start()
             try:return super().serve_forever(poll_interval)
-            finally:
-                stopped.set()
-                worker.join(timeout=6)
+            finally:self._stop_post()
+
+        def _stop_post(self):
+            self._post_stopped.set()
+            worker=self._post_worker
+            if worker is not None and worker is not threading.current_thread():
+                worker.join()
+
+        def shutdown(self):
+            # BaseServer.shutdown() waits for the accept loop, not our
+            # serve_forever finally block. Join explicitly before the caller
+            # can close/delete its SQLite database (notably on Windows).
+            self._post_stopped.set()
+            try:return super().shutdown()
+            finally:self._stop_post()
 
     try:
         server = LocalServer((HOST, preferred), Handler)

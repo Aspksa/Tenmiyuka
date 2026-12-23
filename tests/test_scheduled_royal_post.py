@@ -126,3 +126,36 @@ class MailHTTP(unittest.TestCase):
                 finally:second.shutdown();thread.join(3)
         with other._connect() as con:self.assertEqual(con.execute("SELECT slot FROM queen_post").fetchall(),[('morning',)])
         self.assertEqual(self.calls,[])
+
+    def test_shutdown_waits_for_active_mail_database_connection(self):
+        import main
+        import threading
+        other=Database(self.root/'shutdown-race');other.initialize()
+        entered,release,stopping,done=(threading.Event() for _ in range(4))
+        real=letters.tick
+        def held(db,*args,**kwargs):
+            if db is not other:return real(db,*args,**kwargs)
+            with db._connect() as con:
+                con.execute('SELECT id FROM queen_post_schedule').fetchone()
+                entered.set()
+                if not release.wait(5):raise AssertionError('test did not release connection')
+        with patch.object(main,'DB',other),patch.object(letters,'tick',side_effect=held):
+            with main.create_server() as second:
+                serving=threading.Thread(target=second.serve_forever,args=(.01,),daemon=True)
+                def stop():
+                    stopping.set();second.shutdown();done.set()
+                shutting=threading.Thread(target=stop,daemon=True)
+                serving.start()
+                try:
+                    self.assertTrue(entered.wait(3))
+                    shutting.start();self.assertTrue(stopping.wait(3))
+                    self.assertFalse(done.wait(.3),'shutdown returned while the mailbox still held SQLite')
+                finally:
+                    release.set()
+                    if not shutting.ident:shutting.start()
+                    shutting.join(6);serving.join(6)
+                self.assertTrue(done.is_set())
+                self.assertFalse(serving.is_alive())
+        # Windows refuses this unlink when a connection has leaked.
+        other.path.unlink()
+        self.assertFalse(other.path.exists())
