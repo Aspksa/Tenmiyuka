@@ -117,7 +117,7 @@
   }
   function suggestion(e) {
     const row = elem('article'); row.className = 'experienceCard';
-    const specifics={topic:'Открытая тема',joke:'Своя шутка',expression:'Наше выражение',moment:'Важный момент',scene:'Событие художественной сцены','scene-decision':'Решение королевы','scene-outcome':'Последствие решения',character:'Художественный вкус Тэнмиюки',knowledge:'Знание из разговора','style-error':'Замеченная ошибка общения','tone-reaction':'Реакция на тон','topic-reaction':'Реакция на тему','emotion-context':'Эмоция в прошлом разговоре','topic-interest':'Интерес к теме',success:'Что помогло',failure:'Что не помогло'};
+    const specifics={topic:'Открытая тема',joke:'Своя шутка',expression:'Наше выражение',moment:'Важный момент',scene:'Событие художественной сцены','scene-decision':'Решение королевы','scene-outcome':'Последствие решения',character:'Художественный вкус Тэнмиюки',knowledge:'Знание из разговора','style-error':'Замеченная ошибка общения','tone-reaction':'Реакция на тон','topic-reaction':'Реакция на тему','emotion-context':'Эмоция в прошлом разговоре','topic-interest':'Интерес к теме','observed-habit':'Новая привычка из опыта',success:'Что помогло',failure:'Что не помогло'};
     const facets={trait:'Черта характера',value:'Принцип',habit:'Привычка',preference:'Вкус',interest:'Интерес'};
     const name=e.detail==='character' && facets[e.characterFacet]?(e.replacement?'Изменение · ':'')+facets[e.characterFacet]:e.replacement?(e.detail==='character'?'Изменился вкус героини':'Изменилось предпочтение'):specifics[e.detail] || kinds[e.kind] || 'Предложение';
     const source = state?.chats?.find(c => c.id === e.sourceId)?.title || 'Сохранённый диалог';
@@ -131,10 +131,17 @@
       if(old.valid!==true) row.append(elem('p','Прежняя запись уже изменилась или удалена. Эта замена недоступна.'));
       else if(old.sourceId && old.messageId){const oldSource=state?.chats?.find(c=>c.id===old.sourceId)?.title || 'Сохранённый диалог';row.append(elem('small','Прежний источник: '+oldSource+' · №'+old.messageId));}
     }
-    if (e.priorQuote) row.append(elem('small','Предыдущая реплика'),sourceQuote(e.priorQuote,'Предыдущая реплика'));
-    if(e.replacement) row.append(elem('small','Основание'), sourceQuote(e.quote,'Цитата из диалога'));
-    else if (e.text !== e.quote) row.append(elem('small','Основание'),sourceQuote(e.quote,'Цитата из диалога'), elem('p','В память: '+e.text));
-    else row.append(sourceQuote(e.quote,'Цитата для памяти'));
+    if(e.detail!=='observed-habit'){
+      if (e.priorQuote) row.append(elem('small','Предыдущая реплика'),sourceQuote(e.priorQuote,'Предыдущая реплика'));
+      if(e.replacement) row.append(elem('small','Основание'), sourceQuote(e.quote,'Цитата из диалога'));
+      else if (e.text !== e.quote) row.append(elem('small','Основание'),sourceQuote(e.quote,'Цитата из диалога'), elem('p','В память: '+e.text));
+      else row.append(sourceQuote(e.quote,'Цитата для памяти'));
+    }
+    if(e.detail==='observed-habit' && Array.isArray(e.habitSources)){
+      row.append(elem('p','В память: '+e.text),elem('small','Основание привычки · разные ответы'));
+      for(const src of e.habitSources.slice(0,4)){if(Number.isSafeInteger(src?.messageId) && typeof src.quote==='string'){row.append(elem('small','Поправка №'+src.messageId+(Number.isSafeInteger(src.priorMessageId)?' · ответ №'+src.priorMessageId:'')),sourceQuote(src.quote,'Поправка к прежнему ответу'));}}
+      row.append(elem('small','После принятия — локальная запись. Отправка в модель требует отдельного согласия.'));
+    }
     if(Number.isInteger(e.evidenceCount) && e.evidenceCount>1)row.append(elem('small','Отдельных подтверждающих реплик: '+e.evidenceCount));
     if(typeof e.warning==='string' && e.warning)row.append(elem('small',e.warning));
     if(e.detail==='character' && typeof e.reason==='string' && e.reason.trim())row.append(elem('small','Названная причина: '+e.reason));
@@ -393,7 +400,14 @@
     if(typeof e.warning==='string' && e.warning){const hint=elem('p',e.warning);hint.className='ledgerWarning';card.append(hint);}
     return card;
   }
+  const evolutionOpen=new Set();
+  function preserveGrowth(section,key){
+    section.dataset.growth=key;section.open=evolutionOpen.has(key);
+    section.addEventListener('toggle',()=>{if(!section.isConnected)return;if(section.open)evolutionOpen.add(key);else evolutionOpen.delete(key);});
+    return section;
+  }
   function drawEvolution(data){
+    for(const old of evolutionList.querySelectorAll('details[data-growth]')){if(old.open)evolutionOpen.add(old.dataset.growth);else evolutionOpen.delete(old.dataset.growth);}
     evolutionList.replaceChildren();
     if(!data || !Array.isArray(data.patterns) || !Array.isArray(data.trials))return;
     const title=elem('strong','Дерево развития');title.className='evolutionHeading';
@@ -409,25 +423,28 @@
       tree.append(branch);
     }
     evolutionList.append(title,elem('p','Это учтённые источники, а не проценты сознания или уровни интеллекта.'),core,tree);
+    if(Number.isSafeInteger(data.scanned)&&data.scanned>=0)evolutionList.append(elem('small','Локальных наблюдений об обменах: '+data.scanned));
     if(data.patterns.length){
-      const folded=elem('details');folded.className='growthDetails';folded.append(elem('summary','Повторяющиеся наблюдения'));
+      const folded=preserveGrowth(elem('details'),'patterns');folded.className='growthDetails';folded.append(elem('summary','Повторяющиеся наблюдения'));
       for(const row of data.patterns.slice(0,12)){
         if(typeof row?.label!=='string' || !Number.isSafeInteger(row.count))continue;
         const card=elem('article');card.className='ledgerCard';card.append(elem('p',row.label),elem('small','Наблюдений: '+row.count+(row.state==='review'?' · действующую привычку стоит пересмотреть':' · предложение, не принятое правило')));
         if(typeof row.suggestion==='string' && row.suggestion)card.append(elem('small',row.state==='review'?'Проверяемая привычка':'Предлагаемая привычка'),elem('p',row.suggestion));
+        if(typeof row.proposalId==='string' && row.state!=='review')card.append(elem('small','Готово к рассмотрению в разделе «Из разговора».'));
         if(Array.isArray(row.sources)){const ids=row.sources.filter(r=>Number.isSafeInteger(r?.messageId)).slice(0,8).map(r=>'№'+r.messageId);if(ids.length)card.append(elem('small','Источники: '+ids.join(', ')));}
         folded.append(card);
       }
       evolutionList.append(folded);
     }
     if(data.trials.length){
-      const folded=elem('details');folded.className='growthDetails';folded.append(elem('summary','Сравнение до и после'));
+      const folded=preserveGrowth(elem('details'),'trials');folded.className='growthDetails';folded.append(elem('summary','Сравнение до и после'));
       const stats=(row)=>Number.isSafeInteger(row?.checked)?'проверено '+row.checked+' · выполнено '+(row.met||0)+' · превышено '+(row.exceeded||0):'Нет измерения';
       const feedback=(r)=>'Отзывы: понравилось '+(r?.liked||0)+' · не понравилось '+(r?.disliked||0)+'; результаты: помогло '+(r?.success||0)+' · не помогло '+(r?.failure||0);
       for(const row of data.trials.slice(0,16)){
         if(typeof row?.label!=='string')continue;
         const card=elem('article');card.className='ledgerCard';card.append(elem('strong',row.label),elem('small',(typeof row.model==='string'?row.model:'Модель')+(Number.isInteger(row.version)?' · версия '+row.version:'')),elem('p','До: '+stats(row.before)),elem('p','После: '+stats(row.after)),elem('small','До · '+feedback(row.before)),elem('small','После · '+feedback(row.after)));
         if(row.review===true){const warn=elem('p','Стоит пересмотреть: '+(typeof row.reason==='string'?row.reason:'наблюдались замечания.'));warn.className='ledgerWarning';card.append(warn);}
+        if(typeof row.reviewAdvice?.action==='string'){card.append(elem('p',row.reviewAdvice.action));const evidence=Array.isArray(row.reviewAdvice.evidence)?row.reviewAdvice.evidence.filter(x=>Number.isSafeInteger(x?.answerId)).slice(0,4):[];if(evidence.length)card.append(elem('small','Основания: '+evidence.map(x=>'ответ №'+x.answerId+(Number.isSafeInteger(x.feedbackId)?' / отзыв №'+x.feedbackId:'')).join(', ')));}
         folded.append(card);
       }
       folded.append(elem('small','Сравнение формы и отзывов не доказывает причинность или изменение модели.'));

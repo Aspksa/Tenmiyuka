@@ -14,7 +14,7 @@ from experience import EXPERIENCE_MIGRATION, GROWTH_MIGRATION, record_turn
 from local_retrieval import RETRIEVAL_MIGRATION, index_existing, index_pair, mark_index_pending, repair_pending
 from scene_checkpoints import CHECKPOINT_MIGRATION, SCENE_LINES_MIGRATION, record_checkpoint, backfill_checkpoints
 from persistent_vectors import VECTOR_MIGRATION
-from memory_ledger import LEDGER_MIGRATION, REACTION_SOURCE_MIGRATION, CHARACTER_REVISION_MIGRATION
+from memory_ledger import LEDGER_MIGRATION, REACTION_SOURCE_MIGRATION, CHARACTER_REVISION_MIGRATION, HABIT_SOURCE_MIGRATION
 from lesson_review import LESSON_TRIAL_MIGRATION, EVOLUTION_MIGRATION, record_trials
 
 APP_ID = 0x544D594B  # TMYK
@@ -73,6 +73,7 @@ MIGRATIONS = (
     CHARACTER_REVISION_MIGRATION,
     LESSON_TRIAL_MIGRATION,
     EVOLUTION_MIGRATION,
+    HABIT_SOURCE_MIGRATION,
 )
 VERSION = len(MIGRATIONS)
 
@@ -141,6 +142,7 @@ class Database:
         db.execute("SELECT note_id,version,candidate_id,accepted_utc FROM character_revisions LIMIT 0")
         db.execute("SELECT note_id,version,prompt_id,answer_id,single_ref,format_check,feedback_id,rating,outcome FROM lesson_trials LIMIT 0")
         db.execute("SELECT answer_id,prompt_id,cid,model,unselected,form,feedback_id,rating,outcome FROM reflection_turns LIMIT 0")
+        db.execute("SELECT candidate_id,evidence_id,prompt_id,answer_id,correction_id FROM habit_basis LIMIT 0")
         row = db.execute("SELECT launches,created_utc,last_launch_utc FROM app_state WHERE id=1").fetchone()
         if row is None:
             raise StorageError("Missing application state.")

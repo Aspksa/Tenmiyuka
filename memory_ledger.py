@@ -220,3 +220,32 @@ def view(db, secret=None):
             result[-1].update(characterHistory=trail,moreCharacterHistory=more,
                               characterFacet=next((x["facet"] for x in trail if x["current"]),None))
     return {"entries":result,"more":len(rows)>_LIMIT}
+
+# Four linked turns, no copied reply/prompt text. A lost receipt permanently
+# detaches this particular proposal; restoring a dismissed observation cannot
+# silently reactivate an already weakened rule.
+HABIT_SOURCE_MIGRATION=(
+    """CREATE TABLE habit_basis(
+       candidate_id TEXT NOT NULL REFERENCES experience_candidates(id) ON DELETE CASCADE,
+       evidence_id TEXT NOT NULL REFERENCES experience_candidates(id) ON DELETE CASCADE,
+       prompt_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+       answer_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+       correction_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+       PRIMARY KEY(candidate_id,evidence_id), UNIQUE(candidate_id,answer_id)) WITHOUT ROWID""",
+    "CREATE INDEX habit_basis_evidence ON habit_basis(evidence_id)",
+    """CREATE TRIGGER habit_source_changed BEFORE UPDATE OF content,model,role,conversation_id ON messages
+       WHEN OLD.content<>NEW.content OR OLD.model IS NOT NEW.model OR OLD.role<>NEW.role OR OLD.conversation_id<>NEW.conversation_id
+       BEGIN DELETE FROM habit_basis WHERE prompt_id=OLD.id OR answer_id=OLD.id OR correction_id=OLD.id; END""",
+    """CREATE TRIGGER habit_observation_hidden BEFORE UPDATE OF status ON experience_candidates
+       WHEN NEW.status='dismissed' AND OLD.status<>NEW.status
+       BEGIN DELETE FROM habit_basis WHERE evidence_id=OLD.id; END""",
+    """CREATE TRIGGER habit_basis_lost BEFORE DELETE ON habit_basis BEGIN
+       INSERT INTO memory_versions(note_id,version,action,changed_utc,source_lost)
+       SELECT n.id,n.version,'changed',strftime('%Y-%m-%dT%H:%M:%fZ','now'),1
+       FROM experience_candidates e JOIN memory_notes n ON n.id=e.memory_id AND n.version=e.note_version
+       WHERE e.id=OLD.candidate_id AND e.status='accepted' AND e.superseded=0
+       AND NOT EXISTS(SELECT 1 FROM memory_versions v WHERE v.note_id=n.id AND v.version=n.version AND v.source_lost=1
+           AND v.seq=(SELECT max(seq) FROM memory_versions WHERE note_id=n.id));
+       DELETE FROM experience_sources WHERE candidate_id=OLD.candidate_id;
+       END""",
+)

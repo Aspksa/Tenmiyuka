@@ -270,6 +270,21 @@ _PROJECTS={"тэнмиюка":"tenmiyuka","мизуйори":"mizuyori","муз�
 _STYLE_ERROR=re.compile(r"(?:в (?:прошлом|предыдущем) ответе |ты )"
                         r"(?:снова |опять )?(?:повторила вопрос|повторила одну и ту же фразу|слишком часто повторяла обращение|"
                         r"задала сразу несколько вопросов|ответила слишком официально)")
+_CORRECTIONS={
+    "задала сразу несколько вопросов":("one-question","Несколько вопросов сразу","Задавай один вопрос за раз."),
+    "повторила вопрос":("fresh-question","Повтор вопроса","Не повторяй уже заданный вопрос."),
+    "повторила одну и ту же фразу":("fresh-phrase","Повтор фразы","Не повторяй одно и то же."),
+    "ответила слишком официально":("less-formal","Слишком официальная речь","Обычно отвечай без официоза."),
+    "слишком часто повторяла обращение":("less-address","Повтор обращения","Не называй меня хозяином в каждом сообщении."),
+}
+
+
+def _correction(quote):
+    n=_norm(quote)
+    if _STYLE_ERROR.fullmatch(n):
+        return next((v for suffix,v in _CORRECTIONS.items() if n.endswith(suffix)),None)
+
+
 def _style_feedback_source(con,cid,uid,previous,n,secret):
     if not previous or not any(p.fullmatch(n) for p in (_STYLE_ERROR,_TONE_RATING,_SUBJECT_RATING,_EPISODE_REACTION)):
         return None
@@ -305,6 +320,8 @@ def _character(n, prior=None):
 
 def _slot(n,prior=None):
     """Only explicit values of a named slot; disliking X does not imply liking Y."""
+    if prior and (correction:=_correction(n)) and _correction(prior)==correction:
+        return _style(_norm(correction[2]))
     n = _preference_words(_EXIT_CUE.sub("",_norm(n),count=1))
     n = _IMPORTANT.sub("",n,count=1)
     fact=_PROJECT_FACT.fullmatch(n)
@@ -351,7 +368,7 @@ def _slot_matches(con,quote,prior=None):
         JOIN memory_notes n ON n.id=e.memory_id AND n.text=e.text AND n.source_id=e.cid
                           AND n.kind='fact' AND n.version=e.note_version
         WHERE (e.kind='preference' OR e.detail='knowledge') AND e.status='accepted' AND e.superseded=0"""
-        + " AND (e.detail IS NOT 'character' OR ("+_ACTIVE+"))")
+        + " AND (coalesce(e.detail,'') NOT IN ('character','observed-habit') OR ("+_ACTIVE+"))")
     return [(s,r[1],r[2]) for r in rows if (s:=_slot(r[0],r[3])) and s[0]==new[0]]
 
 
@@ -576,6 +593,84 @@ def _plain_advice(text):
 def _quote(s):
     # A complete, literal source, not a reconstruction; skip long/mixed turns.
     return s.strip()
+
+
+# Only an author-reported style problem is evidence; subjective tone is
+# never inferred by this code. Corrections from different models or chats do
+# not vote together. Acceptance stores just the proposed rule, not old prose.
+_HABIT_ROWS="""SELECT e.id,q.id,q.content,p.id,a.id,a.model,e.quote FROM experience_candidates e
+    JOIN experience_sources receipt ON receipt.candidate_id=e.id AND receipt.message_id=e.message_id
+    JOIN messages q ON q.id=e.message_id AND q.conversation_id=e.cid AND q.role='user'
+    JOIN messages a ON a.id=e.prior_id AND a.conversation_id=e.cid AND a.role='assistant' AND a.model=q.model
+    JOIN messages p ON p.id=(SELECT max(id) FROM messages WHERE conversation_id=e.cid AND id<a.id)
+      AND p.role='user' AND p.model=a.model
+    WHERE e.kind='feedback' AND e.detail='style-error' AND e.status<>'dismissed' AND e.superseded=0
+"""
+
+
+def _existing_habit(con,value):
+    from persistent_vectors import _ACTIVE
+    return bool(con.execute("SELECT 1 FROM memory_notes n WHERE n.text=? AND "+_ACTIVE+" LIMIT 1",(value,)).fetchone())
+
+
+def _pending_opposite(con,value):
+    slot=_style(_norm(value))
+    if not slot:
+        return True
+    # When the author has an unresolved *different* value, review that direct
+    # instruction first. Do not silently give this inferred proposal priority.
+    return any(s[0]==slot[0] and s!=slot for quote,prior in con.execute("""
+        SELECT e.quote,e.prior_quote FROM experience_candidates e
+        JOIN experience_sources r ON r.candidate_id=e.id AND r.message_id=e.message_id
+        WHERE e.status='pending' AND e.kind='preference' AND e.superseded=0""")
+        if (s:=_slot(quote,prior)))
+
+
+def _propose_habit(con,cid,uid,secret):
+    # No retrospective mining on migration. A fresh explicit correction is
+    # required and at most 64 earlier corrections in this conversation are read.
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='habit_basis'").fetchone():
+        return  # older snapshot under migration, preserve its original observation
+    rows=con.execute(_HABIT_ROWS+" AND e.cid=? AND q.id<=? ORDER BY q.id DESC LIMIT 64",(cid,uid)).fetchall()
+    if not rows or rows[0][1]!=uid:
+        return
+    newest=rows[0]
+    _,_,q,_,_,model,quoted=newest
+    rule=_correction(q)
+    from local_retrieval import _private
+    if (not rule or q.strip()!=quoted or _unsafe(q,secret) or not isinstance(model,str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,150}",model)
+            or _private(model,secret)):
+        return
+    prefix=f"habit:{rule[0]}:{model}:"
+    last=con.execute("""SELECT id,status,message_id FROM experience_candidates
+        WHERE cid=? AND detail='observed-habit' AND substr(dedup,1,?)=? ORDER BY message_id DESC LIMIT 1""",
+        (cid,len(prefix),prefix)).fetchone()
+    floor=last[2] if last else 0
+    if last and last[1]=="pending" and con.execute("SELECT COUNT(*) FROM habit_basis WHERE candidate_id=?",
+            (last[0],)).fetchone()[0]==2:
+        return
+    for earlier in rows[1:]:
+        eid,mid,old,pid,aid,original_model,quote=earlier
+        if mid<=floor:
+            return  # no re-proposal from dismissed/revoked/invalidated evidence
+        if original_model!=model or old.strip()!=quote or aid==newest[4] or _unsafe(old,secret) or _correction(old)!=rule:
+            continue
+        if _slot_matches(con,q.strip(),quote):
+            return  # no automatic duplicate or overwrite of an existing slot
+        if _existing_habit(con,rule[2]) or _pending_opposite(con,rule[2]):
+            return  # a manually authored exact rule already exists
+        ident=uuid4().hex
+        changed=con.execute("""INSERT OR IGNORE INTO experience_candidates
+            (id,cid,message_id,prior_id,kind,text,quote,prior_quote,dedup,detail)
+            VALUES(?,?,?,?,'preference',?,?,?,?,'observed-habit')""",
+            (ident,cid,uid,mid,rule[2],q.strip(),quote,prefix+str(uid))).rowcount
+        if not changed:
+            return
+        for obs,comment,_,prompt,reply,_,_ in (earlier,newest):
+            con.execute("INSERT INTO habit_basis VALUES(?,?,?,?,?)",(ident,obs,prompt,reply,comment))
+            con.execute("INSERT INTO experience_sources VALUES(?,?)",(ident,comment))
+        return
 
 
 def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistant, *, secret=None):
@@ -810,11 +905,16 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
         con.execute("""INSERT OR IGNORE INTO experience_sources(candidate_id,message_id)
             SELECT id,? FROM experience_candidates WHERE cid=? AND kind=? AND dedup=?
             AND status<>'dismissed' AND superseded=0""",(mid,cid,kind,key))
-    if candidates:
+    if candidates and detail=="style-error":
+        _propose_habit(con,cid,user_id,secret)
+    if candidates and con.execute("SELECT count(*) FROM experience_candidates").fetchone()[0]>_MAX_ROWS:
         con.execute("""DELETE FROM experience_candidates WHERE rowid IN
                        (SELECT rowid FROM experience_candidates
-                        WHERE memory_id IS NULL ORDER BY rowid
-                        LIMIT (SELECT max(0,count(*)-?) FROM experience_candidates))""", (_MAX_ROWS,))
+                        WHERE memory_id IS NULL AND NOT EXISTS (
+                           SELECT 1 FROM habit_basis b JOIN experience_candidates h ON h.id=b.candidate_id
+                           WHERE b.evidence_id=experience_candidates.id AND h.memory_id IS NOT NULL
+                             AND h.status='accepted' AND h.superseded=0)
+                        ORDER BY rowid LIMIT (SELECT max(0,count(*)-?) FROM experience_candidates))""", (_MAX_ROWS,))
 
 
 _CLOSED = "Закрыто пользователем (это не подтверждение выполнения).\n"
@@ -844,6 +944,16 @@ def _entry(con,row):
     primary=con.execute("SELECT 1 FROM experience_sources WHERE candidate_id=? AND message_id=?",
                         (e["experienceId"],e["messageId"])).fetchone()
     original=original and bool(primary)
+    if e["detail"]=="observed-habit":
+        rows=con.execute("""SELECT m.id,b.answer_id,m.content,a.model,o.quote FROM habit_basis b
+            JOIN experience_candidates o ON o.id=b.evidence_id AND o.status<>'dismissed' AND o.detail='style-error'
+            JOIN experience_sources r ON r.candidate_id=o.id AND r.message_id=o.message_id
+            JOIN messages m ON m.id=b.correction_id AND m.conversation_id=o.cid AND m.role='user'
+            JOIN messages a ON a.id=b.answer_id AND a.conversation_id=o.cid AND a.role='assistant' AND a.model=m.model
+            WHERE b.candidate_id=? ORDER BY m.id""",(e["experienceId"],)).fetchall()
+        original=original and len(rows)==2 and len({r[1] for r in rows})==2 and len({r[3] for r in rows})==1 and all(
+            r[2].strip()==r[4] and (rule:=_correction(r[2])) and rule[2]==e["text"] for r in rows)
+        e["habitSources"]=[dict(messageId=i,priorMessageId=p,quote=q,model=m) for i,p,q,m,_ in rows] if original else []
     e["sourceValid"]=original
     e["warning"]=("Источник изменён. Нельзя подтвердить прежнюю цитату." if not original else
                   "Историческое наблюдение, не действующее знание." if e["superseded"] else None)
@@ -915,6 +1025,8 @@ def _accept(con,e,body,secret):
             raise ChatError("Прежняя запись недоступна для замены.",409)
         # Another tab may have accepted the opposite preference since this
         # suggestion was created. Never silently create a conflicting fact.
+        if e["detail"]=="observed-habit" and (_existing_habit(con,value) or _pending_opposite(con,value)):
+            raise ChatError("Привычка уже есть в памяти или ожидает разбора другая явная просьба.",409)
         if (e["kind"]=="preference" or e["detail"]=="knowledge") and _slot_matches(con,e["quote"],e["priorQuote"]):
             raise ChatError("С момента наблюдения предпочтения изменились. Проверьте записи в памяти вручную.",409)
         note,version=uuid4().hex,1

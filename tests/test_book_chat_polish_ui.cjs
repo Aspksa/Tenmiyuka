@@ -11,7 +11,15 @@ const narrated='Королева вернулась в пустой зал, ос
 const literal='Точная запись:\n— Введите команду.\n— Повторите проверку.\n'+
   'Пример вывода: *данные* и _подчёркивание_. '.repeat(6)+'\n<script type="mock">test</script>';
 const rows=[['user','Продолжи нашу сцену.'],['assistant',source],['user','Напиши следующую главу'],['assistant',narrated],
-  ['user','Процитируй дословно.'],['assistant',literal]].map(([role,content])=>({role,content,model:'fixture/old'}));
+  ['user','Процитируй дословно.'],['assistant',literal],
+  ['user','Сцена: в саду'],['assistant','Она прикрыла калитку.'],
+  ['user','Дальше'],['assistant','— Останься.\nПро себя: «Не торопись».\n*Она убрала ключ.*'],
+  ['user','Теперь мы в библиотеке.'],['assistant','Мирай вернула книгу на полку.'],
+  ['user','Проверь код'],['assistant','*точная строка*'],
+  ['user','Дальше'],['assistant','Открой папку с проектом.'],
+  ['user','Сцена: она вспомнила, что никогда не была в саду'],['assistant','— Помню.'],
+  ['user','Продолжай'],['assistant','Оставила записку.'],
+  ['user','Напиши новую сцену.\nМесто сцены: Мост над озером'],['assistant','Она шла медленно.']].map(([role,content])=>({role,content,model:'fixture/old'}));
 async function go(browser,width){
  const context=await browser.newContext({viewport:{width,height:800},permissions:['clipboard-read','clipboard-write']});
  try{
@@ -37,7 +45,20 @@ async function go(browser,width){
     assert(Object.hasOwn(fixtures,u.pathname),u.pathname);return r.fulfill({json:fixtures[u.pathname]});
   });
   await page.goto(site);await page.waitForFunction(()=>!document.querySelector('#models').disabled);
-  const books=page.locator('article.assistant p');assert.equal(await books.count(),3);
+  const books=page.locator('article.assistant p');assert.equal(await books.count(),11);
+  const articles=page.locator('article.assistant');
+  assert.equal(await articles.nth(3).locator('.sceneDivider').getAttribute('data-label'),'Сад');
+  assert.equal(await articles.nth(4).locator('.sceneDivider').count(),0);
+  assert.equal(await books.nth(4).locator('.bookThought').textContent(),'«Не торопись»');
+  assert.equal(await books.nth(4).locator('.bookSpeech').count(),1);
+  assert.equal(await books.nth(4).locator('.stageAction').count(),1);
+  assert.equal(await articles.nth(5).locator('.sceneDivider').getAttribute('data-label'),'Библиотека');
+  assert.equal(await books.nth(6).locator('*').count(),0);
+  assert(!(await books.nth(7).getAttribute('class')));
+  assert.equal(await articles.nth(8).locator('.sceneDivider').getAttribute('data-label'),'Сцена');
+  assert.equal(await articles.nth(10).locator('.sceneDivider').getAttribute('data-label'),'Мост над озером');
+  assert.equal(await articles.nth(10).locator('.sceneDivider').textContent(),'');
+  assert.equal(await page.evaluate(()=>Boolean(readingScene('Дальше').active)),false);
   assert.equal(await books.nth(0).textContent(),source);assert.equal(await books.nth(1).textContent(),narrated);
   assert(await books.nth(0).evaluate(n=>n.classList.contains('bookProse')));
   assert(await books.nth(1).locator('.bookParagraphStart').count());

@@ -541,18 +541,44 @@ def _repeated_scene(pairs):
     return bool(first.intersection(second) or (end1 and end1 == end2))
 
 
-def _prior_delivery(pairs):
-    # Only carry an explicit correction across unambiguous short continuations.
-    for user, reply in pairs:
-        prior, answer = _plain(user), _plain(reply)
-        if not prior or not answer or _MULTIPLE.search(answer):
-            return ""
-        if _FOLLOW.fullmatch(prior):
-            continue
-        for pattern, key in _STYLE_CUES:
-            if pattern.fullmatch(prior):
-                return key
+# Current-thread delivery, not a persistent personality change. These patterns
+# describe whole user utterances only. Never copy a quote, name or content into
+# the system prompt. Inference is limited to already authorized same-model turns.
+_STYLE_EDITS=tuple((re.compile(p),key) for p,key in (
+    (r"(?:ты (?:опять |снова )?задала сразу несколько вопросов|(?:задавай|давай) (?:только )?по одному вопросу|задавай один вопрос за раз)","one_at_once"),
+    (r"(?:ты (?:опять |снова )?ответила слишком официально|(?:слишком официально|без канцелярита)[, ]+давай (?:попроще|проще)|обычно отвечай без официоза)","plain_style"),
+    (r"(?:ты (?:опять |снова )?повторила (?:вопрос|одну и ту же фразу)|не повторяй уже заданный вопрос)","no_repeat"),
+    (r"ты (?:опять |снова )?слишком часто повторяла обращение","no_vocative"),
+    (r"(?:ты (?:пишешь|отвечаешь) слишком длинно|(?:слишком длинно|многовато)[, ]+давай (?:кратко|короче)|(?:теперь|дальше) (?:отвечай |пиши )?(?:короче|покороче|кратко))","brief"),
+    (r"(?:ты (?:пишешь|отвечаешь) слишком кратко|(?:слишком коротко|маловато)[, ]+давай подробнее|(?:теперь|дальше) (?:отвечай |пиши )?(?:подробно|подробнее))","detail"),
+))
+_STYLE_RESET=re.compile(r"(?:верни (?:прежний|обычный) стиль|отмени (?:эту |последнюю )?поправку (?:по стилю|к стилю)|(?:дальше|теперь) (?:отвечай|пиши) как обычно)")
+_STYLE_NEXT=re.compile(r"(?:а (?:почему (?:именно )?так|что это (?:меняет|значит)|если наоборот)|можно (?:пример|ещ[её] один пример)|а на (?:конкретном )?примере|объясни (?:это|тот же пример) иначе|покажи на примере|разверни (?:эту|ту же) мысль)")
+_HINTS["one_at_once"]="Если уточнение действительно нужно, задай один вопрос и дождись ответа; если всё ясно, не спрашивай."
+_HINTS["normal_delivery"]="Хозяин отменил недавнюю поправку к манере речи. Дальше отвечай по ситуации, не повторяй и не заменяй её новым постоянным правилом."
+
+
+def _style_key(raw):
+    if (not isinstance(raw,str) or len(raw)>130 or "?" in raw or "？" in raw or _LITERALS.search(raw)
+            or not re.fullmatch(r"[а-яёА-ЯЁ ,.!.…-]+",raw)):
         return ""
+    t=_plain(raw)
+    if _STYLE_RESET.fullmatch(t):return "normal_delivery"
+    return next((key for pattern,key in (*_STYLE_EDITS,*_STYLE_CUES) if pattern.fullmatch(t)),"")
+
+
+def _carry_delivery(text,pairs):
+    # If the person specified "this one time", asks a different question, starts
+    # a scene or hasn't resolved an earlier choice, no previous correction leaks.
+    topic=_user_cue(text)
+    if not (_FOLLOW.fullmatch(topic) or _STYLE_NEXT.fullmatch(topic)) or _LITERALS.search(text):
+        return ""
+    for user,reply in pairs:
+        if not isinstance(user,str) or not _plain(reply) or _multiple_choices(reply):return ""
+        if rule:=_style_key(user):
+            return "" if rule=="normal_delivery" else rule
+        old=_user_cue(user)
+        if _LITERALS.search(user) or not (_FOLLOW.fullmatch(old) or _STYLE_NEXT.fullmatch(old)):return ""
     return ""
 
 
@@ -669,8 +695,11 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
             hints.append("quick_scene")
     if mode == "scene" and _repeated_scene(pairs):
         hints.append("fresh_scene")
-    if follow and not resumed and mode not in {"unclear", "pause", "boundary", "rest", "bye"}:
-        delivery = _prior_delivery(pairs)
+    current_delivery=_style_key(text)
+    if current_delivery and current_delivery not in hints:
+        hints.append(current_delivery)
+    if not resumed and not current_delivery and mode not in {"unclear","pause","boundary","rest","bye","scene","reality"}:
+        delivery=_carry_delivery(text,pairs)
         if delivery and delivery not in hints:
             hints.append(delivery)
     if resumed is True and follow and mode not in {"", "unclear", "pause"}:
@@ -705,4 +734,4 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
         elif "no_vocative" not in hints and (all(_VOCATIVE.search(_plain(reply)) for _, reply in pairs[:2]) or
                 sum(bool(_VOCATIVE.search(_plain(r))) for r in prior_replies) >= 4):
             hints.append("no_vocative")
-    return _PREFIX + " ".join(_HINTS[name] for name in hints) if hints else ""
+    return _PREFIX + " ".join(_HINTS[name] for name in dict.fromkeys(hints)) if hints else ""

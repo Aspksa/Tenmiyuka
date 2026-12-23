@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from cloudru import ChatError
-from experience import _norm, _plain_advice, _IMPERATIVE, _real_advice, _slot
+from experience import _CORRECTIONS, _norm, _plain_advice, _IMPERATIVE, _real_advice, _slot
 from local_retrieval import _private
 from persistent_vectors import _ACTIVE
 
@@ -75,7 +75,7 @@ _LABELS={"length":"Длина ответа","address-frequency":"Частота 
 _RATING={"мне понравился ответ":"like","мне понравился этот ответ":"like","мне понравился твой ответ":"like",
          "мне не понравился ответ":"dislike","мне не понравился этот ответ":"dislike","мне не понравился твой ответ":"dislike"}
 _RESULT=re.compile(r"(?:(?:да|нет),? )?(?:(?:это|совет|твой совет) )?(?P<neg>не )?(?:сработало|сработал|помогло|помог)(?:,? спасибо)?")
-_NOTE="""SELECT n.kind,n.text,n.source_id,e.kind,e.detail,e.quote,e.message_id
+_NOTE="""SELECT n.kind,n.text,n.source_id,e.kind,e.detail,e.quote,e.message_id,e.prior_quote
          FROM memory_notes n LEFT JOIN experience_candidates e ON e.memory_id=n.id AND e.note_version=n.version
          AND e.status='accepted' AND e.superseded=0 WHERE n.id=? AND n.version=? AND """+_ACTIVE
 
@@ -86,8 +86,8 @@ def _lesson(con,ident,version,secret):
     r=con.execute(_NOTE,(ident,version)).fetchone()
     if not r or _private(r[1],secret):
         return None
-    kind,value,cid,category,detail,quote,mid=r
-    slot=_slot(quote) if category=="preference" else None
+    kind,value,cid,category,detail,quote,mid,prior=r
+    slot=_slot(quote,prior) if category=="preference" else None
     if slot and slot[0] in _LABELS:
         return (_LABELS[slot[0]],slot,cid,mid)
     if kind=="lesson":
@@ -125,6 +125,15 @@ def record_trials(conn,cid,user_id,answer_id,text,answer,previous_assistant,*,le
     n=_norm(text) if len(text)<=120 else ""
     rating=_RATING.get(n,"none")
     result=_RESULT.fullmatch(n)
+    if previous_assistant and result and rating=="none":
+        # The new model never saw another model's private turn. Do not assign
+        # an unqualified outcome ("worked") across that explicit boundary.
+        # A person's explicit rating of the previous visible answer still
+        # belongs to that answer and its original model, not the new model.
+        pid,prior=previous_assistant
+        if not conn.execute("SELECT 1 FROM messages WHERE id=? AND conversation_id=? AND role='assistant' AND model=? AND content=?",
+                            (pid,cid,row[0],prior)).fetchone():
+            previous_assistant=None
     if previous_assistant and (rating!="none" or result):
         pid,prior=previous_assistant
         linked=conn.execute("""SELECT t.note_id,t.version FROM lesson_trials t JOIN messages a ON a.id=t.answer_id
@@ -204,16 +213,9 @@ def _observe(con,cid,uid,aid,text,answer,previous,model,refs,rating,result,secre
 
 # One observation of the same kind after two DIFFERENT assistant turns is a
 # possible habit, not two votes for a new permanent rule.
-_CORRECTIONS={
-    "задала сразу несколько вопросов":("one-question","Несколько вопросов сразу","Задавай один вопрос за раз."),
-    "повторила вопрос":("fresh-question","Повтор вопроса","Не повторяй уже заданный вопрос."),
-    "повторила одну и ту же фразу":("fresh-phrase","Повтор фразы","Не повторяй одно и то же."),
-    "ответила слишком официально":("less-formal","Слишком официальная речь","Обычно отвечай без официоза."),
-    "слишком часто повторяла обращение":("less-address","Повтор обращения","Не называй меня хозяином в каждом сообщении."),
-}
 def _patterns(con,cid,secret):
     where="AND e.cid=?" if cid else ""
-    rows=con.execute("""SELECT e.id,e.cid,e.message_id,e.prior_id,e.quote,p.content,q.content FROM experience_candidates e
+    rows=con.execute("""SELECT e.id,e.cid,e.message_id,e.prior_id,e.quote,p.content,q.content,p.model,q.model FROM experience_candidates e
         JOIN messages p ON p.id=e.prior_id AND p.conversation_id=e.cid AND p.role='assistant'
         JOIN messages q ON q.id=e.message_id AND q.conversation_id=e.cid AND q.role='user'
         JOIN experience_sources s ON s.candidate_id=e.id AND s.message_id=e.message_id
@@ -221,19 +223,25 @@ def _patterns(con,cid,secret):
         AND e.status IN('pending','accepted') """+where+" ORDER BY e.message_id DESC LIMIT 97",
         (cid,) if cid else ()).fetchall()
     groups={}
-    for eid,tid,mid,pid,quote,prior,current in rows[:96]:
+    for eid,tid,mid,pid,quote,prior,current,model,correction_model in rows[:96]:
+        if model!=correction_model or not isinstance(model,str) or not _MODEL.fullmatch(model) or _private(model,secret):continue
         if current.strip()!=quote or any(_private(x,secret) for x in (current,prior)): continue
         n=_norm(quote)
         item=next((v for suffix,v in _CORRECTIONS.items() if n.endswith(suffix)),None)
         if not item: continue
         kind,label,suggestion=item
-        obs=groups.setdefault(kind,{"kind":kind,"label":label,"suggestion":suggestion,"state":"candidate","evidence":{}})
+        obs=groups.setdefault((kind,tid,model),{"kind":kind,"conversationId":tid,"model":model,"label":label,"suggestion":suggestion,"state":"candidate","evidence":{}})
         obs["evidence"][pid]={"conversationId":tid,"messageId":mid,"priorMessageId":pid,"experienceId":eid}
     result=[]
     for group in groups.values():
         evidence=list(group.pop("evidence").values())
         if len(evidence)>=2:
-            result.append(dict(group,count=len(evidence),sources=evidence[:4]))
+            visible=con.execute("""SELECT e.id FROM experience_candidates e JOIN habit_basis b ON b.candidate_id=e.id
+                JOIN messages a ON a.id=b.answer_id WHERE e.cid=? AND e.detail='observed-habit'
+                AND e.text=? AND a.model=? AND e.status='pending'
+                GROUP BY e.id HAVING count(*)=2 ORDER BY e.message_id DESC LIMIT 1""",
+                (group["conversationId"],group["suggestion"],group["model"])).fetchone()
+            result.append(dict(group,count=len(evidence),sources=evidence[:4],proposalId=visible[0] if visible else None))
     return result,len(rows)>96
 
 
@@ -250,6 +258,41 @@ def _observe_counts(b,form,rating,outcome):
     if outcome in ("reported_success","reported_failure"): b["success" if outcome=="reported_success" else "failure"]+=1
 
 
+# User-reported style mismatches are a different dimension from an observed
+# punctuation limit, liking a response, or trying advice in the real world.
+# No source text is copied; every displayed receipt resolves to exact local IDs.
+_STYLE_ISSUE_SLOTS={
+    "задала сразу несколько вопросов":("question-count","one"),
+    "повторила вопрос":("question-repeat","avoid"),
+    "повторила одну и ту же фразу":("repetition","less"),
+    "слишком часто повторяла обращение":("address-frequency","occasionally"),
+    "ответила слишком официально":("register","plain"),
+}
+_REVIEW_ACTIONS={
+    "format":"Открой два отмеченных ответа и сравни их с правилом «один вопрос за раз». Если ограничение не подходит, измени или отмени правило в памяти.",
+    "outcome":"Сравни советы с отмеченными сообщениями о результате. Перед повторным применением уточни условия урока или не выбирай его для следующего ответа.",
+    "style-feedback":"Сопоставь исходную формулировку привычки с двумя поправками к конкретным ответам. Уточни правило в памяти либо пропусти его при следующей отправке.",
+}
+
+
+def _style_receipt(con,row,slot,secret):
+    if slot not in _STYLE_ISSUE_SLOTS.values():return None
+    item=con.execute("""SELECT e.message_id,e.quote,u.content,a.content,e.prior_quote
+        FROM experience_candidates e JOIN messages a ON a.id=e.prior_id AND a.role='assistant' AND a.conversation_id=e.cid
+        JOIN messages u ON u.id=e.message_id AND u.role='user' AND u.conversation_id=e.cid AND u.model=a.model
+        JOIN experience_sources x ON x.candidate_id=e.id AND x.message_id=e.message_id
+        WHERE e.cid=? AND e.prior_id=? AND e.kind='feedback' AND e.detail='style-error'
+        AND e.status IN('pending','accepted') AND e.superseded=0 AND e.closed=0
+        AND u.id=(SELECT min(id) FROM messages WHERE conversation_id=e.cid AND id>a.id) LIMIT 1""",
+        (row["conversationId"],row["answerId"])).fetchone()
+    if not item:return None
+    fid,quote,user,prior,saved=item
+    if (user.strip()!=quote or (saved is not None and saved!=prior.strip())
+            or any(_private(x,secret) for x in (user,prior))):return None
+    n=_norm(quote)
+    return fid if any(slot==value and n.endswith(suffix) for suffix,value in _STYLE_ISSUE_SLOTS.items()) else None
+
+
 def evolution_view(db,cid="",*,secret=None):
     """Bounded local evidence. No model evaluation, corpus backfill or new memory."""
     if not isinstance(cid,str) or (cid and not _ID.fullmatch(cid)): raise ChatError("Некорректный диалог.")
@@ -262,10 +305,18 @@ def evolution_view(db,cid="",*,secret=None):
             if not row["singleSelection"]: continue
             key=row["memoryId"],row["version"],row["model"]
             g=groups.setdefault(key,dict(memoryId=key[0],version=key[1],model=key[2],label=row["text"],
-                                          before=_counts(),after=_counts(),sources=[],seenBefore=set(),checkedPrompts=set()))
+                                          before=_counts(),after=_counts(),sources=[],seenBefore=set(),checkedPrompts=set(),
+                                          concerns={"format":[],"outcome":[],"style-feedback":[]}))
             after=g["after"];flag={"one_question_limit_met":1,"one_question_limit_exceeded":0}.get(row["formatCheck"],-1)
             _observe_counts(after,flag,row["rating"],row["outcome"])
             if row["outcome"]!="unknown" and row["feedbackId"] is not None:outcomes.add(row["feedbackId"])
+            slot=_lesson(con,key[0],key[1],secret)[1]
+            fid=_style_receipt(con,row,slot,secret)
+            for reason,hit in (("format",flag==0),("outcome",row["outcome"]=="reported_failure"),("style-feedback",fid is not None)):
+                if hit:
+                    receipt={k:row[k] for k in ("conversationId","promptId","answerId","feedbackId")}
+                    if reason=="style-feedback":receipt["feedbackId"]=fid
+                    g["concerns"][reason].append(receipt)
             if len(g["sources"])<4:
                 g["sources"].append({k:row[k] for k in ("conversationId","promptId","answerId","feedbackId")})
             tid=row["conversationId"]
@@ -293,9 +344,14 @@ def evolution_view(db,cid="",*,secret=None):
                 if matched>=4:break
         for g in groups.values():
             del g["seenBefore"],g["checkedPrompts"]
-            a=g["after"];g["review"]=a["exceeded"]>=2 or a["failure"]>=2
+            problems=g.pop("concerns")
+            reason=next((k for k in ("format","outcome","style-feedback") if len(problems[k])>=2),"")
+            g["styleReports"]=len(problems["style-feedback"])
+            g["reviewAdvice"]={"kind":reason,"action":_REVIEW_ACTIONS[reason],"evidence":problems[reason][:4]} if reason else None
+            a=g["after"];g["review"]=bool(reason)
             g["reason"]=("Дважды или чаще превышен явный лимит вопросов." if a["exceeded"]>=2 else
-                         "Получено не меньше двух явных сообщений о неудачном результате." if a["failure"]>=2 else "")
+                         "Получено не меньше двух явных сообщений о неудачном результате." if a["failure"]>=2 else
+                         "Есть две прямые поправки к той же форме ответа после выбора привычки." if reason=="style-feedback" else "")
         # Count only current, confirmed author entries from the same privacy gate
         # as automatic retrieval. Branch labels are evidence counts, not XP.
         condition=" AND e.cid=?" if cid else ""
@@ -316,12 +372,12 @@ def evolution_view(db,cid="",*,secret=None):
         # on display, not which existing reviewed rule may already express it.
         wanted={_slot(g["suggestion"]) for g in patterns}
         if wanted-active:
-            for quote,value,title in con.execute("""SELECT e.quote,n.text,c.title FROM experience_candidates e
+            for quote,prior,value,title in con.execute("""SELECT e.quote,e.prior_quote,n.text,c.title FROM experience_candidates e
                 JOIN memory_notes n ON n.id=e.memory_id AND n.version=e.note_version AND n.text=e.text
                 JOIN conversations c ON c.id=e.cid AND n.source_id=c.id WHERE e.kind='preference'
                 AND e.status='accepted' AND e.superseded=0 AND e.closed=0 AND """+_ACTIVE+" LIMIT 512"):
                 if not _private(value,secret) and not _private(title,secret):
-                    active.add(_slot(quote))
+                    active.add(_slot(quote,prior))
         for group in patterns:
             if _slot(group["suggestion"]) in active:
                 group["state"]="review"

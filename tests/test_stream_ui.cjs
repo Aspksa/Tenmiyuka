@@ -46,6 +46,11 @@ async function smoke(browser,width){
   await waitText('article.pending p','Начало ответа.');assert.equal(await pending.count(),1);
   assert.equal(await pending.getAttribute('aria-live'),'off');assert(await pending.locator('small').isVisible());
   assert.equal((await pending.locator('small').textContent()),'Предварительный текст');
+  await page.evaluate(()=>{window.originalPartial=document.querySelector('article.pending p').firstChild;
+    window.readNode=document.querySelector('article.assistant p');});
+  stage+=' И следующая строка.';await waitText('article.pending p','следующая строка');
+  assert(await page.evaluate(()=>window.originalPartial===document.querySelector('article.pending p').firstChild));
+  assert(await pending.locator('.bookPreview').count());
   const top=await page.locator('#scroll').evaluate(el=>{el.scrollTop=80;return el.scrollTop;});
   stage='Первый абзац.\nВторой абзац.\n<think>INTERNAL_TAG';
   await waitText('article.pending p','Второй абзац.');
@@ -54,6 +59,7 @@ async function smoke(browser,width){
   assert(polls.every(p=>p.requestId===sends[0].requestId));release();
   await waitText('#notice','Ответ сохранён');
   assert.equal(await pending.count(),0);assert.equal(await page.locator('#scroll').evaluate(el=>el.scrollTop),top);
+  assert(await page.evaluate(()=>window.readNode===document.querySelector('article.assistant p')));
   const prose=page.locator('article.assistant p').last();
   assert.equal(await prose.textContent(),long);assert.equal(await prose.getAttribute('class'),'bookProse');
   assert.equal(await prose.locator('.bookThought').count(),1);assert.equal(await prose.locator('.bookSpeech').count(),2);

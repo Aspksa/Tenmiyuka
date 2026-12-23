@@ -228,3 +228,13 @@ dialog{background:#1b191a;border:1px solid #4b3b2b;border-radius:18px;box-shadow
   .bookProse .bookParagraphStart{margin-inline-start:.68em}
 }
 @media (forced-colors:active){.bookProse .bookSpeech,.bookProse .bookThought{color:CanvasText}}
+/* A chapter seam marks an explicitly opened or relocated scene, not each turn.
+   No motion, artificial pauses, or generated characters in the copied prose. */
+.sceneDivider{display:flex;align-items:center;gap:.7em;margin:4px 0 15px;color:#c0a885;font:500 .76rem/1.35 "Segoe UI",system-ui,sans-serif;overflow-wrap:anywhere}
+.sceneDivider::before{content:attr(data-label)}
+.sceneDivider::after{content:"";flex:0 1 4.5em;border-block-start:1px solid #665741}
+#messages article.pending.streaming .bookPreview{
+  max-inline-size:min(100%,62ch);font:400 clamp(1.05rem,1rem + .35vw,1.22rem)/1.75 Georgia,"Times New Roman",serif;
+}
+@media(max-width:780px){#messages article.pending.streaming .bookPreview{font-size:clamp(1.05rem,3.8vw,1.14rem);line-height:1.73}}
+@media(forced-colors:active){.sceneDivider{color:CanvasText}.sceneDivider::after{border-color:GrayText}}

@@ -257,7 +257,7 @@ function actionRanges(text) {
 function bookLines(text,actions,explicitScene=false) {
   // Technical excerpts and quoted examples must look as typed, even when
   // their lines happen to start with a dash. Do not infer hidden thoughts.
-  if(text.length<240 || text.length>200000 || /[`]|^ {0,3}(?:~~~|#{1,6}\s|[-+*>]\s|\d+[.)]\s|\|)|^ {4}\S|^\t|https?:\/\/|<\/?[A-Za-z][^>\n]*>/m.test(text))return null;
+  if((!explicitScene && text.length<240) || text.length>200000 || /[`]|^ {0,3}(?:~~~|#{1,6}\s|[-+*>]\s|\d+[.)]\s|\|)|^ {4}\S|^\t|https?:\/\/|<\/?[A-Za-z][^>\n]*>/m.test(text))return null;
   const lines=[];let voices=0,narration=false,previousEnd=0;
   for(const m of text.matchAll(/[^\r\n]+/g)){
     const line=m[0].trim();
@@ -282,16 +282,35 @@ function bookLines(text,actions,explicitScene=false) {
     previousEnd=to;
   }
   return ((voices>=2 && (narration || actions)) || (voices && actions && /\n\s*\n/.test(text)) ||
-    (explicitScene && narration && /\n\s*\n/.test(text)))?lines:null;
+    (explicitScene && (voices || actions || narration)))?lines:null;
 }
-function renderAnswer(node,text,prompt='') {
-  // Format the answer, not the user's draft. A request to quote or inspect
-  // literal text takes precedence over a passage merely resembling a novel.
+// Reader-only continuity is derived while rendering local visible turns, never
+// from another thread or from the model's guesses. A noncontinuation resets it.
+const sceneDisplay=new WeakMap(), renderedRows=new WeakMap();
+function readingScene(prompt,previous) {
   const cue=prompt.trim().toLocaleLowerCase('ru').replace(/ё/g,'е');
-  if(/^(?:процитируй|скопируй дословно|повтори дословно|покажи дословно|проверь код|объясни код|напиши код|переведи код)(?=[:.,!\s]|$)/u.test(cue)){
-    node.textContent=text;return;
-  }
-  const explicitScene=/^(?:сцена[:：]|(?:напиши|продолжи|опиши|покажи) (?:новую |эту |нашу |следующую |длинную )?(?:сцену|главу)(?=[:.,!\s]|$))/u.test(cue);
+  const literal=/^(?:процитируй|скопируй дословно|повтори дословно|покажи дословно|проверь код|объясни код|напиши код|переведи код)(?=[:.,!\s]|$)/u.test(cue);
+  if(literal)return {literal:true};
+  const start=/^(?:сцена\s*[:：]|(?:напиши|продолжи|продолжай|пиши|опиши|покажи) (?:новую |эту |нашу |следующую |длинную )?(?:сцену|главу)(?=[:.,!\s]|$))/u.test(cue);
+  // A location is a whole, author-supplied label, not a guess from an
+  // incidental mention ("я не в саду") or an assistant-generated setting.
+  const first=prompt.trim().split(/\r?\n/,2);
+  const label=/^(?:место(?: сцены)?|локация)\s*[:：]\s*([\p{L}][\p{L}\p{M} ’'-]{0,47})\s*[.!]?$/iu;
+  const place=(start && first[1] && label.exec(first[1]) || label.exec(first[0]))?.[1]?.trim() || '';
+  const locations={'в саду':'Сад','в библиотеке':'Библиотека','в тронном зале':'Тронный зал',
+    'в кузне':'Кузня','в покоях':'Покои','на площади':'Площадь','в деревне':'Деревня'};
+  const exact=/^(?:сцена\s*[:：]\s*|теперь мы |мы оказались )(в саду|в библиотеке|в тронном зале|в кузне|в покоях|на площади|в деревне)[.!]?$/u.exec(cue);
+  const setting=place || (exact ? locations[exact[1]] : '');
+  const next=Boolean(previous?.active) && (/^(?:и (?:что )?дальше|дальше|а дальше|что дальше|продолж(?:и|ай|аем|им)|ещ[её](?: немного)?)(?:[\s.!?…]+)?$/u.test(cue) || Boolean(setting));
+  if(!start && !next)return {};
+  const location=setting || (next ? previous.location : '');
+  const boundary=!previous?.active || Boolean(setting && setting!==previous.location) ||
+    /^(?:напиши|опиши|покажи) (?:новую|следующую) (?:сцену|главу)/u.test(cue);
+  return {active:true,location,boundary};
+}
+function renderAnswer(node,text,scene={}) {
+  if(scene.literal){node.textContent=text;return;}
+  const explicitScene=Boolean(scene.active);
   const ranges=actionRanges(text);
   const lines=bookLines(text,ranges.length,explicitScene);
   if(!ranges.length && !lines){node.textContent=text;return;}
@@ -345,12 +364,22 @@ function message(role, text, model = '', follow=true) {
     item.append(label);
   }
   const content = document.createElement('p');
-  if (role === 'assistant') {
+  if (role === 'assistant' || role === 'pending') {
     const prior=$('messages').lastElementChild;
-    renderAnswer(content,text,prior?.classList.contains('user') ? prior.querySelector('p')?.textContent || '' : '');
+    const scene=prior?.classList.contains('user') ? readingScene(prior.querySelector('p')?.textContent || '',
+      sceneDisplay.get(prior.previousElementSibling)) : {};
+    sceneDisplay.set(item,scene);
+    if(role==='assistant'){
+      renderAnswer(content,text,scene);
+      if(scene.boundary && content.classList.contains('bookProse')){
+        const heading=document.createElement('span');heading.className='sceneDivider';
+        heading.dataset.label=scene.location || 'Сцена';heading.setAttribute('aria-hidden','true');item.prepend(heading);
+      }
+    }else content.textContent=text;
   }
   else content.textContent = text;
   item.append(content);
+  renderedRows.set(item,{role,text,model});
   $('messages').append(item);
   if(follow)toLatest();
   return item;
@@ -360,7 +389,7 @@ function message(role, text, model = '', follow=true) {
 let stopActiveProgress=null;
 function watchProgress(id,cid,item) {
   stopActiveProgress?.();
-  let stopped=false,timer,attempt=0,lastText='';
+  let stopped=false,timer,attempt=0,lastText='',visible='';
   const ctl=new AbortController(), body=item.querySelector('p');
   const label=document.createElement('small');label.textContent='Предварительный текст';
   label.hidden=true;item.prepend(label);
@@ -388,9 +417,13 @@ function watchProgress(id,cid,item) {
         lastText=row.text;
         if(clean) {
           item.classList.add('streaming');label.hidden=false;
-          body.textContent=clean;
+          if(!visible){body.replaceChildren(document.createTextNode(clean));}
+          else if(clean.startsWith(visible)){body.firstChild.appendData(clean.slice(visible.length));}
+          else {body.firstChild.replaceData(0,visible.length,clean);}
+          visible=clean;
+          if(sceneDisplay.get(item)?.active)body.classList.add('bookPreview');
         }else if(!label.hidden){
-          body.textContent='Тэнмиюка отвечает…';label.hidden=true;item.classList.remove('streaming');
+          visible='';body.classList.remove('bookPreview');body.textContent='Тэнмиюка отвечает…';label.hidden=true;item.classList.remove('streaming');
         }
         if(follow)toLatest();else latestState();
       }
@@ -401,19 +434,31 @@ function watchProgress(id,cid,item) {
   return stop;
 }
 window.addEventListener('pagehide',()=>stopActiveProgress?.());
-async function setThread(id, messages = [], local = null) {
+async function setThread(id, messages = [], local = null, keepView=false) {
   stopActiveProgress?.();
   const next = local || (await request('draft-get',{id})).draft;
+  const preserve=keepView && (id===current || !current);
+  const readingTop=preserve && !nearBottom() ? $('scroll').scrollTop : null;
   current = id;
   draft = {...next};
   saved = {...next};
   recoveryState = '';
   saveError = '';
   $('title').textContent = state.chats.find(row => row.id === id)?.title || 'Новый диалог';
-  $('messages').replaceChildren();
+  const list=$('messages');
+  // On completion keep the identical prefix (and native text selection).
+  // The stored history is authoritative; replace only the divergent tail.
+  let keep=0;
+  while(preserve && keep<messages.length && keep<list.childElementCount){
+    const el=list.children[keep], old=renderedRows.get(el), row=messages[keep];
+    if(!old || old.role!==row.role || old.text!==row.content || old.model!==(row.model||''))break;
+    if(Number.isSafeInteger(row.messageId))el.dataset.messageId=String(row.messageId);
+    keep++;
+  }
+  while(list.childElementCount>keep)list.lastElementChild.remove();
   $('welcome').hidden = messages.length > 0;
-  for (const row of messages) {
-    const item=message(row.role, row.content, row.model,false);
+  for (let i=keep;i<messages.length;i++) {
+    const row=messages[i],item=message(row.role,row.content,row.model,false);
     if (Number.isSafeInteger(row.messageId)) item.dataset.messageId=String(row.messageId);
   }
   $('text').value = draft.text;
@@ -423,14 +468,14 @@ async function setThread(id, messages = [], local = null) {
   draftStatus(draft.text ? 'Черновик на этом компьютере' : '');
   note(draft.requestId ? 'Есть незавершённая отправка. Повторного запроса к модели не будет.' : '');
   controls();
-  toLatest();
+  if(readingTop===null)toLatest();else {$('scroll').scrollTop=readingTop;latestState();}
   window.dispatchEvent(new CustomEvent('tenmiyuka:thread',{detail:{id}}));
 }
-async function openThread(id, anchor = null) {
+async function openThread(id, anchor = null, keepView=false) {
   await flushDraft();
   const messages = id ? (await request('history',anchor===null?{id}:{id,includeIds:true})).messages : [];
   if(anchor!==null && !messages.some(row=>row.messageId===anchor)) throw Error('Фрагмент больше недоступен.');
-  await setThread(id,messages);
+  await setThread(id,messages,null,keepView);
   if (draft.requestId) await checkResult();
   if(anchor!==null && current===id) {
     const target=[...$('messages').children].find(row=>row.dataset.messageId===String(anchor));
@@ -450,13 +495,9 @@ async function applyResult(result) {
     $('text').value = textBefore;
     throw error;
   }
-  // The reader can move up while the provider is working. Preserve that
-  // position when the same conversation is rebuilt from the stored result.
-  const previousScroll=(!current || current===result.id) && !nearBottom() ? $('scroll').scrollTop : null;
   state.chats = (await request('state')).chats;
-  await openThread(result.id);
+  await openThread(result.id,null,true);
   note('Ответ сохранён в истории.');
-  if(previousScroll!==null){$('scroll').scrollTop=previousScroll;latestState();}
 }
 async function checkResult() {
   if (!draft?.requestId) return;
@@ -691,7 +732,7 @@ $('sendForm').onsubmit = async event => {
       }
     }
   });
-  $('text').focus();
+  $('text').focus({preventScroll:true});
 };
 $('panel').onclick = () => panel(!panelOpen);
 $('closeSide').onclick = () => panel(false);
