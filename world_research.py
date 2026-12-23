@@ -36,7 +36,7 @@ WORLD_MIGRATION=(
     "CREATE INDEX world_sources_recent ON world_sources(checked_at DESC,id)",
 )
 
-_PROVIDERS={"wiki-ru":"https://ru.wikipedia.org/w/api.php","wiki-en":"https://en.wikipedia.org/w/api.php","searxng":None}
+_PROVIDERS={"wiki-ru":"https://ru.wikipedia.org/w/api.php","wiki-en":"https://en.wikipedia.org/w/api.php","wiki-zh":"https://zh.wikipedia.org/w/api.php","searxng":None}
 _SETTING="world.search.config"
 _WINDOW=600
 _UA="TenmiyukaResearch/1.0 (https://github.com/Aspksa/Tenmiyuka; local opt-in)"
@@ -170,7 +170,7 @@ def _fetch_json(endpoint,params):
         raise ChatError("Не удалось получить безопасный ответ поискового сервера. Запрос не повторялся.",502) from None
 
 
-def _page_bytes(url):
+def _page_bytes(url,*,deep=False):
     """GET precisely one approved HTTPS resource; the publisher sees no query or referring page."""
     u=urlsplit(url)
     if _safe_url(url)!=url:raise ChatError("Ссылка не подходит для безопасного чтения.",403)
@@ -188,14 +188,14 @@ def _page_bytes(url):
             charset=(raw.headers.get_content_charset() or 'utf-8').lower()
             if charset not in {"utf-8","utf8","windows-1251","cp1251","iso-8859-1","windows-1252"}:
                 raise ChatError("Кодировка страницы не поддерживается.",422)
-            buf=bytearray();cap=256*1024
+            buf=bytearray();cap=(512 if deep else 256)*1024
             while len(buf)<=cap:
                 if time.monotonic()>=end:raise TimeoutError()
                 if conn.sock:conn.sock.settimeout(max(.05,end-time.monotonic()))
                 block=raw.read1(min(8192,cap+1-len(buf)))
                 if not block:break
                 buf.extend(block)
-            if len(buf)>cap:raise ChatError("Страница превышает предел локального чтения (256 КиБ).",422)
+            if len(buf)>cap:raise ChatError(f"Страница превышает предел локального чтения ({cap//1024} КиБ).",422)
             return buf.decode(charset)
         finally:conn.close()
     except (OSError,ValueError,RecursionError,http.client.HTTPException):
@@ -239,9 +239,9 @@ class _Article(HTMLParser):
         if not self.hidden and self.paragraph is not None:self.paragraph.append(data)
 
 
-def _article(url,secret):
+def _article(url,secret,*,deep=False):
     if not _safe_url(url,secret):raise ChatError("Ссылка содержит закрытые данные.",403)
-    raw=_page_bytes(url)
+    raw=_page_bytes(url,deep=True) if deep else _page_bytes(url)
     if secret and secret in raw:raise ChatError("Страница содержит закрытые данные.",403)
     parser=_Article()
     try:
@@ -251,7 +251,8 @@ def _article(url,secret):
     text=" ".join(parser.article or parser.body)
     if len(text)<30:raise ChatError("На странице нет достаточного доступного текста.",422)
     if _private(text,secret):raise ChatError("Текст страницы содержит признаки закрытых данных.",403)
-    return (text if len(text)<=1000 else text[:999].rstrip()+"…"),parser.published
+    maximum=4000 if deep else 1000
+    return (text if len(text)<=maximum else text[:maximum-1].rstrip()+"…"),parser.published
 
 
 class _Plain(HTMLParser):
@@ -285,11 +286,23 @@ def _source_date(raw):
     return raw
 
 
-def _search(provider,destination,query,accessed,secret):
+def _search(provider,destination,query,accessed,secret,*,language=None,time_range="",category=None):
+    query=_query(query,secret)
+    if (provider not in _PROVIDERS or (provider.startswith("wiki-") and destination!=_PROVIDERS[provider])
+            or (provider=="searxng" and _endpoint(destination)!=destination) or (secret and secret in destination)):
+        raise ChatError("Проверьте выбранное направление поиска.")
+    if language not in (None,"ru","en","zh-CN") or time_range not in ("","day","month","year") or category not in (None,"science","news"):
+        raise ChatError("Неподдерживаемые параметры поиска.")
+    if provider.startswith("wiki-") and (time_range or category or language not in (None,_WIKI_LANG[provider])):
+        raise ChatError("Энциклопедия не поддерживает такие ограничения поиска.")
     if provider.startswith("wiki-"):
         params=dict(action="query",format="json",formatversion=2,generator="search",gsrsearch=query,gsrlimit=5,gsrnamespace=0,
                     prop="extracts|revisions",exintro=1,explaintext=1,exchars=650,exlimit=5,rvprop="timestamp")
-    else:params=dict(q=query,format="json",safesearch=1)
+    else:
+        params=dict(q=query,format="json",safesearch=1)
+        if language:params["language"]=language
+        if time_range:params["time_range"]=time_range
+        if category:params["categories"]=category
     data=_fetch_json(destination,params)
     if "error" in data:raise ChatError("Поисковый сервис сообщил об ошибке. Запрос не повторялся.",502)
     wiki=provider.startswith("wiki-")
@@ -365,6 +378,7 @@ def _selected(receipt,ids,secret):
     lookup={r["id"]:r for r in receipt['results']}
     if any(k not in lookup for k in ids):raise ChatError(_EXPIRED,409)
     rows=[lookup[k] for k in ids]
+    if any(_private(q,secret) for r in rows for q in r.get("foundBy",[])):raise ChatError("Запрос источника содержит закрытые данные.",403)
     _query(receipt["query"],secret)
     if any(not _safe_url(r["url"],secret) or any(_private(r[k],secret) for k in ("title","excerpt","publisher")) for r in rows):
         raise ChatError("Подборка содержит закрытые данные и не может быть использована.",403)
@@ -381,6 +395,117 @@ def _graph(entries):
     return dict(nodes=list(nodes.values()),edges=[{"from":a,"to":b,"type":k} for a,b,k in sorted(edges)])
 
 
+_WIKI_LANG={"wiki-ru":"ru","wiki-en":"en","wiki-zh":"zh-CN"}
+_PLAN_KEYS=("provider","queries","language","timeRange","intent","domain")
+_TERMS={
+    "ru":{"general":("источники","описание"),"official":("официальная документация","техническая спецификация"),
+          "science":("исследование","методы и результаты"),"news":("дата публикации","заявление")},
+    "en":{"general":("sources","overview"),"official":("official documentation","technical specification"),
+          "science":("research paper","methods and results"),"news":("publication date","statement")},
+    "zh-CN":{"general":("资料","概述"),"official":("官方文档","技术规范"),"science":("研究论文","研究方法"),"news":("发布日期","声明")},
+}
+
+
+def _plan(body,raw,provider,secret):
+    q=_query(body.get("query",raw),secret)
+    language=body.get("language",_WIKI_LANG.get(provider,"ru"))
+    intent=body.get("intent","general");span=body.get("timeRange","");domain=body.get("domain","")
+    if (not isinstance(language,str) or language not in _TERMS or not isinstance(intent,str) or intent not in _TERMS[language]
+            or span not in ("","day","month","year") or not isinstance(domain,str)):
+        raise ChatError("Проверьте язык, цель и период поиска.")
+    domain=domain.lower().strip()
+    if domain and (not _host(domain) or _private(domain,secret)):
+        raise ChatError("Для ограничения укажите открытый домен без пути и параметров.")
+    if provider in _WIKI_LANG and (domain or span or intent!="general" or language!=_WIKI_LANG[provider]):
+        raise ChatError("Для документации, свежих публикаций или ограничения по домену выберите SearXNG; язык Wikipedia задаётся её изданием.")
+    queries=body.get("queries")
+    prefix="site:"+domain+" " if domain else ""
+    if queries is None:
+        # Preserve named entities/spelling. Only strip an actual search command;
+        # remove no qualifiers, translate no user text, consult no private data.
+        seed=re.sub(r"^(?:(?:пожалуйста[, ]+)?(?:найди|поищи|посмотри|проверь)(?: в интернете| в сети| информацию)? (?:о |об |про )?|(?:please )?(?:search for|look up) )","",q.strip(),flags=re.I).strip().rstrip("?!")
+        seed=seed if len(seed)>=2 else q
+        # A plain Wikipedia lookup needs one title-oriented query by default.
+        # Where useful, introduce bounded editable variants for a composed topic.
+        queries=[seed]
+        complex_topic=bool(re.search(r"\b(?:сравни|сравнить|отличие|разница|compare|versus)\b|比较|区别",seed,re.I))
+        if complex_topic:
+            expr=re.sub(r"^(?:сравни(?:ть)?|сравнение|compare|比较)\s*","",seed,flags=re.I)
+            parts=re.split(r"\s+(?:и|или|с|vs\.?|versus|and)\s+|[和与]",expr,maxsplit=1,flags=re.I)
+            if len(parts)==2 and all(len(part.strip())>=2 for part in parts):queries.extend(part.strip() for part in parts)
+        if len(queries)==1 and (intent!="general" or (provider=="searxng" and len(seed.split())>=6)):
+            queries.extend(seed+" "+t for t in _TERMS[language][intent])
+        queries=[v for idx,v in enumerate(queries) if not idx or len(prefix+v)<=200]
+    if not isinstance(queries,list) or not 1<=len(queries)<=3:raise ChatError("Выберите от одного до трёх публичных запросов.")
+    result=[]
+    for value in queries:
+        value=_query(value,secret)
+        if prefix and not value.startswith(prefix):value=_query(prefix+value,secret)
+        if value in result:raise ChatError("Уберите повторяющийся поисковый запрос.")
+        result.append(value)
+    return dict(query=q,provider=provider,queries=result,language=language,intent=intent,timeRange=span,domain=domain)
+
+
+_PROJECT_DOCS=(
+    (r"\bpython\b",("docs.python.org",)),(r"\bsqlite\b",("sqlite.org",)),
+    (r"\bpostgres(?:ql)?\b",("postgresql.org",)),(r"\bnode(?:\.?js)?\b",("nodejs.org",)),
+    (r"\bopenai\b",("platform.openai.com","developers.openai.com","openai.com")),
+    (r"\bcloud\.ru\b",("cloud.ru",)),(r"\bsearxng\b",("docs.searxng.org",)),
+    (r"\bmediawiki\b",("mediawiki.org",)),
+)
+
+
+def _publisher_hint(r,domain,query):
+    host=urlsplit(r["url"]).hostname
+    if domain and (host==domain or host.endswith("."+domain)):
+        return 0,"Запрошенный домен; авторство утверждения не проверено."
+    for pattern,hosts in _PROJECT_DOCS:
+        if re.search(pattern,query,re.I) and any(host==h or host.endswith("."+h) for h in hosts):
+            return 1,"Домен названного проекта; проверьте дату и версию его документации."
+    if host in {"arxiv.org","pubmed.ncbi.nlm.nih.gov","doi.org","openalex.org","crossref.org"} or host.endswith(".edu"):
+        return 2,"Научный сайт или каталог; проверьте авторов и исходную работу."
+    if host.startswith(("docs.","developer.","developers.")) or re.search(r"/(?:docs|documentation|specification)(?:/|$)",urlsplit(r["url"]).path,re.I):
+        return 3,"Адрес похож на раздел документации; сверьте владельца продукта."
+    if host.endswith((".gov",".gov.uk",".gov.cn",".gov.ru")):
+        return 2,"Домен государственного учреждения; не подтверждает конкретное утверждение."
+    return 4,None
+
+
+def _fresh(date,kind,checked,span):
+    if not date:return {"status":"unknown","ageDays":None}
+    try:
+        # Do not silently interpret an agency's date-only publication as midnight
+        # in the user's timezone. This is a coarse calendar-age signal, not SLA.
+        ds=datetime.fromisoformat(date.replace("Z","+00:00"))
+        if ds.tzinfo:ds=ds.astimezone(timezone.utc)
+        d=ds.date()
+        c=datetime.fromisoformat(checked.replace("Z","+00:00")).astimezone(timezone.utc).date()
+    except (ValueError,TypeError,OverflowError):return {"status":"unknown","ageDays":None}
+    age=(c-d).days
+    return dict(status=("future" if age<0 else "revision-only" if kind=="revision" else
+                        "outside-window" if span and age>{"day":1,"month":31,"year":366}[span] else "dated"),ageDays=age)
+
+
+_CLAIM=re.compile(r"(?<![\w])(?:формат|протокол|режим|format|protocol|mode) [\w.+-]{1,28} (?:не поддерживается|поддерживается|is not supported|is supported)(?![\w])",re.I)
+
+
+def _claims(rows):
+    groups={}
+    for r in rows:
+        for m in _CLAIM.finditer(r["excerpt"]):
+            raw=m[0];words=raw.casefold().split();target=" ".join(words[:2])
+            sign="не" not in words and "not" not in words
+            groups.setdefault(target,[]).append((sign,r["publisher"],r["id"],raw))
+    found=[]
+    for target,items in groups.items():
+        for i,(sign,host,k,raw) in enumerate(items):
+            other=next((it for it in items[i+1:] if it[0]!=sign and it[1]!=host),None)
+            if other:
+                found.append(dict(label=target,sourceIds=[k,other[2]],quotes=[raw,other[3]]));break
+        if len(found)==3:break
+    return found
+
+
 def _response(rid,rec):
     rows=rec["results"];general=rec["provider"]=="searxng"
     comparison=_comparison(rows)
@@ -388,8 +513,38 @@ def _response(rid,rec):
               ["Фрагменты выдачи, не прочитанные страницы."] if general else
               ["Начало энциклопедических статей. Дата правки не является датой события."])
     if comparison["differences"]:warnings.append("Есть разные численные значения. Проверьте объект, период и единицы; это не автоматическое исправление.")
+    comparisons=_claims(rows)
+    if comparisons:
+        comparison["claimDifferences"]=comparisons
+        warnings.append("В выдержках противоположные формулировки. Проверьте, относятся ли они к одному продукту и версии.")
+    plan=rec.get("plan",{})
+    undated=sum(not r.get("sourceDate") for r in rows)
+    reasons=[]
+    if not rows:reasons.append("Нет подходящих источников в доступной выдаче.")
+    elif comparison["publishers"]<2:reasons.append("Видна только одна доменная группа.")
+    if rows and all(r["kind"]=="search-snippet" for r in rows):reasons.append("Есть только поисковые фрагменты; страницы не прочитаны.")
+    if undated:reasons.append(f"Без даты источника: {undated}.")
+    if any((r.get("freshness") or {}).get("status")=="outside-window" for r in rows):
+        reasons.append("Некоторые даты вне запрошенного периода; поисковые системы могут не поддерживать фильтр.")
+    if any(a["status"]=="failed" for a in rec.get("attempts",[])):reasons.append("Часть подтверждённых запросов не выполнена.")
+    if differences:=comparison.get("differences") or comparisons:reasons.append("Есть расхождения, которые требуют проверки контекста.")
+    if plan.get("intent")=="official":reasons.append("Название домена или рубрики не подтверждает, что это первоисточник.")
+    level="empty" if not rows else "limited" if comparison["publishers"]<2 or all(r["kind"]=="search-snippet" for r in rows) or differences else "several-domains"
+    quality=dict(level=level,undated=undated,reasons=reasons)
+    # A new formulation is just an editable suggestion; this function is pure.
+    follow=None
+    if level in ("empty","limited"):
+        language=plan.get("language",_WIKI_LANG.get(rec["provider"],"ru"))
+        previous=plan.get("queries",[rec["query"]])
+        opts=(rec["query"]+" "+t for t in _TERMS[language]["general" if rec["provider"].startswith("wiki-") else "official"])
+        extra=next((x for x in opts if len(x)<=200 and x not in previous),None)
+        if extra:follow=dict(query=extra,reason="Уточните формулировку и подтвердите новый поиск отдельно.")
     return dict(researchId=rid,query=rec["query"],provider=rec["provider"],destination=rec["destination"],
-                results=copy.deepcopy(rows),checkedAt=rec["checkedAt"],comparison=comparison,warnings=warnings)
+                results=copy.deepcopy(rows),checkedAt=rec["checkedAt"],comparison=comparison,warnings=warnings,
+                quality=quality,followUp=follow,savedComparisons=copy.deepcopy(rec.get("savedComparisons",[])),
+                **({k:copy.deepcopy(rec[k]) for k in ("plan","attempts","language") if k in rec}))
+
+
 
 
 class WorldResearch:
@@ -433,9 +588,97 @@ class WorldResearch:
         entries=[]
         for ident,version,j,checked in rows[:40]:
             item=json.loads(j)
-            if not _safe_url(item["url"],secret) or any(_private(item[k],secret) for k in ("query","title","excerpt")):continue
+            if (not _safe_url(item["url"],secret) or any(_private(item[k],secret) for k in ("query","title","excerpt"))
+                    or any(_private(q,secret) for q in item.get("foundBy",[]))):continue
             entries.append(dict(item,id=ident,version=version,status="source",checkedAt=checked))
         return dict(entries=entries,graph=_graph(entries),more=len(rows)>40,nextOffset=offset+40 if len(rows)>40 else None)
+
+    def monitor_search(self,query,provider,destination,language=None,*,secret=None):
+        """One question approved by the local topic monitor. No fallback/receipts.
+        Scheduler checks standing consent, offline/safe state and due time before
+        calling here; revalidate the destination and current key at dispatch.
+        """
+        if self._destination(provider)!=destination:raise ChatError("Адрес темы изменён. Нужно новое подтверждение.",409)
+        q=_query(query,secret);now=_now()
+        if not self._inflight.acquire(blocking=False):raise ChatError("Поиск уже выполняется.",429)
+        try:
+            rows=_search(provider,destination,q,now,secret,language=language)
+        finally:self._inflight.release()
+        return dict(query=q,provider=provider,destination=destination,language=language,results=rows,checkedAt=now)
+
+    def _compared(self,rec,secret):
+        queries=rec.get("plan",{}).get("queries",[rec["query"]])
+        queries=list(dict.fromkeys([rec["query"],*queries]))
+        urls={r["url"]:r for r in rec["results"]}
+        if not urls:return []
+        qs=",".join("?" for _ in queries);us=",".join("?" for _ in urls)
+        # Compare ONLY the local public research library; neither chat, persona
+        # nor the private notes table is queried or uploaded to the search site.
+        with self.db._connect() as con:
+            con.execute("BEGIN")
+            # Pinned refresh must still work when dozens of OTHER queries have
+            # saved this same URL: the broad cross-query list is only an aid.
+            for r in urls.values():
+                exact=con.execute("SELECT id,version,record_json FROM world_sources WHERE provider=? AND query=? AND url=?",
+                                  (rec["provider"],rec["query"],r["url"])).fetchone()
+                if exact:
+                    old=json.loads(exact[2])
+                    if not any(_private(old[k],secret) for k in ("title","excerpt","query")):
+                        r["saved"]=dict(id=exact[0],version=exact[1],changed=_different(old,r),
+                                        previous={k:old[k] for k in ("title","excerpt","kind","sourceDate","dateKind")})
+            rows=con.execute("SELECT id,version,checked_at,record_json FROM world_sources WHERE url IN ("+us+
+                ") OR query IN ("+qs+") ORDER BY (url IN ("+us+")) DESC,checked_at DESC,id LIMIT 24",
+                (*urls,*queries,*urls)).fetchall()
+        found=[]
+        for ident,version,checked,raw in rows:
+            old=json.loads(raw);url=old["url"]
+            if (not _safe_url(url,secret) or any(_private(old[k],secret) for k in ("query","title","excerpt"))
+                    or any(_private(q,secret) for q in old.get("foundBy",[]))):continue
+            new=urls.get(url)
+            item=dict(sourceId=new["id"] if new else None,savedId=ident,version=version,title=old["title"],
+                      url=url,checkedAt=checked,relation="same-url" if new else "same-query",
+                      changed=_different(old,new) if new and old.get("kind")==new.get("kind") else None)
+            if len(found)<8:found.append(item)
+        return found
+
+    def _search_plan(self,plan,dest,bind,gen,secret):
+        by_url={};attempts=[]
+        if not self._inflight.acquire(blocking=False):raise ChatError("Дождитесь предыдущего поиска.",429)
+        try:
+            for q in plan["queries"]:
+                if _private(q,secret) or not q:raise ChatError("Уберите закрытые данные из запроса.",403)
+                with self.lock:
+                    if gen!=self.generation:raise ChatError(_EXPIRED,409)
+                try:
+                    rows=_search(plan["provider"],dest,q,_now(),secret,language=plan["language"],time_range=plan["timeRange"],
+                                 category=plan["intent"] if plan["intent"] in ("news","science") else None)
+                except ChatError as err:
+                    if err.status in (403,400):raise
+                    attempts.append(dict(query=q,status="failed",count=0));continue
+                accepted=0
+                for r in rows:
+                    host=urlsplit(r["url"]).hostname
+                    if plan["domain"] and not(host==plan["domain"] or host.endswith("."+plan["domain"])):continue
+                    accepted+=1
+                    if r["url"] in by_url:
+                        by_url[r["url"]]["foundBy"].append(q);continue
+                    r["foundBy"]=[q]
+                    r["_sourceOrder"],r["sourceHint"]=_publisher_hint(r,plan["domain"],plan["query"])
+                    r["freshness"]=_fresh(r["sourceDate"],r["dateKind"],r["accessedAt"],plan["timeRange"])
+                    by_url[r["url"]]=r
+                attempts.append(dict(query=q,status="ok",count=accepted))
+        finally:self._inflight.release()
+        rows=list(by_url.values())
+        if plan["intent"] in ("official","science"):
+            rows.sort(key=lambda r:r["_sourceOrder"])  # A visible lead, never a truth score.
+        for r in rows:r.pop("_sourceOrder",None)
+        rec=dict(query=plan["query"],provider=plan["provider"],language=plan["language"],destination=dest,bind=bind,
+                 results=rows[:12],checkedAt=_now(),plan=plan,attempts=attempts)
+        rec["savedComparisons"]=self._compared(rec,secret)
+        with self.lock:
+            if gen!=self.generation:raise ChatError(_EXPIRED,409)
+            rid=self._put(self.receipts,rec,8)
+        return _response(rid,rec)
 
     def handle(self,route,body,*,offline=False,read_only=False,secret=None):
         if not isinstance(body,dict):raise ChatError("Некорректная форма поиска.")
@@ -453,6 +696,23 @@ class WorldResearch:
             # Changing the endpoint invalidates outstanding consent tickets.
             with self.lock:self.generation+=1;self.previews.clear();self.receipts.clear()
             return conf
+        if route=="world-plan-preview":
+            raw=body.get("text");bind=_binding(raw,body.get("model"),body.get("conversationId"));_clean(raw,secret)
+            provider=body.get("provider",self._config()["provider"]);dest=self._destination(provider)
+            plan=_plan(body,raw,provider,secret)
+            with self.lock:ticket=self._put(self.previews,("plan",plan,dest,bind,self.generation),12)
+            notice=("Только перечисленные строки и параметры будут переданы SearXNG и выбранным им поисковым системам."
+                    if provider=="searxng" else "Только перечисленные строки попадут в выбранное языковое издание Wikipedia.")
+            return dict(plan,destination=dest,previewDigest=ticket,notice=notice+" Исходный текст не переводится автоматически.")
+        if route=="world-plan-search":
+            _approved(body.get("confirmed"));record=self._get(self.previews,body.get("previewDigest"),True)
+            if record[0]!="plan" or not isinstance(record[1],dict):raise ChatError(_EXPIRED,409)
+            _,plan,dest,bind,gen=record
+            if (any(body.get(k)!=plan[k] for k in _PLAN_KEYS) or self._destination(plan["provider"])!=dest or
+                    body.get("query",plan["query"])!=plan["query"] or body.get("destination",dest)!=dest):
+                raise ChatError(_EXPIRED,409)
+            _query(plan["query"],secret)
+            return self._search_plan(plan,dest,bind,gen,secret)
         if route=="world-preview":
             raw=body.get("text");q=_query(body.get("query",raw),secret)
             bind=_binding(raw,body.get("model"),body.get("conversationId"))
@@ -465,6 +725,7 @@ class WorldResearch:
         if route=="world-search":
             _approved(body.get("confirmed"))
             q,provider,dest,bind,gen=self._get(self.previews,body.get("previewDigest"),True)
+            if not isinstance(provider,str):raise ChatError(_EXPIRED,409)
             if (_query(body.get("query"),secret)!=q or body.get("provider")!=provider or self._destination(provider)!=dest
                     or body.get("destination",dest)!=dest):
                 raise ChatError(_EXPIRED,409)
@@ -472,16 +733,9 @@ class WorldResearch:
             try:
                 now=_now();rows=_search(provider,dest,q,now,secret)
             finally:self._inflight.release()
-            with self.db._connect() as con:
-                for r in rows:
-                    stored=con.execute("SELECT id,version,record_json FROM world_sources WHERE provider=? AND query=? AND url=?",(provider,q,r["url"])).fetchone()
-                    if stored:
-                        old=json.loads(stored[2])
-                        if _private(old['excerpt'],secret) or _private(old['title'],secret):
-                            continue
-                        r["saved"]=dict(id=stored[0],version=stored[1],changed=_different(old,r),
-                                        previous={k:old[k] for k in ("title","excerpt","kind","sourceDate","dateKind")})
+            for r in rows:r["freshness"]=_fresh(r["sourceDate"],r["dateKind"],r["accessedAt"],"")
             rec=dict(query=q,provider=provider,destination=dest,bind=bind,results=rows,checkedAt=now)
+            rec["savedComparisons"]=self._compared(rec,secret)
             with self.lock:
                 if gen!=self.generation:raise ChatError(_EXPIRED,409)
                 rid=self._put(self.receipts,rec,8)
@@ -490,14 +744,19 @@ class WorldResearch:
             _approved(body.get("confirmed"))
             oldkey=body.get("researchId");rec=self._get(self.receipts,oldkey)
             (row,)=_selected(rec,[body.get("sourceId")],secret)
-            if rec["provider"]!="searxng" or row["kind"]!="search-snippet" or body.get("url")!=row["url"]:
+            deep=body.get("deep",False)
+            if type(deep) is not bool:raise ChatError("Проверьте режим чтения.")
+            if rec["provider"]!="searxng" or (row["kind"]!="search-snippet" and not(deep and not row.get("deep"))) or body.get("url")!=row["url"]:
                 raise ChatError("Подтвердите именно показанную ссылку из выдачи SearXNG.",409)
             if not self._inflight.acquire(blocking=False):raise ChatError("Дождитесь предыдущего чтения.",429)
-            try:excerpt,publication=_article(row["url"],secret)
+            try:excerpt,publication=_article(row["url"],secret,deep=True) if deep else _article(row["url"],secret)
             finally:self._inflight.release()
             updated=copy.deepcopy(rec);new=next(r for r in updated["results"] if r["id"]==row["id"])
             new.update(excerpt=excerpt,kind="page-extract",accessedAt=_now())
+            new["deep"]=deep
             if publication:new.update(sourceDate=publication,dateKind="page-publication")
+            new["freshness"]=_fresh(new["sourceDate"],new["dateKind"],new["accessedAt"],updated.get("plan",{}).get("timeRange",""))
+            updated["savedComparisons"]=self._compared(updated,secret)
             if "saved" in new:
                 prior=new["saved"]["previous"]
                 new["saved"]["changed"]=_different(dict(prior,url=new["url"]),new)
@@ -565,6 +824,7 @@ class WorldResearch:
                 q,p=rec["query"],rec["provider"]
                 old=con.execute("SELECT id,version,record_json FROM world_sources WHERE provider=? AND query=? AND url=?",(p,q,r["url"])).fetchone()
                 record=dict(_fields(r),query=q,provider=p)
+                if "foundBy" in r:record["foundBy"]=r["foundBy"]
                 raw=json.dumps(record,ensure_ascii=False,separators=(",",":"));now=r["accessedAt"]
                 if old:
                     ident,version,prior=old;diff=_different(json.loads(prior),record)

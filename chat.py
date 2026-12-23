@@ -14,6 +14,7 @@ import cloudru
 from cloudru import ChatError, KeyStore
 from memory import Memory
 from world_research import WorldResearch
+import world_monitor
 from chat_drafts import draft_route
 import queen_letters
 import decision_reasoning
@@ -32,7 +33,7 @@ from experience import Experience
 from conversation_recall import Recall
 from local_retrieval import model_history, parse_archive, parse_thread_archive, _private
 
-FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py", "scene_checkpoints.py", "semantic_embeddings.py", "memory_graph.py", "persistent_vectors.py", "memory_ledger.py", "scene_threads.py", "lesson_review.py", "growth_profile.py", "growth_timeline.py", "growth_checks.py", "growth_lab.py", "growth_priorities.py", "queen_biography.py", "queen_letters.py","world_research.py", "decision_reasoning.py", "reasoning_frames.py", "growth_comparison.py", "soul_development.py", "web/index.html",
+FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py", "scene_checkpoints.py", "semantic_embeddings.py", "memory_graph.py", "persistent_vectors.py", "memory_ledger.py", "scene_threads.py", "lesson_review.py", "growth_profile.py", "growth_timeline.py", "growth_checks.py", "growth_lab.py", "growth_priorities.py", "queen_biography.py", "queen_letters.py","world_research.py","world_monitor.py","web/world_history.js", "decision_reasoning.py", "reasoning_frames.py", "growth_comparison.py", "soul_development.py", "web/index.html",
          "web/chat.js", "web/style.css", "Tenmiyuka.bat", "bootstrap/launch.ps1",
          "bootstrap/rescue.ps1", "bootstrap/runtime.ps1", "bootstrap/guard.ps1",
          "bootstrap/deps.py", "tools/build_recovery.py", "package.json", "package-lock.json",
@@ -282,7 +283,7 @@ class Chat:
                     "semantic": semantic_status(self.root),
                     "storageId": self.db.get_setting("storage.identity"),
                     "chatPositions":True,"historyDates":True,"lastReadChat":self.db.recent_chat_position(),
-                    "worldResearch":True,"queenLetters":True,"queenCorrespondence":True,"queenScheduledLetters":True,"queenPostSchedule":True,"queenLettersUnread":letters_unread,
+                    "worldResearch":True,"worldHistory":True,"queenLetters":True,"queenCorrespondence":True,"queenScheduledLetters":True,"queenPostSchedule":True,"queenLettersUnread":letters_unread,
                     "sceneBookmarks":True,"sceneReader":self.db.get_setting("scene.reader.enabled") is True,
                     "safe": self.safe, "offline": self.offline,
                     "chats": self.db.conversations(), "files":files,"unavailableFiles":unavailable,"historyPaging":True}
@@ -302,8 +303,21 @@ class Chat:
                         or not isinstance(note,str) or len(note)>300 or _private(note,secret) or status=="unchecked" and note):
                     raise ChatError("Проверьте отметку и локальный комментарий (до 300 символов, без личных данных).")
             return self.db.world_receipt(cid,mid,feedback=status if route=="world-feedback" else None,note=note,secret=secret)
+        if route in {"world-history","world-history-delete","world-topics","world-topic-save","world-topic-remove"}:
+            return world_monitor.handle(self.db,self.world,route,body,safe=self.safe,offline=self.offline,secret=self._bookmark_secret())
         if route.startswith("world-"):
-            return self.world.handle(route,body,offline=self.offline,read_only=self.safe,secret=self._bookmark_secret())
+            secret=self._bookmark_secret()
+            result=self.world.handle(route,body,offline=self.offline,read_only=self.safe,secret=secret)
+            if route in {"world-search","world-plan-search","world-read"}:
+                try:
+                    result["historyId"]=(world_monitor.record_read(self.db,result,body.get('sourceId'),secret) if route=="world-read"
+                                         else world_monitor.record_search(self.db,result,secret,planned=route=="world-plan-search"))
+                except (ChatError,sqlite3.Error,OSError,KeyError,ValueError,TypeError):
+                    # Search already took place. Losing local bookkeeping
+                    # must not induce an automatic duplicate external call.
+                    result["historyWarning"]="Поиск выполнен; в местной истории запись не сохранилась."
+            if route=="world-settings":world_monitor.pause_changed(self.db,self.world)
+            return result
         if route in {"chat-position-get","chat-position-save"}:
             if not cid or len(cid)!=32 or any(ch not in "0123456789abcdef" for ch in cid):
                 raise ChatError("Укажите сохранённый диалог.")

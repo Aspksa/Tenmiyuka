@@ -27,6 +27,7 @@ sys.path.append(str(Path(__file__).absolute().parent))
 from storage import Database, StorageError
 from chat import Chat, ChatError
 import queen_letters
+import world_monitor
 
 DB = Database(ROOT)
 DB_ERRORS = (sqlite3.Error, OSError, StorageError)
@@ -94,6 +95,7 @@ def create_server(preferred: int = 0) -> ThreadingHTTPServer:
                 return self.reply(health())
             assets = {"/": ("index.html", "text/html"), "/chat.js": ("chat.js", "text/javascript"),
                       "/style.css": ("style.css", "text/css"),
+                      "/world_history.js": ("world_history.js", "text/javascript"),
                       "/memory.js": ("memory.js", "text/javascript")}
             if self.path not in assets:
                 return self.reply({}, 404)
@@ -149,6 +151,11 @@ def create_server(preferred: int = 0) -> ThreadingHTTPServer:
                         queen_letters.tick(chat.db)
                     except DB_ERRORS as exc:
                         print("Local royal post deferred: "+type(exc).__name__,file=sys.stderr)
+                    if not chat.offline and not self._post_stopped.is_set():
+                        try:
+                            world_monitor.tick(chat.db,chat.world,secret_get=chat._bookmark_secret)
+                        except (*DB_ERRORS, ChatError) as exc:
+                            print("Local observation deferred: "+type(exc).__name__,file=sys.stderr)
                     if self._post_stopped.wait(15):return
             self._post_worker=threading.Thread(target=deliver,name="local-royal-post",daemon=True)
             self._post_worker.start()

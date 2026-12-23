@@ -860,3 +860,46 @@ body>header::after{
 .worldSearchActions #worldSearch{flex:1}
 #worldSkip{color:#c4b8a5;background:transparent}
 @media(max-width:480px){#worldGraph text{font-size:19px}#worldGraph circle{r:14px}#worldGraph line{stroke-width:2px}}
+
+/* Deeper search stays inside the existing local tool. */
+#worldAdvanced{border-top:1px solid #78634555;padding-block:9px}
+#worldAdvanced summary{color:#deb984;cursor:pointer;margin-block-end:6px}
+#worldAdvanced[open]>label{display:block;color:#d0ba98;font-size:.81rem;margin-block:7px 3px}
+#worldAdvanced[open]>label.check{display:flex;align-items:center;gap:8px;min-height:36px}
+#worldAdvanced select,#worldAdvanced input[type=text],#worldAdvanced textarea{width:100%;min-width:0}
+#worldVariants{min-height:77px;resize:vertical;white-space:pre-wrap;overflow-wrap:anywhere}
+#worldAttempts,#worldQuality{border-inline-start:1px solid #856e4e;padding:5px 9px;margin:9px 0;color:#d7c6ae;font-size:.8rem;line-height:1.55;overflow-wrap:anywhere}
+#worldAttempts p,#worldQuality p{margin:2px 0}
+#worldFollowUp{border:1px solid #705638;color:#e3c18d;margin-block:6px}
+.worldEvidenceNote{font-size:.77rem;color:#c0b49f;line-height:1.5;margin:5px 0}
+.worldSource summary{color:#d8b683;font-size:.8rem;cursor:pointer}
+
+/* Search ledger: nested, local-only disclosures in the World reading dialog. */
+#worldHistory{margin-block:14px 6px;padding-block:10px;border-block-start:1px solid var(--line,#65513a)}
+#worldHistory *{min-inline-size:0;max-inline-size:100%;overflow-wrap:anywhere;box-sizing:border-box}
+#worldHistory summary{cursor:pointer;padding-block:6px;color:#e5cea6}
+#worldHistory summary:focus-visible,#worldHistory button:focus-visible,#worldHistory select:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+#worldHistory h3{margin:18px 0 2px;font:500 1.03rem/1.35 Georgia,serif;color:#e8d6b7}
+#worldWatch{margin-block:6px;padding-inline-start:10px;border-inline-start:2px solid #736146}
+#worldHistory .worldHistoryRow,#worldHistory .worldHistoryTopic{padding-block:7px;border-block-end:1px solid #494034}
+#worldHistory .worldHistoryRow>summary strong{font-weight:550}
+#worldHistory small,#worldHistory .worldHistoryHint{display:block;color:#c0b5a4;font-size:.81rem;line-height:1.55}
+#worldHistory .worldHistoryRow>summary small{margin-inline-start:1.1em}
+#worldHistory .worldHistoryBody{margin-block:6px}
+#worldHistory .worldHistorySettings dl{margin-block:7px 12px}
+#worldHistory .worldHistoryField{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:7px;margin-block:3px}
+#worldHistory dt{color:#c0b5a4}#worldHistory dd{margin:0}
+#worldHistory .worldHistorySettings label{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+#worldHistory button,#worldHistory select{font:inherit;font-size:.83rem;margin-block:4px;white-space:normal}
+#worldHistory .worldHistoryDiff,#worldHistory .worldHistorySource{padding:5px 0}
+#worldHistory .worldHistoryDiff{padding-inline-start:10px;border-inline-start:2px solid #79664a}
+#worldHistory .worldHistorySource p{margin-block:3px 6px}
+#worldHistoryStatus:empty{display:none}
+@media(max-width:480px){#worldHistory summary,#worldHistory button,#worldHistory select{min-height:40px}#worldHistory .worldHistoryField{grid-template-columns:1fr;gap:1px;margin-block:7px}}
+@media(forced-colors:active){#worldHistory summary,#worldHistory small,#worldHistory .worldHistoryHint{color:CanvasText}#worldHistory .worldHistoryDiff,#worldWatch{border-color:CanvasText}}
+.worldSearchForm{grid-template-columns:minmax(0,1fr)}
+.worldSearchForm>*{min-inline-size:0;max-inline-size:100%}
+#worldAdvanced>*{min-inline-size:0;max-inline-size:100%}
+#worldAdvanced input:not([type=checkbox]){width:100%}
+#worldButton{position:relative}
+#worldButton.worldHasChange::after{content:"";position:absolute;right:4px;top:3px;width:7px;height:7px;border-radius:50%;background:#dfbf84;box-shadow:0 0 0 2px #25211d;pointer-events:none}

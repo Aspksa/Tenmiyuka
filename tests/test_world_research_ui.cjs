@@ -19,7 +19,7 @@ def fetch(dest,params):
     time.sleep(.65)
     return {'query':{'pages':[{'title':'Полярное сияние','index':1,'extract':'Полярное сияние возникает при взаимодействии заряженных частиц с атмосферой.','revisions':[{'timestamp':'2026-03-16T08:00:00Z'}]},{'title':'Солнечный ветер','index':2,'extract':'Солнечный ветер переносит заряженные частицы в космическом пространстве.'}]}}
 world_research._fetch_json=fetch
-def page_bytes(url):
+def page_bytes(url,*,deep=False):
     assert url=='https://example.org/aurora'
     with (root/'search-calls').open('a') as f:f.write('p')
     return '<html><head><meta property="article:published_time" content="2026-03-16"></head><body><main><p>Полярное сияние — свечение верхних слоёв атмосферы при взаимодействии с частицами.</p><script>NEVER SHOW SCRIPT</script></main></body></html>'

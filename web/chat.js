@@ -1586,27 +1586,45 @@ function worldSourceItems(){const wanted=new Set(worldSourceIds());return (world
 function worldSafeLink(href){
   try{const u=new URL(href);if(u.protocol==='https:'&&!u.username&&!u.password)return u.href;}catch{}return '';
 }
-function worldDate(r){return [r.publisher,r.kind==='page-extract'?'Фрагмент страницы':'Фрагмент выдачи',r.sourceDate?(r.dateKind==='revision'?'Редакция страницы: ':r.dateKind==='page-publication'?'Дата публикации по метаданным страницы: ':'Дата по данным выдачи: ')+r.sourceDate:'Дата источника неизвестна',r.accessedAt?'Проверено '+r.accessedAt:null].filter(Boolean).join(' · ');}
+function shortWorldDate(value,clock=false){
+  if(typeof value!=='string')return '';
+  const d=new Date(value);if(!Number.isFinite(d.valueOf()))return value;
+  return d.toLocaleString('ru-RU',{dateStyle:'short',...(clock?{timeStyle:'short'}:{})});
+}
+function worldDate(r){return [r.publisher,r.kind==='page-extract'?'Фрагмент страницы':'Фрагмент выдачи',r.sourceDate?(r.dateKind==='revision'?'Редакция страницы: ':r.dateKind==='page-publication'?'Дата публикации по метаданным страницы: ':'Дата по данным выдачи: ')+shortWorldDate(r.sourceDate):'Дата источника неизвестна',r.accessedAt?'Проверено '+shortWorldDate(r.accessedAt,true):null].filter(Boolean).join(' · ');}
+function worldPlanOptions(){
+  const provider=$('worldProvider').value,general=provider==='searxng';
+  const language=general?$('worldLanguage').value:provider==='wiki-zh'?'zh-CN':provider==='wiki-en'?'en':'ru';
+  return {language,intent:general?$('worldFocus').value:'general',timeRange:general?$('worldFresh').value:'',domain:general?$('worldDomain').value.trim().toLowerCase():'',
+    queries:$('worldVariants').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)};
+}
+function wantsWorldPlan(){
+  const options=worldPlanOptions();
+  return $('worldPlan').checked||options.queries.length>0||$('worldProvider').value==='searxng'&&(options.language!=='ru'||options.intent!=='general'||options.timeRange||options.domain);
+}
 function worldButtons(){
   const blockedHere=worldWorking||state?.safe||state?.offline;
   $('worldSearch').disabled=blockedHere||!$('worldQuery').value.trim();
   $('worldQuery').disabled=$('worldProvider').disabled=worldWorking;
+  const general=$('worldProvider').value==='searxng';if(!general)$('worldLanguage').value=$('worldProvider').value==='wiki-zh'?'zh-CN':$('worldProvider').value==='wiki-en'?'en':'ru';for(const id of ['worldLanguage','worldFocus','worldFresh','worldDomain'])$(id).disabled=worldWorking||!general;
+  $('worldPlan').disabled=$('worldVariants').disabled=worldWorking;$('worldFollowUp').disabled=worldWorking;
   $('worldEndpointSave').disabled=blockedHere;$('worldClose').disabled=worldWorking;
   $('worldSkip').hidden=!(worldPrompt?.raw!==null&&worldPrompt?.raw!==undefined&&connected&&selected);$('worldSkip').disabled=worldWorking;
   const n=worldSourceIds().length;
-  $('worldSave').disabled=worldWorking||state?.safe||!n;
-  $('worldAnswer').disabled=blockedHere||!n||!connected||!selected||Boolean(draft?.requestId);
+  $('worldSave').disabled=worldWorking||state?.safe||!n||n>5;
+  $('worldAnswer').disabled=blockedHere||!n||n>5||!connected||!selected||Boolean(draft?.requestId);
   controls();
 }
 function worldResetPreview(clear=true){
   worldPreview=null;$('worldPreview').hidden=true;$('worldSearch').textContent='Проверить запрос';
-  if(clear){worldData=null;$('worldResults').hidden=true;$('worldSourceList').replaceChildren();}
+  if(clear){worldData=null;$('worldResults').hidden=true;$('worldSourceList').replaceChildren();$('worldAttempts').hidden=$('worldQuality').hidden=$('worldFollowUp').hidden=true;}
   worldButtons();
 }
 async function openWorld(raw=''){
   if(state?.worldResearch!==true||busy||localBusy||document.querySelector('dialog[open]'))return;
   worldPrompt=raw?{text:raw.trim(),raw,cid:current,model:selected}:null;
   $('worldQuery').value=raw?worldIntent(raw):'';
+  $('worldPlan').checked=Boolean(raw&&/сравн|сопостав|подробн|исследован/i.test(raw));$('worldLanguage').value='ru';$('worldFocus').value='general';$('worldFresh').value='';$('worldDomain').value='';$('worldVariants').value='';$('worldAdvanced').open=$('worldPlan').checked;
   worldResetPreview();worldStatus('');$('worldKnowledge').open=false;
   $('worldDialog').showModal();$('worldQuery').focus();
   try{
@@ -1614,15 +1632,17 @@ async function openWorld(raw=''){
     if(!$('worldDialog').open)return;
     $('worldEndpoint').value=typeof settings.endpoint==='string'?settings.endpoint:'';
     $('worldProvider').querySelector('option[value=searxng]').disabled=!settings.endpoint;
-    $('worldProvider').value=['wiki-ru','wiki-en','searxng'].includes(settings.provider)&&!(settings.provider==='searxng'&&!settings.endpoint)?settings.provider:'wiki-ru';
+    $('worldProvider').value=['wiki-ru','wiki-en','wiki-zh','searxng'].includes(settings.provider)&&!(settings.provider==='searxng'&&!settings.endpoint)?settings.provider:'wiki-ru';
   }catch(e){worldStatus(e.message);}
-  worldButtons();
+  worldButtons();window.TenWorldHistory?.onOpen();
 }
 $('worldButton').onclick=()=>void openWorld(worldIntent($('text').value)?$('text').value:'');
 $('worldClose').onclick=()=>$('worldDialog').close();
 $('worldSkip').onclick=()=>{if(worldWorking||!worldPrompt?.raw||!connected||!selected||current!==worldPrompt.cid||$('text').value!==worldPrompt.raw)return;worldBypass={raw:worldPrompt.raw,cid:current};$('worldDialog').close();$('sendForm').requestSubmit();};
 $('worldDialog').addEventListener('cancel',e=>{if(worldWorking)e.preventDefault();});
-$('worldQuery').oninput=$('worldProvider').onchange=()=>{if(worldPrompt?.raw===null)worldPrompt=null;worldResetPreview();};
+$('worldQuery').oninput=()=>{if(worldPrompt?.raw===null)worldPrompt=null;$('worldVariants').value='';worldResetPreview();};
+$('worldProvider').onchange=()=>{if(worldPrompt?.raw===null)worldPrompt=null;$('worldVariants').value='';worldResetPreview();};
+for(const id of ['worldPlan','worldLanguage','worldFocus','worldFresh','worldDomain','worldVariants'])$(id).addEventListener(id==='worldDomain'||id==='worldVariants'?'input':'change',()=>worldResetPreview());
 $('worldEndpointSave').onclick=async()=>{
   if(worldWorking||state?.safe||state?.offline)return;
   const endpoint=$('worldEndpoint').value.trim();
@@ -1639,22 +1659,49 @@ function renderWorldResults(data){
   if(typeof data?.researchId!=='string'||!Array.isArray(data.results))throw Error('Поиск не вернул проверяемую выдачу.');
   worldData=data;$('worldResults').hidden=false;
   $('worldComparison').textContent=[data.comparison?.summary,...(Array.isArray(data.comparison?.differences)?data.comparison.differences.map(x=>'Расхождение в выдаче: '+x.label+' — '+x.values.join(' / ')):[]),...(Array.isArray(data.warnings)?data.warnings:[])].filter(x=>typeof x==='string').join(' ');
+  const attempts=$('worldAttempts'),quality=$('worldQuality');attempts.replaceChildren();quality.replaceChildren();
+  for(const a of Array.isArray(data.attempts)?data.attempts:[])attempts.append(el('p','',a.query+' · '+(a.status==='ok'?'Найдено: '+a.count:'Не удалось получить выдачу')));
+  attempts.hidden=!attempts.children.length;
+  for(const reason of Array.isArray(data.quality?.reasons)?data.quality.reasons:[])quality.append(el('p','',reason));
+  if(Number.isInteger(data.quality?.undated)&&data.quality.undated>0)quality.append(el('p','','Без даты: '+data.quality.undated));
+  for(const d of Array.isArray(data.comparison?.claimDifferences)?data.comparison.claimDifferences:[]){
+    if(typeof d.label!=='string'||!Array.isArray(d.quotes))continue;
+    const details=el('details');details.append(el('summary','','Разные утверждения: '+d.label));for(const q of d.quotes)details.append(el('p','',q));quality.append(details);
+  }
+  for(const c of (Array.isArray(data.savedComparisons)?data.savedComparisons:[]).filter(x=>x.sourceId===null)){
+    quality.append(el('p','','Ранее сохранённый источник не найден в этой выдаче: '+c.title+'. Это не означает, что он исчез.'));
+  }
+  quality.hidden=!quality.children.length;
+  const follow=$('worldFollowUp');follow.hidden=typeof data.followUp?.query!=='string';follow.title=data.followUp?.reason||'';
+  follow.onclick=()=>{if(worldWorking||typeof data.followUp?.query!=='string')return;if(worldPrompt?.raw===null)worldPrompt=null;$('worldQuery').value=data.followUp.query;$('worldVariants').value='';worldResetPreview();worldStatus(data.followUp.reason||'Проверь уточнённый запрос.');$('worldQuery').focus();};
   $('worldSourceList').replaceChildren();
   for(const r of data.results.slice(0,12)){
     if(typeof r?.id!=='string'||typeof r.title!=='string'||typeof r.excerpt!=='string')continue;
     const label=el('label','worldSource'),box=el('input');box.type='checkbox';box.value=r.id;box.checked=false;box.setAttribute('aria-label','Выбрать источник: '+r.title);box.onchange=worldButtons;
     const words=el('div'),title=el('strong','',r.title),meta=el('small','',worldDate(r));
     words.append(title,meta,el('p','',r.excerpt));
+    if(Array.isArray(r.foundBy)&&r.foundBy.length)words.append(el('small','worldEvidenceNote','Запросы: '+r.foundBy.join(' · ')));
+    if(typeof r.sourceHint==='string')words.append(el('small','worldEvidenceNote',r.sourceHint));
+    const f=r.freshness;
+    if(f?.status==='outside-window')words.append(el('small','worldEvidenceNote','По указанной дате источник за пределами выбранного периода.'));
+    if(f?.status==='future')words.append(el('small','worldEvidenceNote','Дата источника выглядит будущей; проверь её.'));
+    if(f?.status==='revision-only')words.append(el('small','worldEvidenceNote','Дата относится к правке, не к публикации новости.'));
+    if(f?.status==='dated'&&Number.isInteger(f.ageDays))words.append(el('small','worldEvidenceNote','Возраст указанной даты: '+f.ageDays+' дн.'));
+
+    if(r.primaryCandidate===true)words.append(el('small','worldEvidenceNote','Кандидат в первоисточники · требует проверки.'));
+
     const href=worldSafeLink(r.url);if(href){const a=el('a','','Открыть источник ↗');a.href=href;a.title=href;a.target='_blank';a.rel='noopener noreferrer';words.append(a);}
     if(data.provider==='searxng'&&r.kind==='search-snippet'&&href){
       const read=el('button','worldRead','Прочитать страницу');read.type='button';
       read.onclick=e=>{e.preventDefault();e.stopPropagation();void readWorldPage(r);};words.append(read);
     }
+    const comparisons=(Array.isArray(data.savedComparisons)?data.savedComparisons:[]).filter(c=>c.sourceId===r.id);
+    if(comparisons.length){const prior=el('details');prior.append(el('summary','','Сравнение с локальными знаниями'));for(const c of comparisons)prior.append(el('p','',c.title+' · '+(c.relation==='same-url'?'Тот же адрес':'Тот же запрос')+' · версия '+c.version+(c.changed===true?' · Текст отличается':c.changed===false?' · Текст совпадает':'')+(c.checkedAt?' · '+c.checkedAt:'')));words.append(prior);}
     if(r.saved?.changed&&r.saved.previous){const old=el('details');old.append(el('summary','','Предыдущая версия · отличается'),el('p','',r.saved.previous.excerpt||''));words.append(old);}
     label.append(box,words);$('worldSourceList').append(label);
   }
   worldStatus(data.results.length?'Выбери источники, которые нужно сохранить или использовать.':'Подходящие источники не найдены. Это не доказывает отсутствие информации.');
-  worldButtons();
+  worldButtons();window.TenWorldHistory?.onSearch(data);
 }
 $('worldSearch').onclick=async()=>{
   if(worldWorking||blocked()||!$('worldQuery').value.trim())return;
@@ -1663,11 +1710,15 @@ $('worldSearch').onclick=async()=>{
     worldWorking=true;worldButtons();
     try{
       if(!worldPrompt)worldPrompt={text:query,raw:null,cid:current,model:selected};
-      const p=await request('world-preview',{text:worldPrompt.text,query,provider,...(worldPrompt.model?{model:worldPrompt.model}:{}),conversationId:worldPrompt.cid});
-      if(typeof p?.query!=='string'||typeof p.destination!=='string'||typeof p.previewDigest!=='string')throw Error('Не удалось подготовить публичный запрос.');
-      worldPreview=p;$('worldPreview').hidden=false;
-      $('worldPreview').textContent='Отправится только: '+p.query+'\nКуда: '+p.destination+'\n'+(p.notice||'')+'\nПроверь, что здесь нет личных данных.';
-      $('worldSearch').textContent='Искать';
+      const plan=wantsWorldPlan(),option=worldPlanOptions();
+      if(option.queries.length>3)throw Error('Оставь не больше трёх вариантов запроса.');
+      const p=await request(plan?'world-plan-preview':'world-preview',{text:worldPrompt.text,query,provider,...(worldPrompt.model?{model:worldPrompt.model}:{}),conversationId:worldPrompt.cid,
+        ...(plan?{language:option.language,timeRange:option.timeRange,intent:option.intent,domain:option.domain,...(option.queries.length?{queries:option.queries}:{})}:{})});
+      if(typeof p?.query!=='string'||typeof p.destination!=='string'||typeof p.previewDigest!=='string'||plan&&(!Array.isArray(p.queries)||!p.queries.length||p.queries.length>3||p.queries.some(q=>typeof q!=='string')))throw Error('Не удалось подготовить публичный запрос.');
+      worldPreview={...p,plan};$('worldPreview').hidden=false;
+      $('worldPreview').textContent=(plan?'Отправятся только эти запросы:\n'+p.queries.map((q,i)=>(i+1)+'. '+q).join('\n')+'\nЯзык: '+p.language+(p.timeRange?' · Период: '+p.timeRange:'')+(p.domain?' · Домен: '+p.domain:''):'Отправится только: '+p.query)+'\nКуда: '+p.destination+'\n'+(p.notice||'')+'\nВ локальной истории сохранится публичная выдача. Проверь, что здесь нет личных данных.';
+      if(plan){$('worldVariants').value=p.queries.join('\n');$('worldAdvanced').open=true;}
+      $('worldSearch').textContent=plan?'Искать по плану · '+p.queries.length:'Искать';
       worldStatus('');
     }catch(e){worldStatus(e.message);}
     finally{worldWorking=false;worldButtons();}
@@ -1677,18 +1728,18 @@ $('worldSearch').onclick=async()=>{
   worldWorking=true;worldButtons();$('worldDialog').close();
   if($('notice').textContent==='Ответ сохранён в истории.')note();$('worldSearching').hidden=false;
   try{
-    const data=await request('world-search',{query:p.query,provider:p.provider,previewDigest:p.previewDigest,confirmed:true});
+    const data=await request(p.plan?'world-plan-search':'world-search',p.plan?{provider:p.provider,queries:p.queries,language:p.language,timeRange:p.timeRange,intent:p.intent,domain:p.domain,previewDigest:p.previewDigest,confirmed:true}:{query:p.query,provider:p.provider,previewDigest:p.previewDigest,confirmed:true});
     $('worldDialog').showModal();renderWorldResults(data);
   }catch(e){$('worldDialog').showModal();worldStatus(e.message||'Поиск недоступен.');}
   finally{worldWorking=false;worldPreview=null;$('worldPreview').hidden=true;$('worldSearch').textContent='Проверить запрос';$('worldSearching').hidden=true;worldButtons();}
 };
 async function readWorldPage(source){
   if(worldWorking||blocked()||!worldData||!worldSafeLink(source.url))return;
-  if(!confirm('Прочитать публичную страницу?\n'+source.url+'\nБудет отправлен только запрос к этому адресу, без данных переписки.'))return;
+  if(!confirm('Прочитать публичную страницу подробнее?\n'+source.url+'\nБудет отправлен только запрос к этому адресу, без данных переписки.'))return;
   const ids=new Set(worldSourceIds()),old=worldData;
   worldWorking=true;worldButtons();$('worldDialog').close();$('worldSearching').hidden=false;
   try{
-    const data=await request('world-read',{researchId:old.researchId,sourceId:source.id,url:source.url,confirmed:true});
+    const data=await request('world-read',{researchId:old.researchId,sourceId:source.id,url:source.url,deep:true,confirmed:true});
     $('worldDialog').showModal();renderWorldResults(data);
     for(const box of $('worldSourceList').querySelectorAll('input'))box.checked=ids.has(box.value);
   }catch(e){if(!$('worldDialog').open)$('worldDialog').showModal();worldStatus(e.message||'Страница недоступна.');}
@@ -1799,6 +1850,16 @@ async function openWorldReceipt(cid,mid){
     }
   }catch(e){status.textContent=e.message;}
 }
+async function initWorldHistoryModule(){
+  if(state?.worldHistory!==true)return;
+  if(!window.TenWorldHistory){
+    await new Promise((resolve,reject)=>{
+      const script=document.createElement('script');script.src='/world_history.js';script.onload=resolve;script.onerror=reject;document.head.append(script);
+    });
+  }
+  window.TenWorldHistory?.init({request,getState:()=>state});
+  void window.TenWorldHistory?.poll();setInterval(()=>void window.TenWorldHistory?.poll(),40000);
+}
 async function start() {
   panel(!mobile());
   controls();
@@ -1808,6 +1869,7 @@ async function start() {
     $('server').classList.remove('ok');
   }), 10000);
   state = await request('state',{includeScheduled:true});updateLetterBadge(state.queenLettersUnread);
+  if(state.worldHistory===true)try{await initWorldHistoryModule();}catch{ /* Search itself remains available; history can be loaded on next restart. */ }
   for (const name of state.files) {
     const label = document.createElement('label');
     label.className = 'check';

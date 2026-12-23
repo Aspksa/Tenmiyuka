@@ -11,6 +11,7 @@ import sys
 from uuid import uuid4
 import queen_letters
 from world_research import WORLD_MIGRATION
+from world_monitor import MONITOR_MIGRATION
 from growth_comparison import COMPARISON_MIGRATION
 from memory import MEMORY_MIGRATION
 from chat_drafts import DRAFT_MIGRATION
@@ -129,6 +130,7 @@ MIGRATIONS = (
               WHEN NEW.content IS NOT OLD.content OR NEW.model IS NOT OLD.model OR NEW.role IS NOT OLD.role OR NEW.conversation_id IS NOT OLD.conversation_id
               BEGIN DELETE FROM world_receipts WHERE answer_id=OLD.id OR prompt_id=OLD.id; END""",
     ),
+    MONITOR_MIGRATION,
 )
 VERSION = len(MIGRATIONS)
 
@@ -189,6 +191,9 @@ class Database:
         db.execute("SELECT request_id,fingerprint,owner,status,answer_id,rejection_code FROM chat_requests LIMIT 0")
         db.execute("SELECT local_day,event_message_id FROM queen_special_receipts LIMIT 0")
         db.execute("SELECT id,version,record_json FROM world_sources LIMIT 0")
+        db.execute("SELECT id,query,provider,destination,language,scope,checked_at,origin,sources_json,prior_id,monitorable,public_plan,complete FROM world_history LIMIT 0")
+        db.execute("SELECT id,scope,query,provider,destination,language,schedule,paused,due,checked_at,last_result,receipt,reservation,change_receipt FROM world_topics LIMIT 0")
+        db.execute("SELECT day,attempts,last_at FROM world_quota LIMIT 0")
         db.execute("SELECT digest,request_id FROM world_dispatch LIMIT 0")
         db.execute("SELECT answer_id,prompt_id,cid,dispatch_digest,provider,destination,query,sources_json,evidence,feedback,note,source_count FROM world_receipts LIMIT 0")
         db.execute("SELECT id,version,kind,text,source_id,updated_utc FROM memory_notes LIMIT 0")
