@@ -7,14 +7,14 @@ here is evidence about the user's life, actual location or the model's body.
 """
 import re
 from collections import deque
-from dialogue_context import scene_intent
+from dialogue_context import scene_intent, _HOLD_SCENE
 from scene_threads import (AUDIENCES, CARE, CAUSES, DIRECTOR as _DIRECTOR, MEETINGS, NEXT_MEETING, QUEEN_BEATS,
                            EXCHANGE, EXCHANGE_SLOTS, OUTSIDE_VIEW, REPRISE, AIR, BREAKS, NOISE_BREAKS, LAST_SHOT, CUT_REVIEW, WIDE, cinema_cue, exchanges, set_exchanges, update_exchange, agreement, line_command as _line_command, meeting_hint, next_beat, undercurrent)
 
 
 # Author controls only. Outside an established scene these are not invitations
 # to roleplay. Directions are never themselves evidence that something happened.
-_ENDING = {LAST_SHOT,"мягко заверши сцену", "напиши последнюю реплику и заверши сцену", "закончи сцену на тихой ноте"}
+_ENDING = {LAST_SHOT,"заверши сцену","закончи сцену","мягко заверши сцену", "напиши последнюю реплику и заверши сцену", "закончи сцену на тихой ноте"}
 _PAUSE = {"поставь эту сцену на паузу", "приостанови эту сцену"}
 _OPENING = {"начни сцену без пролога", "начни новую сцену с действия"}
 _THOUGHT = "Отдельной строкой: Тэнмиюка подумала: «…». Это только её невысказанная мысль; в диалоге другие её не слышат."
@@ -36,6 +36,14 @@ _TIME = {"наступило утро":"утро","наступил день":"�
 # Explicit author labels in the reader and local checkpoint share these dayparts.
 _TIME.update({prefix+day:day for prefix in ("время сцены: ","время в сцене: ") for day in ("утро","день","вечер","ночь","рассвет","закат")})
 
+
+# Editorial cues alter the fictional frame only. The bounded state stores one
+# enum, not remembered story prose. Real location, feelings and conduct are not inferred.
+_FLASH=re.compile(r"(?:(в нашей (?:сцене|истории))[, :]+)?(?:(?:воспоминание|флешбэк)\s*[:：]\s*[^?]{1,420}|покажи воспоминание королевы)")
+_RETURN_FRAME={"возвращаемся в настоящее","вернись к текущей сцене","вернемся к настоящему"}
+_FOCUS_FRAME=re.compile(r"(?:важный момент\s*[:：]\s*[^?]{1,420}|выдели важный момент в сцене)")
+_FLASH_HINT="Это воспоминание внутри художественной сцены. Покажи только эпизод, заданный автором или доступным текстом. Если эпизода нет, уточни его, не изображай реальную память и не переносись в новое настоящее."
+_FOCUS_HINT="Автор выделяет один момент внутри сцены. Дай ему место через конкретную деталь или паузу, не превращая его в новое событие и не объявляя, что собеседник что-то почувствовал."
 
 def line_command(line):
     # A specific paused line, never an arbitrary last conversation.
@@ -532,6 +540,22 @@ def _stage(text, history, *, seed=None):
                 return
         if intent=="stop" or not line or _RESET.search(line) or (not directing and _BANNED_CLAUSE.search(line)) or _ALT.search(line):
             clear(); active=False; return
+        signal=line.rstrip(" .!")
+        flash=_FLASH.fullmatch(signal)
+        if flash:
+            if active or flash[1]:
+                active=True; state["scene:lens"]="воспоминание";empty_beats=0
+                return "administrative"
+            clear();active=False;return
+        if active and signal in _RETURN_FRAME and state.pop("scene:lens",None):
+            empty_beats=0
+            return "administrative"  # return to preserved present before inventing a transition
+        if active and _FOCUS_FRAME.fullmatch(signal):
+            return "administrative"  # a highlight is not a second occurrence
+        if active and state.get("scene:lens"):
+            if _FOLLOW.fullmatch(signal) or _LENS.fullmatch(signal) or _HOLD_SCENE.fullmatch(signal) or signal in DIRECTOR:
+                return "administrative"  # never advance present-day props while remembering
+            state.pop("scene:lens")
         cmd=line_command(line)
         if cmd:
             action,name,framed,body=cmd
@@ -598,6 +622,7 @@ def has_active_scene(history):
 def anchor_labels(state,events):
     """Render only validated, finite anchors (no raw user/model strings)."""
     labels=[]
+    if state.get("scene:lens"):return [_FLASH_HINT]
     if state.get("shot:air"): labels.append("Установленное автором изменение обстановки: "+state["shot:air"]+".")
     if state.get("scene:time"): labels.append("Время внутри сцены: "+state["scene:time"]+".")
     if state.get("queen:last_meeting"): labels.append("В прошлой встрече этой линии автор описал: Тэнмиюка "+state["queen:last_meeting"]+". Нынешние чувства и согласие из этого не следуют.")
@@ -650,6 +675,7 @@ def _recent_anchors(history):
     u,a=pairs[-1]
     line=_line(u)
     cmd=line_command(line)
+    if _FLASH.fullmatch(line.rstrip(" .!")) or _FOCUS_FRAME.fullmatch(line.rstrip(" .!")) or line.rstrip(" .!") in _RETURN_FRAME:return []
     line=cmd[3] if cmd else _START.sub("",line,count=1)
     changes=_scan(line,"user")
     if line.rstrip(" .!?") not in REPRISE: changes+=_scan(_assistant_line(a),"assistant")
@@ -667,10 +693,14 @@ def scene_hint(text, history=()):
     active,state,events=_stage(text,history)
     if not active: return ""
     signal=_line(text).rstrip(" .!?")
+    if state.get("scene:lens"):
+        return "Только вымышленная сцена. "+_FLASH_HINT
     labels=anchor_labels(shot_state(state,signal),events)
     cmd=line_command(_line(text))
     if cmd and cmd[0]=="resume":
         labels.append("Возврат к выбранной сюжетной линии «"+cmd[1]+"». Используй только сведения именно этой линии. Если в доступном контексте нет ни одного её факта, не подставляй другую линию: попроси напомнить одну опорную деталь.")
+    if signal in _RETURN_FRAME: labels.append("Возврат в настоящее именно этой истории. Сохрани место и состояние предметов до воспоминания; прошлое не изменило их.")
+    if _FOCUS_FRAME.fullmatch(signal):labels.append(_FOCUS_HINT)
     if signal in DIRECTOR: labels.append(DIRECTOR[signal])
     if signal==LAST_SHOT: labels.append("Остановись на одном зримом или слышимом образе из этой сцены, без вывода рассказчика и нового поворота.")
     if cinema:=cinema_cue(state,signal): labels.append(cinema)

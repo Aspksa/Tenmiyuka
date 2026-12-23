@@ -79,7 +79,7 @@ function panel(open) {
 function setReaderMode(enabled){
   enabled=Boolean(enabled);if(readingMode===enabled)return;
   const scroll=$('scroll'),rect=scroll.getBoundingClientRect(),atEnd=nearBottom();
-  const anchor=[...$('messages').children].find(el=>el.getBoundingClientRect().bottom>rect.top);
+  const anchor=[...$('messages').children].find(el=>!el.hidden&&el.getBoundingClientRect().bottom>rect.top);
   const displaced=anchor?anchor.getBoundingClientRect().top-rect.top:null;
   if(enabled){readerPanelWasOpen=panelOpen;panel(false);}
   readingMode=enabled;document.body.classList.toggle('readerMode',enabled);
@@ -326,7 +326,8 @@ function bookLines(text,actions,explicitScene=false) {
     const newParagraph=/[\r\n]\s*[\r\n]/.test(text.slice(previousEnd,m.index).replace(/\r\n/g,'\n'));
     const thought=/^(?:(?:мысль|про себя|внутренний голос|(?:она|он|Тэнмиюка) (?:подумал[аи]?|сказал[аи]? про себя))[:：]\s*)?(«[^»]+»)/iu.exec(line);
     let kind='';
-    if(explicitScene && /^(?:⁂|···|✦|Спустя (?:минуту|час|день)\.|Некоторое время спустя\.|На следующее утро\.|Утром следующего дня\.|Поздним вечером\.|Тем временем\.)$/iu.test(line))kind='bookCut';
+    if(explicitScene && /^(?:важный момент|ключевой момент|кульминация)\s*[:：]\s*\S/iu.test(line))kind='sceneFocus';
+    else if(explicitScene && /^(?:⁂|···|✦|Спустя (?:минуту|час|день)\.|Некоторое время спустя\.|Несколько мгновений спустя\.|Прошло несколько минут\.|На следующее утро\.|Утром следующего дня\.|Поздним вечером\.|Тем временем\.|В это же время\.)$/iu.test(line))kind='bookCut';
     else if(thought && (thought[0]!==thought[1] ||
         /^[,.!?…:\s—–-]*(?:подумал(?:а)?|подумали|мелькнуло)(?=[,.!?\s]|$)/iu.test(line.slice(thought[0].length))))kind='bookThought';
     else if(/^[—–]\s+\S|^«[^»]+»[,.!?:\s—–-]*(?:сказал[аи]?|ответил[аи]?|спросил[аи]?)(?=[,.!?\s]|$)/iu.test(line))kind='bookSpeech';
@@ -360,7 +361,13 @@ function readingScene(prompt,previous) {
   if(literal)return {literal:true};
   const tech=/(?:^|[^\p{L}])(?:unity|blender|obs|godot|блендер|код|рендер|скрипт|интерфейс|редактор)(?=$|[^\p{L}])/u.test(cue);
   const artifact=/^(?:в нашей (?:сцене|истории)[,: ]+)(?:напиши|покажи|прочитай|открой) (?:личное )?(письмо|запись в дневнике)(?=[:.,!\s]|$)/u.exec(cue);
-  const start=!tech&&Boolean(artifact||/^(?:сцена\s*[:：]|в нашей сцене(?=[:.,!\s]|$)|(?:давай )?(?:сыграем|разыграем|представим) (?:нашу |новую )?сцену(?=[:.,!\s]|$)|(?:напиши|продолжи|продолжай|пиши|опиши|покажи) (?:новую |эту |нашу |следующую |длинную )?(?:сцену|главу)(?=[:.,!\s]|$))/u.test(cue));
+  const editorial=!tech&&!/[«»"“”]/u.test(cue)&&!cue.includes('?');
+  const flashBegin=editorial&&/^(?:(?:в нашей (?:сцене|истории)[,: ]+)?(?:(?:воспоминание|флешбэк)\s*[:：]\s*[^?]{1,420}|покажи воспоминание королевы))[.!]?$/u.test(cue)&&(Boolean(previous?.active)||/^в нашей (?:сцене|истории)[,: ]+/u.test(cue));
+  const flashEnd=Boolean(previous?.active&&previous.flashback)&&editorial&&/^(?:возвращаемся в настоящее|вернись к текущей сцене|вернемся к настоящему)[.!]?$/u.test(cue);
+  const focus=Boolean(previous?.active)&&editorial&&/^(?:важный момент\s*[:：]\s*[^?]{1,420}|выдели важный момент в сцене)[.!]?$/u.test(cue);
+  const close=Boolean(previous?.active)&&editorial&&/^(?:заверши сцену(?: одним кадром)?|мягко заверши сцену|закончи сцену(?: на тихой ноте)?|напиши последнюю реплику и заверши сцену)[.!]?$/u.test(cue);
+  const hold=Boolean(previous?.active)&&editorial&&/^(?:продолжи (?:в том же настроении|без смены места)|(?:оставь|сохрани) (?:то же настроение|место и настроение сцены)|не меняй (?:пока )?(?:место|настроение) сцены)[.!]?$/u.test(cue);
+  const start=!tech&&Boolean(artifact||flashBegin||/^(?:сцена\s*[:：]|в нашей сцене(?=[:.,!\s]|$)|(?:давай )?(?:сыграем|разыграем|представим) (?:нашу |новую )?сцену(?=[:.,!\s]|$)|(?:напиши|продолжи|продолжай|пиши|опиши|покажи) (?:новую |эту |нашу |следующую |длинную )?(?:сцену|главу)(?=[:.,!\s]|$))/u.test(cue));
   // Only author-supplied setting labels, never a guess from model text or
   // incidental mention. The clock describes the fictional story, not the device.
   const first=prompt.trim().split(/\r?\n/,5);
@@ -375,13 +382,15 @@ function readingScene(prompt,previous) {
   const destinations={'в сад':'Сад','в библиотеку':'Библиотека','в тронный зал':'Тронный зал','в кузню':'Кузня','в деревню':'Деревня'};
   const setting=place || (exact ? locations[exact[1]]||destinations[exact[1]] : '');
   const direction=/^(?:покажи сцену через (?:тишину|звук|свет|движение)|покажи сцену со стороны|покажи мысли королевы|отдели мысль королевы от реплики|сначала реплика, затем проза|сначала проза, затем короткий диалог|мягко заверши сцену|сверь монтаж сцены|от общего плана к крупному|покажи живую паузу в диалоге|чередуй мысли королевы и диалог|заверши сцену одним кадром)(?:[.!?])?$/u.test(cue);
-  const next=Boolean(previous?.active) && !tech&&(direction||/^в нашей сцене(?=[:.,!\s]|$)/u.test(cue)||/^(?:и (?:что )?дальше|дальше|а дальше|что дальше|продолж(?:и|ай|аем|им)|ещ[её](?: немного)?)(?:[\s.!?…]+)?$/u.test(cue) || Boolean(setting||time));
+  const next=Boolean(previous?.active&&!previous.close) && !tech&&(flashBegin||flashEnd||focus||close||hold||direction||/^в нашей сцене(?=[:.,!\s]|$)/u.test(cue)||/^(?:и (?:что )?дальше|дальше|а дальше|что дальше|продолж(?:и|ай|аем|им)|ещ[её](?: немного)?)(?:[\s.!?…]+)?$/u.test(cue) || Boolean(setting||time));
   if(!start && !next)return {};
-  const location=setting || (next || artifact ? previous?.location || '' : '');
-  const timeOfDay=time || (next || artifact ? previous?.timeOfDay || '' : '');
-  const boundary=!previous?.active || Boolean(setting && setting!==previous.location) ||
-    Boolean(time&&time!==previous.timeOfDay)||/^(?:напиши|опиши|покажи) (?:новую|следующую) (?:сцену|главу)/u.test(cue);
-  return {active:true,location,timeOfDay,boundary,document:artifact?(artifact[1]==='письмо'?'letter':'diary'):null};
+  const returnFrame=flashBegin&&!previous?.flashback?{location:previous?.location||'',timeOfDay:previous?.timeOfDay||''}:previous?.returnFrame||null;
+  const flashback=flashEnd?false:flashBegin||Boolean(previous?.flashback&&next);
+  const location=setting || (flashEnd ? returnFrame?.location||'' : flashBegin&&!previous?.flashback ? '' : next || artifact ? previous?.location || '' : '');
+  const timeOfDay=time || (flashEnd ? returnFrame?.timeOfDay||'' : flashBegin&&!previous?.flashback ? '' : next || artifact ? previous?.timeOfDay || '' : '');
+  const newScene=/^(?:напиши|опиши|покажи) (?:новую|следующую) (?:сцену|главу)/u.test(cue);
+  const boundary=!previous?.active || Boolean(setting && setting!==previous.location) || Boolean(time&&time!==previous.timeOfDay)||newScene||flashBegin||flashEnd;
+  return {active:true,location,timeOfDay,boundary,explicitStart:start&&(!flashBegin||!previous?.active),close,focus,flashback,returnFrame:flashback?returnFrame:null,flashEnd,document:artifact?(artifact[1]==='письмо'?'letter':'diary'):null};
 }
 // A restrained text-only Markdown presentation. Keep original characters in
 // textContent/native selection; never parse HTML, links, or arbitrary scripts.
@@ -459,7 +468,7 @@ function positionSnapshot(){
   if(!positionReady||!positionEnabled()||state.safe||!current)return null;
   if(nearBottom()&&!historyPage.nextAfterId)return {id:current,latest:true};
   const rect=$('scroll').getBoundingClientRect();
-  const anchor=[...$('messages').children].find(el=>el.dataset.messageId && el.getBoundingClientRect().bottom>rect.top);
+  const anchor=[...$('messages').children].find(el=>!el.hidden&&el.dataset.messageId && el.getBoundingClientRect().bottom>rect.top);
   if(!anchor)return null;
   const messageId=Number(anchor.dataset.messageId),offset=Math.round(anchor.getBoundingClientRect().top-rect.top);
   return Number.isSafeInteger(messageId)&&messageId>0&&Number.isSafeInteger(offset)&&Math.abs(offset)<=1000000?{id:current,latest:false,messageId,offset}:null;
@@ -486,6 +495,7 @@ function restorePosition(pos){
   if(!pos)return;
   const target=[...$('messages').children].find(el=>el.dataset.messageId===String(pos.messageId));
   if(!target){toLatest();return;}
+  if(target.hidden)revealSceneSource(target);
   const scroll=$('scroll');scroll.scrollTop+=target.getBoundingClientRect().top-scroll.getBoundingClientRect().top-pos.offset;latestState();
 }
 $('scroll').addEventListener('scroll',()=>{latestState();schedulePosition();},{passive:true});
@@ -644,12 +654,68 @@ const timeFormat=new Intl.DateTimeFormat('ru-RU',{hour:'2-digit',minute:'2-digit
 function decorateDates(){
   let previous='';
   for(const item of $('messages').children){
+    if(item.hidden)continue;
     const date=localDate(renderedRows.get(item)?.createdAt),key=date?`${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`:'';
     const show=Boolean(key&&key!==previous);let badge=item.querySelector(':scope > .chatDay');
     if(show){if(!badge){badge=document.createElement('span');badge.className='chatDay';badge.setAttribute('role','separator');item.prepend(badge);}
       const label=dayFormat.format(date);badge.textContent=label;badge.setAttribute('aria-label',label);
     }else badge?.remove();
     item.classList.toggle('hasChatDay',show);previous=key;
+  }
+}
+// The fold list is purely a reversible presentation of complete, visible,
+// authored scenes. It never writes/deletes messages or touches model context.
+const foldedScenes=new Set(),sceneFoldMembers=new Map();
+function revealSceneSource(target){
+  if(!target)return;
+  for(const [key,group] of sceneFoldMembers){if(foldedScenes.has(key)&&group.includes(target)){
+    foldedScenes.delete(key);decorateSceneFolds(current);decorateDates();return;
+  }}
+}
+function decorateSceneFolds(cid){
+  sceneFoldMembers.clear();
+  const rows=[...$('messages').children];let group=null;
+  for(const item of rows){
+    if(item.classList.contains('foldHidden')){item.hidden=false;item.classList.remove('foldHidden');}
+    item.classList.remove('sceneFoldStart');
+    item.querySelector('.sceneFoldToggle')?.remove();item.querySelector('.sceneFoldPreview')?.remove();
+    item.querySelector('.sceneFoldedBody')?.classList.remove('sceneFoldedBody');
+  }
+  const valid=item=>{const r=renderedRows.get(item);return r&&Number.isSafeInteger(Number(item.dataset.messageId))&&Number(item.dataset.messageId)>0&&!validLetter(r.queenLetter);};
+  const render=group=>{
+    const first=group[0],last=group.at(-1),start=Number(first.dataset.messageId),end=Number(last.dataset.messageId);
+    if(!cid||!start||!end||group.length<1)return;
+    const key=`${cid}:${start}:${end}`;sceneFoldMembers.set(key,group);
+    const folded=foldedScenes.has(key),speaker=first.querySelector('.speaker'),body=first.querySelector('p');if(!speaker||!body)return;
+    first.classList.add('sceneFoldStart');const toggle=document.createElement('button');toggle.type='button';toggle.className='sceneFoldToggle';
+    toggle.textContent=folded?'Развернуть':'Свернуть';toggle.setAttribute('aria-label',folded?'Развернуть сцену':'Свернуть сцену');toggle.setAttribute('aria-expanded',String(!folded));
+    toggle.onclick=()=>{
+      const scroll=$('scroll'),offset=first.getBoundingClientRect().top-scroll.getBoundingClientRect().top;
+      if(foldedScenes.has(key))foldedScenes.delete(key);else{foldedScenes.add(key);if(foldedScenes.size>128)foldedScenes.delete(foldedScenes.values().next().value);}
+      decorateSceneFolds(cid);decorateDates();scroll.scrollTop+=first.getBoundingClientRect().top-scroll.getBoundingClientRect().top-offset;
+      first.querySelector('.sceneFoldToggle')?.focus({preventScroll:true});latestState();schedulePosition();
+    };speaker.append(toggle);
+    if(folded){
+      body.classList.add('sceneFoldedBody');
+      const preview=document.createElement('span');preview.className='sceneFoldPreview';const count=group.filter(el=>el.classList.contains('assistant')).length;const noun=count%100>=11&&count%100<=14?'ответов':count%10===1?'ответ':count%10>=2&&count%10<=4?'ответа':'ответов';preview.textContent=`Сцена свёрнута · ${count} ${noun}`;
+      body.before(preview);
+      for(const row of group.slice(1)){row.classList.add('foldHidden');row.hidden=true;}
+    }
+  };
+  for(const item of rows){
+    const role=renderedRows.get(item)?.role;if(role==='user'){
+      if(group&&valid(item))group.push(item);else if(group)group=null;continue;
+    }
+    const scene=sceneDisplay.get(item),body=item.querySelector('p');
+    const cinematic=item.classList.contains('sceneMessage')&&valid(item)&&!scene?.document;
+    // A closing request followed by a plain refusal/acknowledgment is not a
+    // completed written scene. Keep the text visible and never hide it.
+    const writtenEnding=!scene?.close||Boolean(body?.querySelector('.bookSpeech,.stageAction,.bookThought,.bookCut')||/^(?:Тэнмиюка|королева|она|он)\s+(?!не\s+(?:может|будет)|сказал[аи]?\s*,?\s*что\s*не)[\p{L}]/iu.test(body?.textContent?.trim()||''));
+    if(!cinematic||!writtenEnding){group=null;continue;}
+    if(scene.explicitStart&&!group)group=[item];
+    else if(scene.explicitStart&&scene.boundary&&!scene.flashback){group=[item];}
+    else if(group)group.push(item);
+    if(scene.close&&group){render(group);group=null;}
   }
 }
 function decorateMessageActions(item,stored){
@@ -726,6 +792,10 @@ function message(role, text, model = '', follow=true) {
     sceneDisplay.set(item,scene);
     if(role==='assistant'){
       renderAnswer(content,text,scene);
+      const cinematic=scene.active&&content.classList.contains('bookProse');
+      if(cinematic){item.classList.add('sceneMessage');item.classList.toggle('sceneFlashback',scene.flashback===true);if(scene.focus)content.classList.add('sceneFocus');
+        if(scene.flashback&&scene.boundary||scene.flashEnd){const label=document.createElement('span');label.className='sceneFrame';label.textContent=scene.flashEnd?'Возвращение в настоящее':'Воспоминание · внутри истории';item.prepend(label);}
+      }
       if(scene.boundary && content.classList.contains('bookProse')){
         const heading=document.createElement('span');heading.className='sceneDivider';
         heading.dataset.label=[scene.location||'Сцена',scene.timeOfDay].filter(Boolean).join(' · ');
@@ -821,7 +891,7 @@ async function setThread(id, messages = [], local = null, keepView=false) {
     const row=messages[i],item=message(row.role,row.content,row.model,false);
     decorateStored(item,row,id);
   }
-  decorateDates();
+  decorateSceneFolds(id);decorateDates();
   $('text').value = draft.text;
   resizeComposer();
   for (const box of $('choices').querySelectorAll('input')) box.checked = false;
@@ -861,7 +931,7 @@ async function openThread(id, anchor = null, keepView=false, withIds=false, resu
     if (draft.requestId) await checkResult();
     if(anchor!==null && current===id) {
       const target=[...$('messages').children].find(row=>row.dataset.messageId===String(anchor));
-      if(target) { target.tabIndex=-1;target.focus({preventScroll:true});target.scrollIntoView({block:'start'}); }
+      if(target) { revealSceneSource(target);decorateDates();target.tabIndex=-1;target.focus({preventScroll:true});target.scrollIntoView({block:'start'}); }
     }else if(current===id)restorePosition(pos);
   }finally{positionReady=true;if(switching)writtenPositions.delete(current);await flushPosition();}
 }
@@ -873,7 +943,7 @@ async function pageMore(direction){
   const rows=[...new Map([...old,...data.messages].map(r=>[r.messageId,r])).values()].sort((a,b)=>a.messageId-b.messageId);
   const scroll=$('scroll'),height=scroll.scrollHeight,top=scroll.scrollTop,previous={...historyPage};
   $('messages').replaceChildren();for(const row of rows){const item=message(row.role,row.content,row.model,false);decorateStored(item,row,id);}
-  decorateDates();
+  decorateSceneFolds(id);decorateDates();
   setPage(direction==='older'?{nextBeforeId:data.nextBeforeId,nextAfterId:previous.nextAfterId}:{nextBeforeId:previous.nextBeforeId,nextAfterId:data.nextAfterId});
   scroll.scrollTop=direction==='older'?top+scroll.scrollHeight-height:top;latestState();
 }

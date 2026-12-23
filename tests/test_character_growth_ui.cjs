@@ -19,11 +19,12 @@ evolution.profile.biography={entries:[confirmedBio,mystery,symbolic,diaryPage,re
 const changeSource={...source,status:'confirmed',memoryId:trait,version:2};
 const secondSource={...changeSource,messageId:21};
 evolution.profile.development={
- diary:[{label:'Переосмысление совета',detail:'Автор подтвердил перемену.',before:'Сначала решала сама',after:'Теперь выслушивает совет <img src=bad>',sources:[changeSource,secondSource]}],
+ diary:[{label:'Переосмысление совета',detail:'Автор подтвердил перемену.',before:'Сначала решала сама',after:'Теперь выслушивает совет <img src=bad>',reason:'Выслушала две подтверждённые поправки.',sources:[changeSource,secondSource]}],
  habits:[{label:'Привычка из опыта',detail:'Два источника',sources:[changeSource]}],
  comparisons:[],
  arcs:[{label:'Путь к мудрости',detail:'Этапы по авторскому порядку',stages:[{label:'Начало',text:'Первый совет',source:changeSource},{label:'Перемена',text:'Выслушала возражение',source:secondSource}],sources:[changeSource,secondSource]}],
  traditions:[{label:'Личный ритуал',detail:'Зажигает фонарь в саду',sources:[secondSource]}],
+ paths:[{kind:'decision-reflection',label:'Решение и его следствие',detail:'Подтверждённая цепочка',steps:[{label:'Решение',text:'Проверила карту <img src=bad>',source:changeSource},{label:'Последствие',text:'Нашли путь',source:secondSource}],sources:[changeSource,secondSource]}],
  canonWarnings:[{label:'Постоянный канон',detail:'Предложено изменить число хвостов. Канон не изменён: 30.',sources:[source]}],
  limited:false};
 
@@ -82,7 +83,9 @@ async function test(browser,width){
  assert(await soul.getByText('Летопись перемен',{exact:true}).isVisible());
  assert(await soul.getByText('Теперь выслушивает совет <img src=bad>',{exact:true}).isVisible());
  assert.equal(await soul.locator('[data-development=diary] .soulSources button').count(),2);
- assert.deepEqual(await soul.locator('.soulArcStages li strong').allTextContents(),['Начало','Перемена']);
+ assert(await soul.getByText('Выслушала две подтверждённые поправки.',{exact:true}).isVisible());
+ const pathCard=soul.locator('[data-development=paths]');assert(await pathCard.getByText('Опыт, который меняет характер',{exact:true}).isVisible());assert(await pathCard.getByText('Проверила карту <img src=bad>',{exact:true}).isVisible());assert.equal(await pathCard.locator('.soulArcStages button').count(),2);assert.equal(await pathCard.locator('img').count(),0);
+ assert.deepEqual(await soul.locator('[data-development=arcs] .soulArcStages li strong').allTextContents(),['Начало','Перемена']);
  assert.equal(await soul.locator('[data-development=comparisons]').count(),0);
  assert(await soul.getByText('Зажигает фонарь в саду',{exact:true}).isVisible());
  assert(await soul.getByText('Предложение не принято',{exact:true}).isVisible());

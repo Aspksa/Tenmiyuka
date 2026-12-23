@@ -445,8 +445,9 @@ _BOOK_SCENE = re.compile(r"^(?:давай )?(?:напиши|продолжи|о�
 _SHOT = re.compile(r"(?:покажи|опиши|замедли) (?:реакцию королевы|этот момент|крупным планом|паузу|сцену крупным планом)|(?:задержись на паузе|медленнее|ближе, крупным планом)")
 _IMPLIED = re.compile(r"(?:покажи|передай) подтекст(?: без слов| без объяснений)?")
 _FAST = re.compile(r"(?:ускорь (?:сцену|темп сцены)|быстрее, без описаний)")
+_HOLD_SCENE = re.compile(r"(?:продолжи (?:в том же настроении|без смены места)|(?:оставь|сохрани) (?:то же настроение|место и настроение сцены)|не меняй (?:пока )?(?:место|настроение) сцены)")
 def _scene_follow(t):
-    return bool(_SHOT.fullmatch(t) or _IMPLIED.fullmatch(t) or _FAST.fullmatch(t) or _FOLLOW.fullmatch(t) or _RESUME.fullmatch(t) or _CONTINUE_ACTION.fullmatch(t) or _FEELINGS.fullmatch(t))
+    return bool(_HOLD_SCENE.fullmatch(t) or _SHOT.fullmatch(t) or _IMPLIED.fullmatch(t) or _FAST.fullmatch(t) or _FOLLOW.fullmatch(t) or _RESUME.fullmatch(t) or _CONTINUE_ACTION.fullmatch(t) or _FEELINGS.fullmatch(t))
 
 
 def scene_intent(text, history=()):
@@ -782,6 +783,62 @@ def _living_turn(raw,t,mode,pairs,resumed):
     return ""
 
 
+# Current-turn directions and one small form of explicit continuity. Store no
+# labels, names, moods or extracted text outside the authorized current chat.
+_HINTS.update({
+    "sober_task":"Человек отделил шутку от серьёзной просьбы. Ответь прямо на новую просьбу своим обычным голосом, не продолжай шутку и не извиняйся за смену тона.",
+    "one_then_wait":"Сейчас нужен ответ в одной фразе. Дай вывод с необходимой оговоркой; объяснения оставь до просьбы, без предложения продолжить в конце.",
+    "asked_example":"Теперь прямо попросили пример к предыдущей краткой мысли. Покажи один конкретный пример вместо повтора вывода или полного разбора.",
+    "named_deferred":"В видимом диалоге именно эту тему явно отложили и согласились вернуться. Начни с ещё не решённого в ней; не утверждай, что за паузу что-нибудь сделала.",
+    "no_deferred":"Подтверждённой отложенной темы с таким названием здесь не видно. Обсуди то, что человек назвал сейчас; не придумывай прежнее решение или обещание.",
+    "instead_of_assent":"Предыдущая реплика только согласилась с прямо высказанным тезисом. Теперь оцени сам тезис: дай одно существенное основание за или против, обозначь условие своего вывода; не изображай спор для эффекта.",
+    "one_of_offers":"Выбери один из действительно предложенных вариантов и объясни одно различие, важное для этого выбора. Это совет в ответ на вопрос, а не разрешение начать работу.",
+    "vary_address":"Несколько недавних реплик уже начинаются с ласкового обращения. В этот раз начни с сути; тепло можно показать вниманием к конкретной детали, а не новым прозвищем.",
+    "hold_stage":"Автор просит не менять место или настроение текущей сцены. Оставь установленные детали фоном; продвинь одну реплику или решение. Если состояние не задано, не восстанавливай его по догадке.",
+})
+_SOBER_TASK=re.compile(r"(?:(?:все|ладно|хорошо)[, ]+)?(?:пошутили|шутки в сторону|хватит шуток)[.,;: ]+(?:(?:а )?теперь (?:всерьез|серьезно|по делу)|если серьезно)[:,;.! ]+(?:проверь|объясни|сравни|скажи|почему|зачем|когда|сколько|что|как) .{2,160}")
+_ONE_THEN_WAIT=re.compile(r"(?:дай (?:сначала |только )?суть|(?:сначала )?ответь (?:одной фразой|в двух словах))[.;,: ]+(?:подробности|пример|объяснение) (?:только )?(?:если (?:я )?спрошу|по запросу)")
+_WANTED_EXAMPLE=re.compile(r"(?:а )?(?:теперь )?(?:давай (?:один )?пример|приведи (?:теперь )?(?:один )?пример)")
+_PET_OPEN=re.compile(r"^(?:дорогой мой|мой хороший|друг мой|мой друг|хозяин|дорогой хозяин|мой дорогой)[,!](?:\s|$)",re.I)
+_TAKE_PICK=re.compile(r"(?:а )?(?:из этих (?:вариантов|двух)|из предложенного)[, ]+(?:что бы ты (?:сама )?выбрала|выбери (?:один вариант )?сама)")
+_OWN_REASON=re.compile(r"(?:ты (?:просто |только )?согласилась|не просто соглашайся)[,.;: ]+(?:а )?(?:почему (?:именно|ты так думаешь)|назови (?:свою |одну )?причину)")
+# Compare only typed ordinary subjects; a title that exists in some other chat
+# or was merely proposed by the assistant is not evidence that it was parked.
+_PARKED_TOPICS={"название главы":"названию главы","план на завтра":"плану на завтра","финал истории":"финалу истории",
+                "выбор обложки":"выбору обложки","порядок сцен":"порядку сцен","время встречи":"времени встречи"}
+_PARKED=re.compile(r"(?:давай )?(?:пока )?(?:оставим|отложим) ("+"|".join(_PARKED_TOPICS)+r") (?:на потом|до завтра|до вечера)")
+_RETURN_PARKED=re.compile(r"(?:давай )?(?:теперь )?вернемся к ("+"|".join(_PARKED_TOPICS.values())+r")")
+def _rhythm_cue(text,t,mode,pairs,resumed):
+    if (not isinstance(text,str) or len(text)>300 or _LITERALS.search(text) or
+        mode in {"scene","boundary","pause","rest","bye","reality","switch"}):return ""
+    if _SOBER_TASK.fullmatch(t):return "sober_task"
+    if _ONE_THEN_WAIT.fullmatch(t) and "?" not in text:return "one_then_wait"
+    if ask:=_RETURN_PARKED.fullmatch(t):
+        # Only skip an ordinary courtesy exchange, not another activity, a
+        # rejection, a choice, an answer that may have resolved it, or a quote.
+        for q,a in pairs:
+            if not all(isinstance(z,str) and len(z)<=180 and not _LITERALS.search(z) and "?" not in z for z in (q,a)):break
+            old,answer=_user_cue(q),_plain(a)
+            if old in {"спасибо","на минуту отойду","я вернулся","я вернулась","до завтра"} and answer in {
+                "пожалуйста","хорошо","до завтра","с возвращением","до встречи"}:continue
+            if (m:=_PARKED.fullmatch(old)) and _PARKED_TOPICS[m[1]]==ask[1] and answer in {
+                "договорились","хорошо","отложим","договорились, отложим","вернемся позже"}:return "named_deferred"
+            break
+        return "no_deferred"
+    if not pairs or resumed:return ""
+    q,a=pairs[0]
+    if not all(isinstance(z,str) and 0<len(z)<=1200 and not _LITERALS.search(z) for z in (q,a)):return ""
+    old=_user_cue(q)
+    if _WANTED_EXAMPLE.fullmatch(t) and _ONE_THEN_WAIT.fullmatch(old) and not _multiple_choices(a) and not a.rstrip().endswith("?") and len(a.split())>=3:
+        return "asked_example"
+    if (_OWN_REASON.fullmatch(t) and _USABLE_THESIS.fullmatch(old) and "?" not in q and
+        _plain(a) in {"да","согласна","точно","да, согласна","ты прав","согласна с тобой"}):return "instead_of_assent"
+    if (_TAKE_PICK.fullmatch(t) and _mode(old) not in {"scene","reality","boundary","pause"} and
+        re.fullmatch(r"(?:можно |я бы предложила )?(?:взять |выбрать )?[^?!.,:;\n]{2,62} (?:или|либо) [^?!.,:;\n]{2,62}[.!]?",a.strip(),re.I)
+        and len(re.findall(r"\b(?:или|либо)\b",a,re.I))==1 and not re.search(r"\b(?:нет|не|нельзя|отказываюсь)\b",a,re.I)):
+        return "one_of_offers"
+    return ""
+
 def context_hint(text, history=(), *, daypart=None, resumed=False):
     """Fixed optional delivery hints for this reply, never memories or user-supplied text."""
     t = _user_cue(text)
@@ -871,6 +928,8 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
         for generic in ("talk","opinion","humor","warm","tease","possible_irony","irony"):
             if generic in hints:hints.remove(generic)
         hints.append(living)
+    rhythm=_rhythm_cue(text,t,mode,pairs,resumed)
+    if rhythm:hints.append(rhythm)
     if switch: hints.append("switch")
     if t=="объясни попроще": hints.append("plain_style")
     if mode == "check_error" and not resumed and pairs:
@@ -895,11 +954,17 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
         # Carry at most three explicit continuations; never across a wall-clock gap,
         # changed subject, refusal, different scene setup, or a request for real help.
         mood = _SCENE_AFFECT.fullmatch(t) if "?" not in text and not _LITERALS.search(text) else None
+        if _HOLD_SCENE.fullmatch(t) and intent=="continue":hints.append("hold_stage")
         if not mood and intent == "continue" and not resumed:
             for prior, _ in pairs:
                 if not isinstance(prior, str) or "?" in prior or _LITERALS.search(prior):
                     break
                 old = _plain(prior)
+                if _MIXED_AFFECT.fullmatch(old):
+                    # Mixed affect is not a permanent state. Carry it only when
+                    # the author explicitly requested the same atmosphere.
+                    if _HOLD_SCENE.fullmatch(t):hints.append("mixed_scene")
+                    break
                 mood = _SCENE_AFFECT.fullmatch(old)
                 if mood or not _scene_follow(old):
                     break
@@ -949,6 +1014,10 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
                 and not resumed and all(isinstance(r,str) and len(r)<=1600 and not _LITERALS.search(r)
                     and _OFFER_END.search(r) for r in prior_replies[:2])):
             hints.append("no_offer_loop")
+        if (mode in {"talk","chat","affection","warm","good_news","bad_news"} and
+                all(isinstance(r,str) and len(r)<=1600 and not _LITERALS.search(r) and _PET_OPEN.match(r.strip())
+                    for r in prior_replies[:2])):
+            hints.append("vary_address")
         if first and (first == _opener(pairs[1][1]) or sum(_opener(r) == first for r in prior_replies) >= 3):
             hints.append("variety")
         elif "no_vocative" not in hints and (all(_VOCATIVE.search(_plain(reply)) for _, reply in pairs[:2]) or

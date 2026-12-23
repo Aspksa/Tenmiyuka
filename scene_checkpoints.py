@@ -79,6 +79,7 @@ def _vocabulary():
     for key in ("queen:before","queen:authored","queen:last_meeting"):
         allowed[key]=set(allowed["queen:reaction"])
     allowed["scene:time"]=set(stage._TIME.values())
+    allowed["scene:lens"]={"воспоминание"}
     allowed["shot:air"]=set(stage.AIR.values())
     allowed["shot:break"]=set(stage.BREAKS.values()) | set(stage.NOISE_BREAKS.values())
     for slot, item in stage._GARMENTS.values():

@@ -568,7 +568,7 @@
     const groups=[
       ['diary','Летопись перемен'],['habits','Привычки из подтверждённых поправок'],
       ['comparisons','Прежнее и новое решение'],['arcs','Долгий путь королевы'],
-      ['traditions','Традиции из совместных сцен']
+      ['traditions','Традиции из совместных сцен'],['paths','Опыт, который меняет характер']
     ];
     for(const [key,title] of groups){
       const rows=bounded(data[key],12).filter(r=>typeof r?.label==='string'&&
@@ -583,10 +583,15 @@
           for(const [label,value] of [['Было',row.before],['Стало',row.after]])compare.append(elem('dt',label),elem('dd',value));
           card.append(compare);
         }
-        if(Array.isArray(row.stages)){
+        if(typeof row.reason==='string'&&row.reason.trim()){
+          const why=elem('dl');why.className='decisionFields';why.append(elem('dt','Почему изменилась'),elem('dd',row.reason));card.append(why);
+        }
+        const chain=Array.isArray(row.steps)?row.steps:row.stages;
+        if(Array.isArray(chain)){
           const stages=elem('ol');stages.className='soulArcStages';
-          for(const stage of bounded(row.stages,8)){
+          for(const stage of bounded(chain,8)){
             if(typeof stage?.label!=='string'||typeof stage.text!=='string')continue;
+            if(key==='paths'&&(typeof stage.source?.conversationId!=='string'||!Number.isSafeInteger(stage.source?.messageId)||stage.source.messageId<=0))continue;
             const item=elem('li');item.append(elem('strong',stage.label),elem('p',stage.text));
             if(Number.isSafeInteger(stage.source?.messageId)&&stage.source.messageId>0)
               item.append(sourceControl('К сообщению №'+stage.source.messageId,stage.source));

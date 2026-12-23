@@ -600,3 +600,105 @@ body>header::after{
 
 /* Keep the send arrow at the right edge even before a model is connected. */
 #activeModel[hidden]+#send{margin-inline-start:auto}
+
+/* A scene is a different way of reading the same chat, not another panel.
+   Only the renderer's explicit, source-backed scene marks receive these styles. */
+#messages .sceneMessage{
+  --scene-ink:#f0e8da;--scene-muted:#c6bbac;--scene-brass:#c6a674;--scene-rule:#846d4c;
+}
+#messages :is(.sceneMessage,.sceneFoldStart)>.sceneDivider{
+  gap:clamp(8px,1.25vw,16px);min-inline-size:0;max-inline-size:min(100%,65ch);
+  margin-block:8px 13px;color:var(--scene-brass,#c6a674);
+  font:500 .76rem/1.5 "Segoe UI",system-ui,sans-serif;letter-spacing:.035em;
+}
+#messages :is(.sceneMessage,.sceneFoldStart)>.sceneDivider::after{
+  max-inline-size:15rem;min-inline-size:16px;flex:1 1 4rem;
+  background:linear-gradient(90deg,#ac8957b8 0,#82705160 51%,transparent 100%);
+  transform-origin:left center;
+}
+#messages .sceneMessage.assistant>p.bookProse:not(.bookDocument){
+  max-inline-size:min(100%,64ch);font-family:Georgia,"Times New Roman",serif;
+  font-kerning:normal;font-variant-ligatures:common-ligatures;
+  font-size:clamp(1.09rem,1rem + .36vw,1.24rem);line-height:1.82;color:var(--scene-ink);
+}
+/* Speech, action and thought remain in source order; never add quotation
+   marks or punctuation in CSS, since the text can be selected and copied. */
+#messages .sceneMessage .bookProse:not(.bookDocument) .bookSpeech{
+  font-style:normal;color:#f6edde;
+}
+#messages .sceneMessage>p:not(.royalLetterBody):not(.bookDocument) .stageAction{
+  font-family:"Segoe UI",system-ui,sans-serif;font-style:italic;
+  color:var(--scene-muted);
+}
+#messages .sceneMessage .bookProse:not(.bookDocument) .bookThought{
+  font-family:Georgia,"Times New Roman",serif;font-style:italic;color:#dcc7ac;
+}
+#messages .sceneMessage>p:not(.royalLetterBody):not(.bookDocument) .sceneFocus{
+  color:#f1d7ac;border-block-end:1px solid #c59c5e85;
+  -webkit-box-decoration-break:clone;box-decoration-break:clone;
+}
+#messages .sceneMessage.assistant>p.sceneFocus:not(.royalLetterBody):not(.bookDocument){
+  padding-inline-start:.65em;
+  background:linear-gradient(to bottom,#b6905c99,transparent) left .25em / 1px 4.8em no-repeat;
+}
+#messages .sceneMessage .bookProse:not(.bookDocument) .bookCut::after{
+  content:"";display:inline-block;width:clamp(1rem,3vw,2.4rem);height:1px;
+  margin-inline-start:.65em;vertical-align:.28em;background:#967b565e;
+}
+#messages .sceneMessage .bookProse:not(.bookDocument) .bookCut{
+  font:500 .81em/1.8 "Segoe UI",system-ui,sans-serif;letter-spacing:.055em;
+  color:var(--scene-brass);
+}
+#messages .sceneMessage>.sceneFrame{
+  display:block;margin-block:3px 11px;padding-inline-start:9px;
+  max-inline-size:min(100%,64ch);border-inline-start:2px solid #82705a;
+  color:#c7b9a5;font:500 .76rem/1.45 "Segoe UI",system-ui,sans-serif;
+  letter-spacing:.025em;overflow-wrap:anywhere;
+}
+#messages .sceneFlashback>.sceneFrame{border-inline-start-style:dotted;color:#d4c4ae}
+#messages .sceneFlashback>.sceneDivider::after{
+  height:1px;background:repeating-linear-gradient(90deg,#967f5c99 0 3px,transparent 3px 7px);
+}
+#messages .sceneFoldStart .sceneFoldToggle{
+  min-inline-size:0;min-block-size:32px;max-inline-size:100%;margin-inline-start:auto;
+  padding:4px 8px;gap:4px;border:1px solid transparent;border-radius:8px;
+  color:#c7b79f;background:transparent;
+  font:500 .78rem/1.35 "Segoe UI",system-ui,sans-serif;white-space:normal;overflow-wrap:anywhere;
+}
+#messages .sceneFoldStart .sceneFoldToggle:is(:hover,[aria-expanded=false]){
+  color:#edd1a5;background:#2e2820;border-color:#5b4b37;
+}
+#messages .sceneFoldStart .sceneFoldToggle:focus-visible{
+  outline:2px solid #edc483;outline-offset:1px;
+}
+#messages .sceneFoldStart .sceneFoldToggle svg{
+  width:16px;height:16px;padding:0;border:0;border-radius:0;background:none;stroke-width:1.55;
+}
+#messages .sceneFoldStart .speaker:has(>.sceneFoldToggle){flex-wrap:wrap}
+#messages .sceneFoldStart .speaker:has(>.sceneFoldToggle)>.sceneBookmark,
+#messages .sceneFoldStart .speaker:has(>.sceneFoldToggle)>.messageActions{margin-inline-start:0}
+#messages .sceneFoldStart>.sceneFoldPreview{
+  display:block;min-inline-size:0;max-inline-size:min(100%,65ch);margin:0;
+  padding:8px 12px;border-inline-start:1px solid #79664a;
+  color:#d5c7b4;background:linear-gradient(90deg,#b99a6e0a,transparent 78%);
+  font:400 1rem/1.55 Georgia,"Times New Roman",serif;overflow-wrap:anywhere;
+}
+#messages .sceneFoldedBody{display:none!important}
+@media (max-width:780px){
+  #messages .sceneMessage.assistant>p.bookProse:not(.bookDocument){font-size:clamp(1.09rem,3.8vw,1.17rem);line-height:1.75}
+  #messages .sceneFoldStart .sceneFoldToggle{min-block-size:44px;padding-inline:6px}
+}
+@media (prefers-reduced-motion:no-preference){
+  #messages .sceneArrival>.sceneDivider::after{animation:sceneGoldSeam .32s ease-out 1}
+  @keyframes sceneGoldSeam{from{opacity:.55;transform:scaleX(.72)}to{opacity:1;transform:scaleX(1)}}
+}
+@media (forced-colors:active){
+  #messages :is(.sceneMessage,.sceneFoldStart)>.sceneDivider::after{background:GrayText}
+  #messages .sceneFlashback>.sceneDivider::after{height:0;border-block-start:1px dotted GrayText}
+  #messages .sceneMessage>.sceneFrame,#messages .sceneFoldStart>.sceneFoldPreview{border-color:GrayText;color:CanvasText}
+  #messages .sceneMessage.assistant>p.sceneFocus:not(.royalLetterBody):not(.bookDocument){border-inline-start:1px solid CanvasText}
+  #messages .sceneMessage .bookCut::after{background:GrayText}
+  #messages .sceneMessage>p:not(.royalLetterBody):not(.bookDocument) .sceneFocus{color:CanvasText;border-color:CanvasText}
+  #messages .sceneFoldStart .sceneFoldToggle{border-color:ButtonText;color:ButtonText}
+  #messages .sceneFoldStart .sceneFoldToggle:focus-visible{outline-color:Highlight}
+}

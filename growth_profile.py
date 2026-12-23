@@ -28,6 +28,7 @@ _FICTION={**BIOGRAPHY_FACETS,"preference":"Вкусы героини","interest"
 # Only finite, demonstrably exclusive values of one slot. Two interests or
 # distinct reactions in two conversations do not contradict one another.
 _SLOTS={
+    "fictional-trait:dispute-register":("Манера спора",{"situational-wit":"Сухая шутка о ситуации","plain":"Прямой ответ без подколов"}),
     # None values use literal, primary author quotes already validated by _ACTIVE;
     # dynamic literary noun phrases cannot be mapped to a fixed lookup table.
     **{"fictional-"+facet+":"+slot:(BIOGRAPHY_FACETS[facet],None)
@@ -41,6 +42,7 @@ _SLOTS={
     "humor":("Шутки в ответах",{"welcome":"Уместны","avoid":"Лучше без шуток"}),
     "fictional-taste:drink":("Напиток героини",{"tea":"Чай","coffee":"Кофе"}),
     "fictional-taste:leisure":("Досуг героини",{"garden":"Прогулки в саду","library":"Вечера в библиотеке"}),
+    "fictional-taste:council":("Как решает совет",{"debate":"Открытое обсуждение","vote":"Короткое голосование"}),
     "fictional-taste:plan":("Подход героини",{"plan":"Чёткий план","improv":"Импровизация"}),
     "fictional-trait:council-voice":("Поведение на совете",{"listen":"Сначала слушает","speak":"Первой излагает позицию"}),
     "fictional-value:debate-priority":("Ценность в споре",{"clarity":"Ясность","tact":"Такт"}),
@@ -174,6 +176,7 @@ def growth_profile(con,cid="",secret=None):
         links.append({"from":a["skill"],"to":b["skill"],"fromLabel":a["skillLabel"],"toLabel":b["skillLabel"],
                       "reason":reason,"sources":[a,b]})
     from soul_development import development
-    return dict(development=development(con,cid,secret),biography=biography(con,cid,secret),facets=list(facets.values()),conflicts=conflicts,links=links,limited=limited,
+    bio=biography(con,cid,secret)
+    return dict(development=development(con,cid,secret,biography_view=bio),biography=bio,facets=list(facets.values()),conflicts=conflicts,links=links,limited=limited,
                 canon=dict(protected=True,name=NAME,title=TITLE,tails=TAILS,source="persona.py",
                     note="Это заданный образ. Наблюдения из переписки его не меняют."))
