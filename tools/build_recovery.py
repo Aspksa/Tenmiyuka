@@ -1,0 +1,89 @@
+"""Regenerate release recovery payload after intentional changes to protected files."""
+from __future__ import annotations
+import base64
+import hashlib
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PROTECTED = (
+    "bootstrap/runtime.ps1", "bootstrap/launch.ps1", "bootstrap/rescue.ps1",
+    "bootstrap/deps.py", "main.py", "web/index.html",
+    "requirements.lock", "package.json", "package-lock.json",
+)
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+files = []
+for relative in PROTECTED:
+    data = (ROOT / relative).read_bytes()
+    files.append({"path": relative, "sha256": sha(data), "content": base64.b64encode(data).decode("ascii")})
+payload = json.dumps({"schema": 1, "files": files}, separators=(",", ":"), ensure_ascii=True).encode("ascii") + b"\n"
+for name in ("recovery.json", "recovery.backup.json"):
+    (ROOT / "bootstrap" / name).write_bytes(payload)
+guard = (ROOT / "bootstrap/guard.ps1").read_bytes()
+(ROOT / "bootstrap/guard-rescue.ps1").write_bytes(guard)
+
+# Only short native drive aliases are used; nested mappings shorten very long paths.
+# Use plain single quotes within the PowerShell command to keep cmd quoting predictable.
+inline = (
+    "$ErrorActionPreference='Stop'; $p=$env:TENMIYUKA_BOOT_ROOT; $maps=@(); $code=1; "
+    "$subst=Join-Path $env:SystemRoot 'System32\\subst.exe'; "
+    "try { "
+    "while ($p.Length -gt 50 -and $p -match '^[A-Za-z]:\\\\') { "
+    "$p=$p.TrimEnd('\\'); $cut=$p.Length; "
+    "if($cut -gt 180){$cut=$p.LastIndexOf('\\',180); if($cut -le 3){throw 'Cannot shorten this path; move project to a shorter folder.'}}; "
+    "$prefix=$p.Substring(0,$cut); $rest=$p.Substring($cut).TrimStart('\\'); $drive=$null; "
+    "foreach($letter in 'Z','Y','X','W','V','U','T','S','R','Q','P','O','N','M','L','K','J','I','H','G','F','E','D'){"
+    "if(-not (Get-PSDrive -Name $letter -ErrorAction SilentlyContinue) -and -not (Test-Path -LiteralPath ($letter+':\\'))){$drive=$letter+':';break}}; "
+    "if(-not $drive){throw 'No free temporary drive letter.'}; "
+    "& $subst $drive $prefix; if($LASTEXITCODE -ne 0){throw 'Temporary drive mapping failed.'}; "
+    "$maps+= $drive; $p=$drive+'\\'+$rest; Write-Host ('Temporary project drive: '+$p) }; "
+    "Set-Location -LiteralPath $p; $env:TENMIYUKA_ROOT=$p; "
+    "$valid=$null; foreach($name in 'bootstrap\\guard.ps1','bootstrap\\guard-rescue.ps1'){"
+    "$candidate=Join-Path $p $name; if([IO.File]::Exists($candidate) -and (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash -ieq $env:TENMIYUKA_GUARD_SHA){$valid=$candidate;break}}; "
+    "if(-not $valid){throw 'Both integrity guards damaged; download a fresh project.'}; "
+    "& $valid; $code=$LASTEXITCODE "
+    "} catch { Write-Host ('[ERROR] '+$_.Exception.Message); $code=1 } finally { "
+    "Set-Location -LiteralPath $env:SystemRoot; for($i=$maps.Count-1;$i -ge 0;$i--){& $subst $maps[$i] /D | Out-Null} }; exit $code"
+)
+bat = r"""@echo off
+setlocal EnableExtensions DisableDelayedExpansion
+title Tenmiyuka
+chcp 65001 >nul
+set "TENMIYUKA_CHECK_ONLY=0"
+set "TENMIYUKA_FORCE_PORTABLE=0"
+set "TENMIYUKA_OFFLINE=0"
+set "TENMIYUKA_SAFE_MODE=0"
+set "TENMIYUKA_GUARD_SHA=GUARD_HASH"
+set "TENMIYUKA_RECOVERY_SHA=RECOVERY_HASH"
+:args
+if "%~1"=="" goto start
+if /i "%~1"=="-CheckOnly" set "TENMIYUKA_CHECK_ONLY=1"
+if /i "%~1"=="-ForcePortable" set "TENMIYUKA_FORCE_PORTABLE=1"
+if /i "%~1"=="-Offline" set "TENMIYUKA_OFFLINE=1"
+if /i "%~1"=="-SafeMode" set "TENMIYUKA_SAFE_MODE=1"
+if /i "%~1"=="-NoBrowser" set "TENMIYUKA_NO_BROWSER=1"
+shift
+goto args
+:start
+set "PUSHED=0"
+pushd "%~dp0" >nul 2>nul
+if errorlevel 1 goto raw
+set "PUSHED=1"
+set "TENMIYUKA_BOOT_ROOT=%CD%"
+goto launch
+:raw
+set "TENMIYUKA_BOOT_ROOT=%~dp0"
+:launch
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "INLINE_COMMAND"
+set "RESULT=%ERRORLEVEL%"
+if "%PUSHED%"=="1" popd
+if not "%RESULT%"=="0" echo [ERROR] Tenmiyuka stopped with code %RESULT%.
+if /i not "%TENMIYUKA_NO_PAUSE%"=="1" pause
+exit /b %RESULT%
+"""
+bat = bat.replace("GUARD_HASH", sha(guard)).replace("RECOVERY_HASH", sha(payload)).replace("INLINE_COMMAND", inline)
+(ROOT / "Tenmiyuka.bat").write_bytes(bat.replace("\n", "\r\n").encode("ascii"))
+print(f"Recovery sealed: {len(files)} files | {sha(payload)}")

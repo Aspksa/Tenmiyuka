@@ -8,19 +8,30 @@ permissions:
 jobs:
   smoke:
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Check system Python
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Python server and browser readiness tests
+        shell: powershell
+        run: python tests/test_server.py
+      - name: Verify recovery bundle reproducibility
+        shell: powershell
+        run: |
+          python tools/build_recovery.py
+          git diff --exit-code
+      - name: Check system Python and Node
         shell: powershell
         env:
           TENMIYUKA_NO_PAUSE: '1'
         run: |
           .\Tenmiyuka.bat -Offline -CheckOnly
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Check portable download and relocation
+      - name: Check portable download, offline repair, long path and safe mode
         shell: powershell
         run: .\tests\windows-smoke.ps1

@@ -1,33 +1,169 @@
-"""Tenmiyuka entry point. The AI application will be added in later stages."""
+"""Tenmiyuka local readiness server; the AI modules are not implemented yet."""
 from __future__ import annotations
 
 import argparse
 import hashlib
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
 import sqlite3
 import ssl
 import sys
-from pathlib import Path
+import threading
+import time
+import urllib.request
+import uuid
+import webbrowser
+
+ROOT = Path(os.environ.get("TENMIYUKA_ROOT", Path(__file__).resolve().parent))
+SAFE_MODE = os.environ.get("TENMIYUKA_SAFE_MODE") == "1"
+HOST = "127.0.0.1"
+
+
+def check_runtime() -> None:
+    if sys.version_info < (3, 13):
+        raise RuntimeError("Python 3.13 or newer required.")
+    with sqlite3.connect(":memory:") as connection:
+        if connection.execute("SELECT 1").fetchone() != (1,):
+            raise RuntimeError("SQLite check failed.")
+    if hashlib.sha256(b"Tenmiyuka").digest_size != 32:
+        raise RuntimeError("SHA-256 check failed.")
+
+
+def create_server(preferred: int = 0) -> ThreadingHTTPServer:
+    token = uuid.uuid4().hex
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            port = self.server.server_port
+            if self.headers.get("Host") not in {f"127.0.0.1:{port}", f"localhost:{port}"}:
+                self.send_error(HTTPStatus.BAD_REQUEST)
+                return
+            if self.path == "/health":
+                content = json.dumps({
+                    "status": "ready", "name": "Tenmiyuka", "instance": token,
+                    "mode": "safe" if SAFE_MODE else "normal",
+                    "python": sys.version.split()[0], "sqlite": sqlite3.sqlite_version,
+                    "node": bool(os.environ.get("TENMIYUKA_NODE")) and not SAFE_MODE,
+                    "port": port,
+                }).encode("utf-8")
+                mime = "application/json; charset=utf-8"
+            elif self.path == "/":
+                content = (ROOT / "web/index.html").read_bytes()
+                mime = "text/html; charset=utf-8"
+            else:
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(content)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(content)
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            pass  # Avoid noisy request logs; no sensitive requests on this starter.
+
+    class LocalServer(ThreadingHTTPServer):
+        allow_reuse_address = False
+        allow_reuse_port = False
+
+    try:
+        server = LocalServer((HOST, preferred), Handler)
+    except OSError:
+        if preferred == 0:
+            raise
+        print(f"Requested port {preferred} busy; choosing a free port.", flush=True)
+        server = LocalServer((HOST, 0), Handler)
+    server.daemon_threads = True
+    server.instance = token
+    return server
+
+
+def open_when_ready(url: str, token: str) -> None:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for _ in range(40):
+        try:
+            with opener.open(url + "health", timeout=1) as response:
+                status = json.load(response)
+            if status["status"] == "ready" and status["instance"] == token:
+                try:
+                    if not webbrowser.open(url, new=2):
+                        print(f"Open manually: {url}", flush=True)
+                except Exception:
+                    print(f"Open manually: {url}", flush=True)
+                return
+        except (OSError, ValueError, KeyError):
+            time.sleep(0.25)
+    print(f"Browser readiness timed out. URL: {url}", flush=True)
+
+
+def serve(no_browser: bool) -> int:
+    try:
+        preferred = int(os.environ.get("TENMIYUKA_PORT", "0"))
+        if not 0 <= preferred <= 65535:
+            raise ValueError
+    except ValueError:
+        print("Invalid TENMIYUKA_PORT; choosing a free port.", flush=True)
+        preferred = 0
+    with create_server(preferred) as server:
+        url = f"http://{HOST}:{server.server_port}/"
+        logs = ROOT / "logs"
+        logs.mkdir(exist_ok=True)
+        state = logs / "server.json"
+        temporary = logs / f"server-{server.instance}.tmp"
+        temporary.write_text(json.dumps({
+            "pid": os.getpid(), "url": url, "port": server.server_port,
+            "instance": server.instance, "mode": "safe" if SAFE_MODE else "normal",
+        }), "utf-8")
+        temporary.replace(state)
+        print(f"Tenmiyuka ready: {url}", flush=True)
+        print("Press Ctrl+C to stop.", flush=True)
+        if not no_browser:
+            threading.Thread(target=open_when_ready, args=(url, server.instance), daemon=True).start()
+        try:
+            server.serve_forever(poll_interval=0.25)
+        except KeyboardInterrupt:
+            print("Stopping Tenmiyuka.", flush=True)
+        finally:
+            try:
+                if json.loads(state.read_text("utf-8")).get("instance") == server.instance:
+                    state.unlink(missing_ok=True)
+            except (OSError, ValueError):
+                pass
+    return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Tenmiyuka runtime")
-    parser.add_argument("--check", action="store_true", help="Run startup self-check")
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
-    if sys.version_info < (3, 13):
-        print("Python 3.13 or newer required.", file=sys.stderr)
-        return 1
-    root = Path(__file__).resolve().parent
-    with sqlite3.connect(":memory:") as connection:
-        assert connection.execute("SELECT 1").fetchone() == (1,)
-    assert hashlib.sha256(b"Tenmiyuka").digest_size == 32
-    print(f"Tenmiyuka | Python {sys.version.split()[0]}")
-    print(f"Project: {root}")
-    print(f"SQLite: {sqlite3.sqlite_version} | TLS: {ssl.OPENSSL_VERSION}")
-    print("Runtime check: OK")
-    if not args.check:
-        print("Starter ready. AI modules are not implemented yet.")
-    return 0
+    check_runtime()
+    # Only the normal launcher may provide isolated, locked app dependencies.
+    lock = ROOT / "requirements.lock"
+    has_requirements = lock.is_file() and any(
+        line.strip() and not line.lstrip().startswith("#")
+        for line in lock.read_text("utf-8").splitlines()
+    )
+    if not SAFE_MODE and has_requirements and (ROOT / ".runtime/site-packages").is_dir():
+        sys.path.append(str(ROOT / ".runtime/site-packages"))
+    print(f"Tenmiyuka | Python {sys.version.split()[0]} | SQLite {sqlite3.sqlite_version}", flush=True)
+    print(f"Project: {ROOT}", flush=True)
+    print(f"Runtime check: OK ({'safe' if SAFE_MODE else 'normal'})", flush=True)
+    if args.check:
+        with create_server() as server:
+            print(f"Local port check: OK ({server.server_port})", flush=True)
+        return 0
+    return serve(args.no_browser or os.environ.get("TENMIYUKA_NO_BROWSER") == "1")
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (OSError, RuntimeError) as exc:
+        print(f"Startup failed: {exc}", file=sys.stderr, flush=True)
+        raise SystemExit(1)

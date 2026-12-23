@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tenmiyuka</title>
+<style>
+:root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101113; color: #ece9e2; }
+body { margin: 0; min-height: 100dvh; display: grid; place-items: center; }
+main { width: min(460px, calc(100% - 48px)); padding: 32px 0; }
+h1 { font-size: 2rem; font-weight: 500; color: #e6bb72; margin: 0 0 24px; }
+#status { font-size: 1.15rem; margin-bottom: 20px; }
+dl { border-top: 1px solid #393630; margin: 0; }
+dl div { display: flex; justify-content: space-between; gap: 16px; padding: 14px 0; border-bottom: 1px solid #393630; }
+dt { color: #a4a19a; } dd { margin: 0; text-align: right; }
+p { color: #a4a19a; line-height: 1.55; }
+</style>
+</head>
+<body>
+<main>
+<h1>Tenmiyuka</h1>
+<div id="status" role="status">Проверка локального сервера…</div>
+<dl>
+<div><dt>Режим</dt><dd id="mode">—</dd></div>
+<div><dt>Python</dt><dd id="python">—</dd></div>
+<div><dt>Node.js</dt><dd id="node">—</dd></div>
+<div><dt>SQLite</dt><dd id="sqlite">—</dd></div>
+<div><dt>Порт</dt><dd id="port">—</dd></div>
+</dl>
+<p>Стартовая инфраструктура готова к разработке ИИ.</p>
+</main>
+<script>
+const update = async () => {
+  try {
+    const response = await fetch('/health', {cache: 'no-store'});
+    if (!response.ok) throw new Error('offline');
+    const data = await response.json();
+    document.getElementById('status').textContent = '● Локальный сервер работает';
+    document.getElementById('status').style.color = '#98cda5';
+    for (const key of ['python', 'sqlite', 'port']) document.getElementById(key).textContent = data[key];
+    document.getElementById('mode').textContent = data.mode === 'safe' ? 'Резервный' : 'Основной';
+    document.getElementById('node').textContent = data.node ? 'Готов' : 'Не задействован';
+  } catch {
+    document.getElementById('status').textContent = 'Сервер недоступен';
+    document.getElementById('status').style.color = '#dcad88';
+  }
+};
+update(); setInterval(update, 5000);
+</script>
+</body>
+</html>

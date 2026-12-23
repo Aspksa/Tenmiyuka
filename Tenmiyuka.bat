@@ -2,20 +2,34 @@
 setlocal EnableExtensions DisableDelayedExpansion
 title Tenmiyuka
 chcp 65001 >nul
-pushd "%~dp0" || (
-    echo [ERROR] Cannot access the project folder.
-    pause
-    exit /b 1
-)
-if not exist "bootstrap\launch.ps1" (
-    echo [ERROR] bootstrap\launch.ps1 is missing. Extract the entire project.
-    set "RESULT=1"
-    goto done
-)
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -File ".\bootstrap\launch.ps1" %*
+set "TENMIYUKA_CHECK_ONLY=0"
+set "TENMIYUKA_FORCE_PORTABLE=0"
+set "TENMIYUKA_OFFLINE=0"
+set "TENMIYUKA_SAFE_MODE=0"
+set "TENMIYUKA_GUARD_SHA=d54d174cf019459eb9dcb974e5b3472d2c46b489eacba694f5edb0ee33aeb684"
+set "TENMIYUKA_RECOVERY_SHA=04311fdc6c2cf2dbb4ba1fdeb6356745c22c4ae99bd7b62be0f4920da949efb4"
+:args
+if "%~1"=="" goto start
+if /i "%~1"=="-CheckOnly" set "TENMIYUKA_CHECK_ONLY=1"
+if /i "%~1"=="-ForcePortable" set "TENMIYUKA_FORCE_PORTABLE=1"
+if /i "%~1"=="-Offline" set "TENMIYUKA_OFFLINE=1"
+if /i "%~1"=="-SafeMode" set "TENMIYUKA_SAFE_MODE=1"
+if /i "%~1"=="-NoBrowser" set "TENMIYUKA_NO_BROWSER=1"
+shift
+goto args
+:start
+set "PUSHED=0"
+pushd "%~dp0" >nul 2>nul
+if errorlevel 1 goto raw
+set "PUSHED=1"
+set "TENMIYUKA_BOOT_ROOT=%CD%"
+goto launch
+:raw
+set "TENMIYUKA_BOOT_ROOT=%~dp0"
+:launch
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $p=$env:TENMIYUKA_BOOT_ROOT; $maps=@(); $code=1; $subst=Join-Path $env:SystemRoot 'System32\subst.exe'; try { while ($p.Length -gt 50 -and $p -match '^[A-Za-z]:\\') { $p=$p.TrimEnd('\'); $cut=$p.Length; if($cut -gt 180){$cut=$p.LastIndexOf('\',180); if($cut -le 3){throw 'Cannot shorten this path; move project to a shorter folder.'}}; $prefix=$p.Substring(0,$cut); $rest=$p.Substring($cut).TrimStart('\'); $drive=$null; foreach($letter in 'Z','Y','X','W','V','U','T','S','R','Q','P','O','N','M','L','K','J','I','H','G','F','E','D'){if(-not (Get-PSDrive -Name $letter -ErrorAction SilentlyContinue) -and -not (Test-Path -LiteralPath ($letter+':\'))){$drive=$letter+':';break}}; if(-not $drive){throw 'No free temporary drive letter.'}; & $subst $drive $prefix; if($LASTEXITCODE -ne 0){throw 'Temporary drive mapping failed.'}; $maps+= $drive; $p=$drive+'\'+$rest; Write-Host ('Temporary project drive: '+$p) }; Set-Location -LiteralPath $p; $env:TENMIYUKA_ROOT=$p; $valid=$null; foreach($name in 'bootstrap\guard.ps1','bootstrap\guard-rescue.ps1'){$candidate=Join-Path $p $name; if([IO.File]::Exists($candidate) -and (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash -ieq $env:TENMIYUKA_GUARD_SHA){$valid=$candidate;break}}; if(-not $valid){throw 'Both integrity guards damaged; download a fresh project.'}; & $valid; $code=$LASTEXITCODE } catch { Write-Host ('[ERROR] '+$_.Exception.Message); $code=1 } finally { Set-Location -LiteralPath $env:SystemRoot; for($i=$maps.Count-1;$i -ge 0;$i--){& $subst $maps[$i] /D | Out-Null} }; exit $code"
 set "RESULT=%ERRORLEVEL%"
-:done
-popd
+if "%PUSHED%"=="1" popd
 if not "%RESULT%"=="0" echo [ERROR] Tenmiyuka stopped with code %RESULT%.
 if /i not "%TENMIYUKA_NO_PAUSE%"=="1" pause
 exit /b %RESULT%

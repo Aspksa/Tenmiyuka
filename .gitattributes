@@ -1,3 +1,11 @@
-*.bat text eol=crlf
-*.ps1 text eol=crlf
+* text=auto
+Tenmiyuka.bat -text
+bootstrap/** -text
+main.py -text
+web/index.html -text
+requirements.lock -text
+package.json -text
+package-lock.json -text
 *.py text eol=lf
+bootstrap/deps.py -text
+main.py -text

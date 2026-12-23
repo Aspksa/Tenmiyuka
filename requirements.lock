@@ -1,0 +1,2 @@
+# Runtime uses the Python standard library.
+# Add only fully pinned, SHA-256-hashed wheels (all transitive packages).
