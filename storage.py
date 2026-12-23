@@ -9,6 +9,7 @@ from pathlib import Path
 import sqlite3
 import sys
 from uuid import uuid4
+import queen_letters
 from memory import MEMORY_MIGRATION
 from chat_drafts import DRAFT_MIGRATION
 from experience import EXPERIENCE_MIGRATION, GROWTH_MIGRATION, record_turn
@@ -92,6 +93,7 @@ MIGRATIONS = (
                (SELECT answer_id FROM history_pair_index WHERE user_id=OLD.id);
         END""",
     ),
+    queen_letters.LETTER_MIGRATION,
 )
 VERSION = len(MIGRATIONS)
 
@@ -143,6 +145,7 @@ class Database:
         db.execute("SELECT conversation_id,role,content,model FROM messages LIMIT 0")
         db.execute("SELECT id,title,updated_utc FROM conversations LIMIT 0")
         db.execute("SELECT answer_id,cid FROM scene_bookmarks LIMIT 0")
+        db.execute("SELECT answer_id,user_id,cid,kind,seen,favorite FROM queen_letters LIMIT 0")
         db.execute("SELECT request_id,fingerprint,owner,status,answer_id,rejection_code FROM chat_requests LIMIT 0")
         db.execute("SELECT id,version,kind,text,source_id,updated_utc FROM memory_notes LIMIT 0")
         db.execute("SELECT word,note_id FROM memory_words LIMIT 0")
@@ -360,7 +363,7 @@ class Database:
         more=more or len(rows)>scan
         return {"entries":entries,"more":more,"nextBeforeId":cursor if more else None}
 
-    def history_page(self, cid, limit, *, before=None, after=None, around=None, include_ids=False, scene_marks=False, secret=None):
+    def history_page(self, cid, limit, *, before=None, after=None, around=None, include_ids=False, scene_marks=False, letter_marks=False, secret=None):
         """Stable keyset windows. A source from another thread never resolves here."""
         with self._connect() as db:
             db.execute("BEGIN")
@@ -382,9 +385,10 @@ class Database:
             newer = rows[-1][0] if rows and db.execute("SELECT 1 FROM messages WHERE conversation_id=? AND id>? LIMIT 1",(cid,rows[-1][0])).fetchone() else None
             entries=[dict(role=r,content=c,model=m,**({"messageId":i} if include_ids else {})) for i,r,c,m in rows]
             if scene_marks and include_ids:self._scene_flags(db,cid,entries,secret)
+            if letter_marks and include_ids:queen_letters.flags(db,cid,entries,secret)
             return {"messages":entries,"hasMore":older is not None,"nextBeforeId":older,"nextAfterId":newer}
 
-    def request_turn(self, rid, *, scene_marks=False,secret=None):
+    def request_turn(self, rid, *, scene_marks=False,letter_marks=False,secret=None):
         """Exact pair for this durable request, even after later turns and restarts."""
         with self._connect() as db:
             db.execute("BEGIN")
@@ -397,6 +401,7 @@ class Database:
                 return {"messageId":row[0],"role":row[1],"content":row[2],"model":row[3]}
             assistant=entry(rows[0])
             if scene_marks:self._scene_flags(db,rows[0][4],[assistant],secret)
+            if letter_marks:queen_letters.flags(db,rows[0][4],[assistant],secret)
             return {"assistant":assistant,"user":entry(rows[1]),"previousId":rows[2][0] if len(rows)>2 else None}
 
     def last_message_time(self, cid):
@@ -487,6 +492,11 @@ class Database:
                     WHERE request_id=? AND owner=? AND status='pending'""",
                     (answer_id, request_id, owner)).rowcount != 1:
                     raise StorageError("Lost local request reservation.")
+                try:
+                    queen_letters.record(db,cid,user_id,answer_id,text,answer,secret=secret)
+                except (ValueError,TypeError,sqlite3.Error) as exc:
+                    # Do not discard a committed literary answer over a reading badge.
+                    print("Local letter not marked: " + type(exc).__name__, file=sys.stderr)
         return cid
 
     def delete_conversation(self, cid):

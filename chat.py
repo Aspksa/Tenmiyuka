@@ -13,6 +13,7 @@ import cloudru
 from cloudru import ChatError, KeyStore
 from memory import Memory
 from chat_drafts import draft_route
+import queen_letters
 from persona import SYSTEM_PROMPT
 from persona_reply import review_reply
 from dialogue_context import context_hint
@@ -27,7 +28,7 @@ from experience import Experience
 from conversation_recall import Recall
 from local_retrieval import model_history, _private
 
-FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py", "scene_checkpoints.py", "semantic_embeddings.py", "memory_graph.py", "persistent_vectors.py", "memory_ledger.py", "scene_threads.py", "lesson_review.py", "growth_profile.py", "growth_timeline.py", "growth_checks.py", "growth_priorities.py", "queen_biography.py", "soul_development.py", "web/index.html",
+FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py", "scene_checkpoints.py", "semantic_embeddings.py", "memory_graph.py", "persistent_vectors.py", "memory_ledger.py", "scene_threads.py", "lesson_review.py", "growth_profile.py", "growth_timeline.py", "growth_checks.py", "growth_priorities.py", "queen_biography.py", "queen_letters.py", "soul_development.py", "web/index.html",
          "web/chat.js", "web/style.css", "Tenmiyuka.bat", "bootstrap/launch.ps1",
          "bootstrap/rescue.ps1", "bootstrap/runtime.ps1", "bootstrap/guard.ps1",
          "bootstrap/deps.py", "tools/build_recovery.py", "package.json", "package-lock.json",
@@ -178,7 +179,7 @@ class Chat:
         except (ChatError,OSError):
             return None
 
-    def request_status(self, rid, fingerprint=None, *, include_result=True, scene_marks=False):
+    def request_status(self, rid, fingerprint=None, *, include_result=True, scene_marks=False, letter_marks=False):
         row = self.db.request_record(rid)
         if row is None:
             return {"status": "not_found"}
@@ -192,7 +193,7 @@ class Chat:
                 return {"status": "deleted"}
             if not include_result:
                 return {"status": "complete"}
-            turn=self.db.request_turn(rid,scene_marks=scene_marks,secret=self._bookmark_secret() if scene_marks else None)
+            turn=self.db.request_turn(rid,scene_marks=scene_marks,letter_marks=letter_marks,secret=self._bookmark_secret() if (scene_marks or letter_marks) else None)
             if turn is None:  # Thread removed between the two read snapshots.
                 return {"status":"deleted"}
             return {"status": "complete", "result": {"id": cid, "answer": answer,
@@ -248,8 +249,8 @@ class Chat:
             # an optional local visual effect was unavailable.
             return None
 
-    def previous_result(self, rid, fingerprint, *,scene_marks=False):
-        record = self.request_status(rid, fingerprint,scene_marks=scene_marks)
+    def previous_result(self, rid, fingerprint, *,scene_marks=False,letter_marks=False):
+        record = self.request_status(rid, fingerprint,scene_marks=scene_marks,letter_marks=letter_marks)
         status = record["status"]
         if status == "complete":
             return record["result"]
@@ -269,12 +270,16 @@ class Chat:
             raise ChatError("Неверный диалог.")
         if route == "state":
             files,unavailable=self.file_catalog()
+            with self.db._connect() as con: letters_unread=queen_letters.unread(con,self._bookmark_secret())
             return {"key": self.keys.mode(), "windows": os.name == "nt", "streaming": True, "checkpoints": True, "ledger": True, "vectorIndex": True,
                     "semantic": semantic_status(self.root),
                     "storageId": self.db.get_setting("storage.identity"),
+                    "queenLetters":True,"queenLettersUnread":letters_unread,
                     "sceneBookmarks":True,"sceneReader":self.db.get_setting("scene.reader.enabled") is True,
                     "safe": self.safe, "offline": self.offline,
                     "chats": self.db.conversations(), "files":files,"unavailableFiles":unavailable,"historyPaging":True}
+        if route in {"queen-letters","queen-letter"}:
+            return queen_letters.route(self.db,route,body,self.safe,self._bookmark_secret())
         if route in {"scene-bookmarks","scene-bookmark","scene-reader"}:
             def positive(v):return type(v) is int and 1<=v<=2**63-1
             if route=="scene-reader":
@@ -338,14 +343,14 @@ class Chat:
                         type(v) is not int or not 1<=v<=2**63-1 for v in cursors.values()):
                     raise ChatError("Некорректная страница переписки.")
                 return self.db.history_page(cid,limit,before=cursors.get("beforeId"),after=cursors.get("afterId"),
-                    around=cursors.get("aroundId"),include_ids=body.get("includeIds") is True,scene_marks=body.get("sceneMarks") is True,
-                    secret=self._bookmark_secret() if body.get("sceneMarks") is True else None)
+                    around=cursors.get("aroundId"),include_ids=body.get("includeIds") is True,scene_marks=body.get("sceneMarks") is True,letter_marks=body.get("letterMarks") is True,
+                    secret=self._bookmark_secret() if (body.get("sceneMarks") is True or body.get("letterMarks") is True) else None)
             # Original callers may explicitly fetch the full transcript. The current UI always pages.
             return {"messages": self.db.messages(cid, include_ids=body.get("includeIds") is True)}
         if route == "request-progress":
             return self.request_progress(self.request_id(body))
         if route == "request-status":
-            return self.request_status(self.request_id(body),scene_marks=body.get("sceneMarks") is True)
+            return self.request_status(self.request_id(body),scene_marks=body.get("sceneMarks") is True,letter_marks=body.get("letterMarks") is True)
         if route in ("draft-get", "draft-save"):
             return draft_route(self, route, body)
         if route in ("memory-search", "memory-save", "memory-revoke"):
@@ -387,7 +392,7 @@ class Chat:
         if route == "send" and "requestId" in body:
             rid = self.request_id(body)
             fingerprint = self.fingerprint(body)
-            cached = self.previous_result(rid, fingerprint,scene_marks=body.get("sceneMarks") is True)
+            cached = self.previous_result(rid, fingerprint,scene_marks=body.get("sceneMarks") is True,letter_marks=body.get("letterMarks") is True)
             if cached is not None:
                 return cached
         if self.safe:
@@ -485,6 +490,8 @@ class Chat:
         hint = context_hint(text, history, daypart=daypart, resumed=resumed)
         if hint:
             messages[0]["content"] += "\n\n" + hint
+        if literary:=queen_letters.letter_hint(text):
+            messages[0]["content"] += "\n\n" + literary
         scene = scene_hint(text, history)
         if scene:
             messages[0]["content"] += "\n\n" + scene
@@ -497,7 +504,7 @@ class Chat:
             self.db.set_setting("cloud.model", model)
         if rid is not None and not self.db.reserve_request(rid, fingerprint, self.owner):
             # Another tab/process may have won the race after the initial read.
-            return self.previous_result(rid, fingerprint,scene_marks=body.get("sceneMarks") is True)
+            return self.previous_result(rid, fingerprint,scene_marks=body.get("sceneMarks") is True,letter_marks=body.get("letterMarks") is True)
         stream = body.get("stream") is True
         try:
             if stream:
@@ -525,7 +532,7 @@ class Chat:
                 with self.progress_lock:
                     self.progress_id, self.progress_parts = None, []
         result={"id": cid, "answer": answer, "chats": self.db.conversations()}
-        if rid: result["turn"]=self.db.request_turn(rid,scene_marks=body.get("sceneMarks") is True,secret=key)
+        if rid: result["turn"]=self.db.request_turn(rid,scene_marks=body.get("sceneMarks") is True,letter_marks=body.get("letterMarks") is True,secret=key)
         if body.get("visualize") is True:
             signals=self._fresh_turn_signals(rid,cid,
                 memory_count=len(body.get("memory",[])) if memory_context else 0,

@@ -9,12 +9,12 @@ import re
 from collections import deque
 from dialogue_context import scene_intent
 from scene_threads import (AUDIENCES, CARE, CAUSES, DIRECTOR as _DIRECTOR, MEETINGS, NEXT_MEETING, QUEEN_BEATS,
-                           EXCHANGE, EXCHANGE_SLOTS, OUTSIDE_VIEW, REPRISE, exchanges, set_exchanges, update_exchange, agreement, line_command as _line_command, meeting_hint, next_beat, undercurrent)
+                           EXCHANGE, EXCHANGE_SLOTS, OUTSIDE_VIEW, REPRISE, AIR, BREAKS, NOISE_BREAKS, LAST_SHOT, CUT_REVIEW, WIDE, cinema_cue, exchanges, set_exchanges, update_exchange, agreement, line_command as _line_command, meeting_hint, next_beat, undercurrent)
 
 
 # Author controls only. Outside an established scene these are not invitations
 # to roleplay. Directions are never themselves evidence that something happened.
-_ENDING = {"мягко заверши сцену", "напиши последнюю реплику и заверши сцену", "закончи сцену на тихой ноте"}
+_ENDING = {LAST_SHOT,"мягко заверши сцену", "напиши последнюю реплику и заверши сцену", "закончи сцену на тихой ноте"}
 _PAUSE = {"поставь эту сцену на паузу", "приостанови эту сцену"}
 _OPENING = {"начни сцену без пролога", "начни новую сцену с действия"}
 _THOUGHT = "Отдельной строкой: Тэнмиюка подумала: «…». Это только её невысказанная мысль; в диалоге другие её не слышат."
@@ -204,6 +204,8 @@ def _details(clause, role):
         return ("room:"+key, value)
     who,_,action = clause.partition(" ")
     if role=="user":
+        if clause in AIR: return ("shot:air",AIR[clause])
+        if clause in NOISE_BREAKS: return ("shot:break",NOISE_BREAKS[clause])
         if clause in _TIME: return ("scene:time",_TIME[clause])
         if clause in EXCHANGE: return ("exchange",clause)
         if clause in AUDIENCES: return ("audience",AUDIENCES[clause])
@@ -216,6 +218,7 @@ def _details(clause, role):
         if clause.startswith("мы договорились ") and clause[len("мы договорились "):] in MEETINGS:
             return ("meeting:result",agreement(MEETINGS[clause[len("мы договорились "):]],True))
     if who in ("я","ты","королева","тэнмиюка") and _actor(who,role)=="assistant":
+        if action in BREAKS: return ("shot:break",BREAKS[action])
         if action.startswith("предложила ") and action[len("предложила "):] in MEETINGS:
             return ("queen:invitation",MEETINGS[action[len("предложила "):]])
         if action in CARE: return ("queen:care",CARE[action])
@@ -370,7 +373,7 @@ def _scan(text,role):
             marker=_classify(clause,role)
             # A generated reply cannot assign a pose to the user, move both
             # characters, or establish that a proposed joint act took place.
-            if marker and (role=="user" or marker[0] in ("assistant","assistant_offer") or marker[0].startswith(("wear:assistant:", "item:", "change:", "condition:", "queen:"))): found.append(marker)
+            if marker and (role=="user" or marker[0] in ("assistant","assistant_offer") or marker[0].startswith(("wear:assistant:", "item:", "change:", "condition:", "queen:", "shot:break"))): found.append(marker)
     return found
 
 
@@ -418,10 +421,16 @@ def _stage(text, history, *, seed=None):
                 continue
             if kind.startswith(("condition:","item:")) and state.get("ambiguous:"+kind.partition(":")[2]):
                 continue
-            if role=="assistant" and kind.startswith("item:") and state.get(kind)=="user":
-                continue  # Her own action can't silently take a prop from the user.
-            if role=="assistant" and kind.startswith("condition:") and state.get("item:"+kind.partition(":")[2])=="user":
-                continue
+            if kind.startswith(("condition:","item:")):
+                item=kind.partition(":")[2]
+                if role=="user" and kind.startswith("item:"):
+                    state.pop("gap:"+item,None)  # an authored relocation / correction
+                if role=="assistant":
+                    elsewhere=next((k.split("|",2)[1] for k in state
+                                    if k.startswith("away|") and k.endswith("|item:"+item)),None)
+                    if state.get("item:"+item)=="user" or elsewhere:
+                        state["gap:"+item]="user" if state.get("item:"+item)=="user" else elsewhere
+                        continue  # no transfer was shown; never advance the prop on a guess
             if kind.startswith("item:"):
                 for k in list(state):
                     if k.startswith("away|") and k.endswith("|"+kind):
@@ -478,7 +487,7 @@ def _stage(text, history, *, seed=None):
                             if key.startswith("room:") or (key.startswith("item:") and val not in _WHO):
                                 state["away|"+old+"|"+key]=val
                     for key in list(state):
-                        if not (key.startswith(("away|","wear:","condition:","ambiguous:","queen:","meeting:")) or key=="scene:time" or key in EXCHANGE_SLOTS or
+                        if not (key.startswith(("away|","wear:","condition:","ambiguous:","queen:","meeting:","gap:")) or key=="scene:time" or key in EXCHANGE_SLOTS or
                                 (key.startswith("item:") and state[key] in _WHO)):
                             del state[key]
                     if kind=="place":
@@ -491,6 +500,11 @@ def _stage(text, history, *, seed=None):
                     keep=set(([old] if old else [])+[r for r in rooms if r!=old][:1])
                     for k in list(state):
                         if k.startswith("away|") and k.split("|",2)[1] not in keep:
+                            del state[k]
+                    # Keep an unresolved transfer visible only while its actual
+                    # source is still among the bounded, off-camera room slots.
+                    for k,v in list(state.items()):
+                        if k.startswith("gap:") and v!="user" and "away|"+v+"|item:"+k[4:] not in state:
                             del state[k]
                 if kind=="place": state["place"]=value
             elif kind=="together": state.update(user=value,assistant=value)
@@ -565,7 +579,7 @@ def _stage(text, history, *, seed=None):
             reply=_assistant_line(a)
             if not reply:
                 clear(); active=False
-            elif _line(u).rstrip(" .!?") not in REPRISE:
+            elif _line(u).rstrip(" .!?") not in REPRISE | CUT_REVIEW:
                 # A second telling of the same instant is not another completed action.
                 changes=_scan(reply,"assistant")
                 apply(changes,"assistant")
@@ -584,6 +598,7 @@ def has_active_scene(history):
 def anchor_labels(state,events):
     """Render only validated, finite anchors (no raw user/model strings)."""
     labels=[]
+    if state.get("shot:air"): labels.append("Установленное автором изменение обстановки: "+state["shot:air"]+".")
     if state.get("scene:time"): labels.append("Время внутри сцены: "+state["scene:time"]+".")
     if state.get("queen:last_meeting"): labels.append("В прошлой встрече этой линии автор описал: Тэнмиюка "+state["queen:last_meeting"]+". Нынешние чувства и согласие из этого не следуют.")
     if "place" in state: labels.append("Место: "+state["place"]+".")
@@ -642,7 +657,7 @@ def _recent_anchors(history):
 
 def shot_state(state,signal):
     """External camera cannot see an inner state. Keep the durable state intact."""
-    hidden=(("queen:reaction","queen:before","queen:reason","queen:choice","queen:last_meeting") if signal in OUTSIDE_VIEW
+    hidden=(("queen:reaction","queen:before","queen:reason","queen:choice","queen:last_meeting") if signal in OUTSIDE_VIEW|WIDE
             else () if signal=="покажи эмоциональный переход" else ("queen:before",))
     return {k:v for k,v in state.items() if k not in hidden}
 
@@ -657,6 +672,8 @@ def scene_hint(text, history=()):
     if cmd and cmd[0]=="resume":
         labels.append("Возврат к выбранной сюжетной линии «"+cmd[1]+"». Используй только сведения именно этой линии. Если в доступном контексте нет ни одного её факта, не подставляй другую линию: попроси напомнить одну опорную деталь.")
     if signal in DIRECTOR: labels.append(DIRECTOR[signal])
+    if signal==LAST_SHOT: labels.append("Остановись на одном зримом или слышимом образе из этой сцены, без вывода рассказчика и нового поворота.")
+    if cinema:=cinema_cue(state,signal): labels.append(cinema)
     if signal in _OPENING:
         labels.append("Начни с действия в новом кадре, без пересказа, представления персонажей и деталей прежней сцены.")
     if signal in ("покажи мысли королевы","повтори этот момент глазами королевы"):

@@ -715,6 +715,73 @@ def _conversation_delivery(text,t,mode,pairs):
     return ""
 
 
+# Current-turn directions, never durable learned traits or emotional labels.
+# The ONLY past material consulted is the last contiguous, authorized pair.
+# The output is one fixed key; no author/assistant text is copied to instructions.
+_HINTS.update({
+    "unfold_one":"Хозяин вернулся от короткого ответа к его основанию. Начни с причины именно последнего вывода и покажи один пример или границу применимости; не повторяй вывод как новую информацию.",
+    "compress_one":"После развёрнутого ответа попросили суть. Оставь один вывод и только ту оговорку, без которой он стал бы неверным; не начинай рассуждение заново.",
+    "contrast_detail":"Автор сам противопоставил ожидание и то, что вышло. Подхвати одну деталь различия, а не восклицание об удивлении. Не решай за автора, хорошо это или плохо.",
+    "gentle_subtext":"Тепло просят оставить между строк. Если в разговоре есть конкретный повод, откликнись именно на него; не называй чувства собеседника и не объявляй, что вы стали ближе.",
+    "warm_reason":"Теплота здесь не означает согласие. Разбери названную мысль: сохрани то, с чем согласна, а если есть возражение, объясни его одной причиной. Не выдумывай спор для эффекта.",
+    "kind_target":"Шутку пригласили именно о названной вещи или ситуации. Подметь один смешной контраст, не оценивай человека и не переноси разрешение на следующую тему.",
+    "tone_reset":"Шутку закончили. Вернись к содержанию текущего вопроса без последней подколки и без объяснения своей смены тона.",
+    "user_focus":"Автор поправил, какая деталь в его рассказе главная. Подхвати вторую, не доказывай прежнюю трактовку и не повторяй обе формулировки как резюме.",
+})
+_DEEPER=re.compile(r"(?:а )?(?:теперь )?(?:раскрой (?:эту мысль|почему именно так)|почему ты так (?:считаешь|решила)|а в чем причина|поясни почему именно так|можно чуть глубже|давай (?:чуть )?глубже)")
+_TO_GIST=re.compile(r"(?:а )?(?:теперь )?(?:(?:если )?(?:одной фразой|в двух словах)|как это сказать одной фразой|сведи (?:это|все) к одной мысли|какой из этого (?:главный )?вывод)")
+_SURPRISE=re.compile(r"(?:я )?(?:не ожидал[аи]?|думал[аи]?)[, ]+(?:что )?[а-я-]+(?: [а-я-]+){0,9}, а "
+                     r"(?:оказалось|вышло|получилось)[, ]+(?:что )?[а-я-]+(?: [а-я-]+){0,10}")
+_KIND_TARGET=re.compile(r"(?:пошути|подшути|можно пошутить) (?:про|над) "
+                        r"(?:мой (?:вечный )?список дел|наш (?:вечный )?список дел|этот бесконечный список|"
+                        r"остывший чай|нашим остывшим чаем|этим списком|этой очередью|наш вечный будильник)"
+                        r"[, ]+(?:только |но )?не (?:про меня|надо мной|про людей|над людьми)")
+_GENTLE=re.compile(r"(?:ответь (?:мягко|тепло|нежно)|скажи это (?:мягко|теплее|нежнее))[, ]+"
+                   r"(?:только |но )?(?:оставь (?:это )?между строк|без (?:прямого )?признания|не называй чувств(?:а)?(?: вслух)?)")
+_SOFT_OPINION=re.compile(r"(?:скажи (?:мягко|бережно)|ответь (?:мягко|тепло))[, ]+(?:но )?"
+                         r"(?:не соглашайся (?:со мной )?из вежливости|не поддакивай|скажи что думаешь)")
+_USABLE_THESIS=re.compile(r"я (?:думаю|считаю|предлагаю)[, ]+(?:что )?[а-я-]+(?: [а-я-]+){1,16}")
+_FOCUS_PAIR=re.compile(r"(?:я не про|дело не в) ([а-я-]+(?: [а-я-]+){0,3}), а (?:про|в) ([а-я-]+(?: [а-я-]+){0,3})")
+_DROP_WIT=re.compile(r"(?:ладно[, ]+)?(?:все[, ]+)?(?:шутку закрыли|теперь без подколов|ладно,? пошутили)[,:;. ]+"
+                     r"(?:а )?(?:как|что|где|почему|зачем|когда|сколько) [а-я-]+(?: [а-я-]+){0,15}")
+def _living_turn(raw,t,mode,pairs,resumed):
+    if (not isinstance(raw,str) or len(raw)>260 or _LITERALS.search(raw) or
+        mode in {"scene","rest","bye","pause","boundary","reality","switch"}):return ""
+    if not any(pattern.fullmatch(t) for pattern in (_DROP_WIT,_DEEPER,_TO_GIST,_KIND_TARGET,
+               _GENTLE,_SOFT_OPINION,_SURPRISE,_FOCUS_PAIR)):return ""
+    previous=pairs[0] if pairs and not resumed else None
+    if previous:
+        q,a=previous
+        if not all(isinstance(v,str) and 0<len(v)<=1200 and not _LITERALS.search(v) for v in (q,a)):
+            previous=None
+        elif (scene_intent(q,[{"role":r,"content":v} for u,b in reversed(pairs[1:]) for r,v in (("user",u),("assistant",b))]) in {"start","continue"}
+              or _mode(_user_cue(q)) in {"pause","boundary","reality","switch"} or
+              _daily_mode(_plain(q)) in {"rest","bye"} or a.rstrip().endswith(("?","？"))):
+            previous=None
+    if _DROP_WIT.fullmatch(t):return "tone_reset"
+    if _DEEPER.fullmatch(t) or _TO_GIST.fullmatch(t):
+        if (not previous or _multiple_choices(a) or not re.search(r"[а-яё]{3}",a,re.I) or
+            re.fullmatch(r"(?:хорошо[, ]+|поняла[, ]+)?(?:я (?:тебя )?слушаю|я здесь|как скажешь|давай продолжим|поняла тебя|спасибо тебе)",_plain(a))):return ""
+        if _DEEPER.fullmatch(t) and 3<=len(a.split())<=32:return "unfold_one"
+        if _TO_GIST.fullmatch(t) and (len(a.split())>=24 or (len(a.split())>=10 and re.search(r"[.!] +[А-ЯЁ]",a))):
+            return "compress_one"
+        return ""
+    if mode in {"work","serious","listen","check_error"}:return ""
+    if _KIND_TARGET.fullmatch(t):return "kind_target"
+    if _GENTLE.fullmatch(t):return "gentle_subtext"
+    if _SOFT_OPINION.fullmatch(t):
+        if previous and _USABLE_THESIS.fullmatch(_plain(q)) and "?" not in q:return "warm_reason"
+        return "missing_thesis"
+    if "?" in raw or "？" in raw:return ""
+    if _SURPRISE.fullmatch(t):return "contrast_detail"
+    # Both terms must be traceable: first to the preceding assistant's reading,
+    # second to what the user really wrote, not to an arbitrary other chat.
+    if previous and (m:=_FOCUS_PAIR.fullmatch(t)) and m[1]!=m[2]:
+        whole=lambda word,body:re.search(r"(?<![а-я-])"+re.escape(word)+r"(?![а-я-])",_plain(body))
+        if whole(m[1],a) and whole(m[2],q):return "user_focus"
+    return ""
+
+
 def context_hint(text, history=(), *, daypart=None, resumed=False):
     """Fixed optional delivery hints for this reply, never memories or user-supplied text."""
     t = _user_cue(text)
@@ -799,6 +866,11 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
         if mode in {"chat","talk","humor","opinion"} and mode in hints:
             hints.remove(mode)
         hints.append(delivery)
+    living=_living_turn(text,t,mode,pairs,resumed)
+    if living and living not in hints:
+        for generic in ("talk","opinion","humor","warm","tease","possible_irony","irony"):
+            if generic in hints:hints.remove(generic)
+        hints.append(living)
     if switch: hints.append("switch")
     if t=="объясни попроще": hints.append("plain_style")
     if mode == "check_error" and not resumed and pairs:

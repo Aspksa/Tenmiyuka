@@ -397,7 +397,8 @@ def _real_advice(con,cid,message_id):
     exit_cue = _EXIT_CUE.match(prompt)
     body = prompt[exit_cue.end():] if exit_cue else prompt
     from soul_development import authored_stage,authored_tradition
-    if not exit_cue and (authored_stage(body) or authored_tradition(body) or _biography_facet(body)):
+    from queen_letters import letter_request
+    if not exit_cue and (letter_request(rows[1][1]) or authored_stage(body) or authored_tradition(body) or _biography_facet(body)):
         return False
     if _FICTION.search(body) or re.search(r"\b(?:повтори фразу|процитируй|скажи фразу|от лица)\b",body):
         return False
@@ -686,6 +687,8 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
     """
     if _unsafe(text, secret, check_fiction=False):
         return
+    from queen_letters import letter_request
+    if letter_request(text):return  # Letter archive owns this fictional exchange, even when the reply is malformed.
     q = _quote(text)
     n = _norm(q)
     if not n or len(q) > 240:
@@ -748,7 +751,7 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
         before=con.execute("""SELECT content FROM messages WHERE conversation_id=? AND role='user'
                               AND id<? ORDER BY id DESC LIMIT 1""",(cid,previous_assistant[0])).fetchone()
         # A question about the queen's identity is not a role-play setup.
-        if before and _FICTION.search(before[0]) and not re.fullmatch(
+        if before and (_FICTION.search(before[0]) or letter_request(before[0])) and not re.fullmatch(
                 r"(?:ты (?:ли )?королева(?:-лисица)?|какая ты королева|ты кто,? королева)[?.! ]*",
                 _norm(before[0])):
             return

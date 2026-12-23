@@ -102,6 +102,8 @@ _QUOTES=re.compile(r'«[^»]*(?:»|$)|“[^”]*(?:”|$)|„[^“”]*(?:[“�
 
 def fiction_text(s):
     if not isinstance(s,str): return False
+    from queen_letters import letter_request
+    if letter_request(s): return True
     s=" ".join(_QUOTES.sub(" ",s).split())
     if _EXIT_FRAME.match(s):return False
     if _AUTHOR_FRAME.match(s) or _FICTION.search(s):return True

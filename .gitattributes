@@ -39,3 +39,4 @@ growth_checks.py -text
 growth_priorities.py -text
 queen_biography.py -text
 soul_development.py -text
+queen_letters.py -text

@@ -79,12 +79,15 @@ def _vocabulary():
     for key in ("queen:before","queen:authored","queen:last_meeting"):
         allowed[key]=set(allowed["queen:reaction"])
     allowed["scene:time"]=set(stage._TIME.values())
+    allowed["shot:air"]=set(stage.AIR.values())
+    allowed["shot:break"]=set(stage.BREAKS.values()) | set(stage.NOISE_BREAKS.values())
     for slot, item in stage._GARMENTS.values():
         for actor in stage._WHO:
             allowed["wear:"+actor+":"+slot] = {item} | {item+" (цвет: "+color+")" for color in stage._COLOR_LABEL.values()}
     for item in stage._ITEMS.values():
         allowed["item:"+item] = {"user", "assistant", "у окна", "у двери", "на столе"}
         allowed["ambiguous:"+item] = {True}
+        allowed["gap:"+item] = allowed["place"] | {"user"}
     for item,value in [*stage._CONDITIONS.values(),*stage._ACT_ON.values()]:
         allowed.setdefault("condition:"+item,set()).add(value)
     for k,values in list(allowed.items()):
@@ -329,6 +332,7 @@ class SceneCheckpoints:
             if text is not None:
                 anchors=(stage.shot_state(anchors[0],signal.rstrip(" .!?")),anchors[1])
             labels=stage.anchor_labels(*anchors)
+            if any(anchors) and (cue:=stage.cinema_cue(anchors[0],signal.rstrip(" .!?"))): labels.append(cue)
             if branch:
                 labels.insert(0,f"Только сюжетная линия «{branch[0]}» (источники в диапазоне №{branch[2]}–{branch[3]}). Не смешивай её с другими линиями.")
         if not labels:
