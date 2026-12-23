@@ -469,3 +469,134 @@ body.readerMode .jumpLatest{position:static;transform:none;margin:0 auto;min-hei
   #messages .royalSignature{color:CanvasText}
   #messages article.assistant .royalLetterBody[data-kind=official]{border-color:GrayText}
 }
+
+/* Conversation 2.0: the same warm paper and fine brass as the reader.
+   These tokens belong to the chat, not the letter/envelope or other panels. */
+body>header{
+  position:relative;background:linear-gradient(100deg,#191714,#131315 48%,#151416);
+  border-bottom-color:#393129;
+}
+body>header::after{
+  content:"";position:absolute;inset:auto 0 -1px;height:1px;
+  background:linear-gradient(90deg,transparent 1%,#96774885 12%,#57483720 48%,transparent 84%);
+  pointer-events:none;
+}
+.brand>svg{
+  width:39px;height:39px;padding:5px;border:1px solid #736044;border-radius:12px;
+  background:linear-gradient(155deg,#363024,#201c19 72%);color:#eaca96;
+  stroke-width:1.75;filter:none;
+}
+.brandText>span{font-weight:400;letter-spacing:.015em;color:#f5ebdb}
+.brandText>small{color:#c3a77c;letter-spacing:.075em}
+.chat>nav{border-bottom-color:#39312990}
+.threadHeading .eyebrow{color:#b4a58c}
+.threadHeading #title{
+  font:500 clamp(1.13rem,1rem + .55vw,1.43rem)/1.28 Georgia,"Times New Roman",serif;
+  letter-spacing:.006em;
+}
+#messages .speaker{color:#ddbf90}
+#messages .speaker>svg{color:#ddbd89;background:#322b20;border-color:#68543a}
+#messages article.assistant>p:not(.bookProse):not(.royalLetterBody){
+  max-inline-size:min(100%,69ch);font-size:clamp(1.055rem,1rem + .16vw,1.135rem);
+  line-height:1.76;color:#eee8df;
+}
+#messages .chatDay{
+  display:flex;align-items:center;justify-content:center;align-self:stretch;
+  gap:clamp(9px,2.2vw,19px);margin-block:3px 0;min-inline-size:0;
+  color:#b6aa98;font:500 .75rem/1.5 "Segoe UI",system-ui,sans-serif;
+  letter-spacing:.035em;text-align:center;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;
+}
+#messages .chatDay::before,#messages .chatDay::after{
+  content:"";flex:1 1 1rem;height:1px;max-inline-size:11rem;background:#504439;
+}
+#messages .chatDay::before{background:linear-gradient(90deg,transparent,#64503a)}
+#messages .chatDay::after{background:linear-gradient(90deg,#64503a,transparent)}
+#messages article.assistant>.chatDay{margin-block:0 16px}
+#messages article.user.hasChatDay{position:relative;margin-block-start:1.9rem}
+#messages article.user>.chatDay{
+  position:absolute;inset:auto 0 calc(100% + .44rem) auto;inline-size:max-content;
+  max-inline-size:min(75vw,30ch);margin:0;gap:8px;
+}
+#messages article.user>.chatDay::before,#messages article.user>.chatDay::after{display:none}
+/* In-flow disclosure: no popover can escape the scroll container, obscure
+   the next paragraph or fall behind the composer on the last message. */
+#messages .messageActions{
+  display:block;min-inline-size:0;max-inline-size:100%;margin-block:4px 0;color:#b9ad9b;
+  font:400 .82rem/1.5 "Segoe UI",system-ui,sans-serif;letter-spacing:normal;
+}
+#messages .messageActions>summary{
+  display:grid;place-items:center;list-style:none;inline-size:42px;min-block-size:32px;
+  border:1px solid transparent;border-radius:9px;padding:0;line-height:1;color:#b5a58e;
+  font-size:1.14rem;
+}
+#messages .messageActions>summary::-webkit-details-marker{display:none}
+#messages .messageActions[open]>summary,#messages .messageActions>summary:hover{
+  color:#f0d7b1;background:#322a22;border-color:#63513b;
+}
+#messages .messageActionsMenu{
+  display:flex;align-items:center;flex-wrap:wrap;gap:4px 7px;
+  margin-block:5px 2px;padding:6px;max-inline-size:100%;min-inline-size:0;
+  border:1px solid #514435;border-radius:10px;background:#1f1c19;
+  color:#c4b8a8;overflow-wrap:anywhere;
+}
+#messages .messageActionsMenu>*{min-inline-size:0;max-inline-size:100%}
+#messages .messageActionsMenu button{
+  flex:0 1 auto;padding:5px 8px;min-block-size:34px;
+  border-radius:7px;line-height:1.4;font-size:.82rem;
+  white-space:normal;overflow-wrap:anywhere;text-align:start;color:#e3d8c8;
+}
+#messages .messageActionsMenu button:enabled:hover{background:#393025;color:#fff4e1}
+#messages .messageActionsMenu .speakerModel,#messages .messageActionsMenu .messageModel,#messages .messageActionsMenu [data-model]{
+  display:block;flex:1 1 100%;max-inline-size:100%;margin:0;padding:2px 8px;
+  font-size:.75rem;line-height:1.45;color:#bdaf9c;white-space:normal;overflow-wrap:anywhere;
+}
+#messages .messageActionsMenu button:focus-visible,#messages .messageActions>summary:focus-visible{
+  outline:2px solid #edc483;outline-offset:1px;
+}
+#messages .messageDetails{
+  display:grid;gap:2px;flex:1 1 11rem;min-inline-size:0;padding:2px 6px;
+  color:#bbae9b;font:.76rem/1.45 "Segoe UI",system-ui,sans-serif;
+}
+#messages .messageDetails>.messageModel{padding:0}
+#messages .messageDetails time{font-variant-numeric:tabular-nums;color:#afaa9f}
+#messages article.user:has(>.messageActions:not([open])){
+  position:relative;padding-inline-end:3.1rem;min-block-size:44px;
+}
+#messages article.user>.messageActions:not([open]){
+  position:absolute;inset:0 2px auto auto;margin:0;
+}
+#messages article.user>.messageActions>summary{margin-inline-start:auto}
+#messages .speaker:has(>.sceneBookmark)>.sceneBookmark{order:1;margin-inline-start:auto}
+#messages .speaker:has(>.sceneBookmark)>.messageActions{order:2;margin-inline-start:0}
+#messages .speaker:has(>.messageActions){flex-wrap:wrap}
+#messages .speaker>.messageActions{margin:0 0 0 auto}
+#messages .speaker>.messageActions[open]{flex:1 1 100%}
+#messages .speaker>.messageActions>summary{margin-inline-start:auto}
+#activeModel{color:#bcae99;font-variant-numeric:tabular-nums}
+#text{
+  min-block-size:2.6rem;max-height:min(30vh,230px);
+  max-height:min(30dvh,230px);overflow-y:auto;scrollbar-color:#796348 transparent;
+  scroll-padding-block:.4em;
+}
+@media (prefers-reduced-motion:no-preference){
+  #messages .freshAnswer{animation:chatInkIn .18s ease-out 1}
+  @keyframes chatInkIn{from{opacity:.7}to{opacity:1}}
+}
+@media (prefers-reduced-motion:reduce){#messages .freshAnswer{animation:none}}
+@media (max-width:780px){
+  .brand>svg{width:33px;height:33px;border-radius:10px;padding:4px}
+  .threadHeading #title{font-size:1.12rem}
+  #messages article.assistant>p:not(.bookProse):not(.royalLetterBody){font-size:1.065rem;line-height:1.72}
+  #messages .messageActions>summary,#messages .messageActionsMenu button{min-block-size:44px}
+  #messages .messageActions>summary{inline-size:44px}
+  #messages .chatDay{margin-top:0}
+}
+@media (forced-colors:active){
+  .brand>svg,#messages .speaker>svg,#messages .messageActionsMenu{border-color:CanvasText}
+  #messages .chatDay::before,#messages .chatDay::after{background:GrayText}
+  #messages .messageActions[open]>summary{color:ButtonText;border-color:ButtonText}
+  #messages .messageActionsMenu button:focus-visible,#messages .messageActions>summary:focus-visible{outline-color:Highlight}
+}
+
+/* Keep the send arrow at the right edge even before a model is connected. */
+#activeModel[hidden]+#send{margin-inline-start:auto}

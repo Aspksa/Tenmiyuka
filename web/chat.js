@@ -72,6 +72,7 @@ function panel(open) {
   $('panel').setAttribute('aria-expanded', String(panelOpen));
   document.querySelector('.chat').inert = mobile() && panelOpen;
   if (!panelOpen && (mobile() || $('side').contains(document.activeElement))) $('panel').focus();
+  resizeComposer();
 }
 // Anchor a visible message when changing the reading measure, not a raw
 // scroll position that may point to a different paragraph after reflow.
@@ -86,7 +87,7 @@ function setReaderMode(enabled){
   $('readerToggle').setAttribute('aria-label',enabled?'Выйти из режима чтения':'Режим чтения');
   $('readerToggle').title=enabled?'Вернуться к переписке':'Режим чтения';
   $('readerToggle').querySelector('span').textContent=enabled?'К чату':'Чтение';
-  if(!enabled)panel(!mobile()&&readerPanelWasOpen);
+  if(!enabled){panel(!mobile()&&readerPanelWasOpen);resizeComposer();}
   // Layout has changed synchronously; preserve the first visible article.
   if(atEnd)toLatest();else if(anchor&&displaced!==null&&anchor.isConnected){
     scroll.scrollTop+=anchor.getBoundingClientRect().top-scroll.getBoundingClientRect().top-displaced;latestState();
@@ -141,7 +142,7 @@ function controls() {
 
   $('replace').disabled = busy || blocked();
   $('forget').disabled = localBusy || !state || state.safe || (busy&&!sendInFlight);
-  $('activeModel').textContent = ready ? selected.split('/').pop() : '';
+  $('activeModel').textContent = ready ? 'Модель' : '';
   $('activeModel').title=ready?selected:'';$('activeModel').setAttribute('aria-label',ready?'Модель: '+selected+'. Открыть список моделей':'Выбрать модель');$('activeModel').hidden=!ready;$('activeModel').disabled=busy;
   $('olderPage').disabled=$('newerPage').disabled=busy;
   $('attached').textContent = files().length ? 'Файлов ' + files().length : 'Файлы';
@@ -449,8 +450,48 @@ function renderAnswer(node,text,scene={}) {
 const nearBottom=()=>{const el=$('scroll');return el.scrollHeight-el.scrollTop-el.clientHeight<80;};
 function latestState(){ $('jumpLatest').hidden=!$('messages').children.length || (nearBottom()&&!historyPage.nextAfterId); }
 function toLatest(){ const el=$('scroll');el.scrollTop=el.scrollHeight;latestState(); }
-$('scroll').addEventListener('scroll',latestState,{passive:true});
-$('jumpLatest').onclick=()=>{if(historyPage.nextAfterId&&current){void run(async()=>{await openThread(current);$('scroll').focus({preventScroll:true});});}else{toLatest();$('scroll').focus({preventScroll:true});}};
+// A local, durable cursor, not a copy of the user's messages. An article ID
+// plus its displacement preserves the approximate place even with reflow.
+let positionReady=false,positionTimer=0,positionWrites=Promise.resolve();
+const writtenPositions=new Map();
+const positionEnabled=()=>state?.chatPositions===true;
+function positionSnapshot(){
+  if(!positionReady||!positionEnabled()||state.safe||!current)return null;
+  if(nearBottom()&&!historyPage.nextAfterId)return {id:current,latest:true};
+  const rect=$('scroll').getBoundingClientRect();
+  const anchor=[...$('messages').children].find(el=>el.dataset.messageId && el.getBoundingClientRect().bottom>rect.top);
+  if(!anchor)return null;
+  const messageId=Number(anchor.dataset.messageId),offset=Math.round(anchor.getBoundingClientRect().top-rect.top);
+  return Number.isSafeInteger(messageId)&&messageId>0&&Number.isSafeInteger(offset)&&Math.abs(offset)<=1000000?{id:current,latest:false,messageId,offset}:null;
+}
+function flushPosition(keepalive=false){
+  clearTimeout(positionTimer);const pos=positionSnapshot();if(!pos)return positionWrites;
+  const key=JSON.stringify(pos);
+  const save=async()=>{
+    if(writtenPositions.get(pos.id)===key)return;
+    try{await request('chat-position-save',pos,keepalive);writtenPositions.set(pos.id,key);}catch(_){/* local reading hint, never a cloud call */}
+  };
+  // Keep normal and page-hide writes serialized so a slow request does not
+  // overwrite the newer cursor. The keepalive request stays local.
+  positionWrites=positionWrites.then(save,save);return positionWrites;
+}
+function schedulePosition(){if(!positionReady||!positionEnabled()||state.safe||!current)return;clearTimeout(positionTimer);positionTimer=setTimeout(()=>void flushPosition(),180);}
+async function savedPosition(id){
+  if(!id||!positionEnabled())return null;
+  try{const data=await request('chat-position-get',{id});const p=data?.position;
+    if(p?.latest===false&&Number.isSafeInteger(p.messageId)&&p.messageId>0&&Number.isSafeInteger(p.offset)&&Math.abs(p.offset)<=1000000)return p;
+  }catch(_){/* a removed/stale anchor just opens the newest messages */}return null;
+}
+function restorePosition(pos){
+  if(!pos)return;
+  const target=[...$('messages').children].find(el=>el.dataset.messageId===String(pos.messageId));
+  if(!target){toLatest();return;}
+  const scroll=$('scroll');scroll.scrollTop+=target.getBoundingClientRect().top-scroll.getBoundingClientRect().top-pos.offset;latestState();
+}
+$('scroll').addEventListener('scroll',()=>{latestState();schedulePosition();},{passive:true});
+window.addEventListener('pagehide',()=>{void flushPosition(true);});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')void flushPosition(true);});
+$('jumpLatest').onclick=()=>{if(historyPage.nextAfterId&&current){void run(async()=>{await openThread(current,null,false,false,false);$('scroll').focus({preventScroll:true});schedulePosition();});}else{toLatest();$('scroll').focus({preventScroll:true});schedulePosition();}};
 function pinState(pin,marked){
   pin.setAttribute('aria-pressed',String(marked));
   pin.setAttribute('aria-label',marked?'Убрать сцену из закладок':'Добавить сцену в закладки');
@@ -595,11 +636,51 @@ function decorateLetter(item,row,id,stored){
   }
   drawLetter(item,stored);
 }
+function localDate(value){
+  if(typeof value!=='string'||!value)return null;const date=new Date(value);return Number.isFinite(date.getTime())?date:null;
+}
+const dayFormat=new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'long',year:'numeric'});
+const timeFormat=new Intl.DateTimeFormat('ru-RU',{hour:'2-digit',minute:'2-digit'});
+function decorateDates(){
+  let previous='';
+  for(const item of $('messages').children){
+    const date=localDate(renderedRows.get(item)?.createdAt),key=date?`${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`:'';
+    const show=Boolean(key&&key!==previous);let badge=item.querySelector(':scope > .chatDay');
+    if(show){if(!badge){badge=document.createElement('span');badge.className='chatDay';badge.setAttribute('role','separator');item.prepend(badge);}
+      const label=dayFormat.format(date);badge.textContent=label;badge.setAttribute('aria-label',label);
+    }else badge?.remove();
+    item.classList.toggle('hasChatDay',show);previous=key;
+  }
+}
+function decorateMessageActions(item,stored){
+  if(!stored||!['user','assistant'].includes(stored.role))return;
+  const container=stored.role==='assistant'?(item.querySelector('.speaker')||item):item;
+  let box=container.querySelector(':scope > .messageActions');
+  if(!box){
+    box=document.createElement('details');box.className='messageActions';const summary=document.createElement('summary');summary.textContent='…';summary.setAttribute('aria-label','Действия с сообщением');
+    const menu=document.createElement('div');menu.className='messageActionsMenu';
+    const meta=document.createElement('span');meta.className='messageDetails';const btn=document.createElement('button');btn.type='button';btn.className='messageCopy';btn.textContent='Копировать текст';
+    btn.onclick=async()=>{
+      if(item.querySelector('p')?.hidden)return;
+      try{await navigator.clipboard.writeText(stored.text);btn.textContent='Скопировано';}
+      catch(_){btn.textContent='Не удалось скопировать';}
+    };
+    menu.append(btn,meta);box.append(summary,menu);container.append(box);
+    box.addEventListener('toggle',()=>{if(box.open){for(const other of $('messages').querySelectorAll('details.messageActions[open]'))if(other!==box)other.open=false;btn.textContent='Копировать текст';btn.disabled=Boolean(item.querySelector('p')?.hidden);}schedulePosition();});
+  }
+  const metadata=box.querySelector('.messageDetails');metadata.replaceChildren();
+  if(stored.role==='assistant'&&stored.model){const label=document.createElement('span');label.className='messageModel';label.textContent='Модель: '+stored.model;metadata.append(label);}
+  const date=localDate(stored.createdAt);if(date){const time=document.createElement('time');time.dateTime=date.toISOString();time.textContent=dayFormat.format(date)+' · '+timeFormat.format(date);metadata.append(time);}
+  metadata.hidden=!metadata.childElementCount;
+  box.querySelector('.messageCopy').disabled=Boolean(item.querySelector('p')?.hidden);
+}
+document.addEventListener('click',e=>{for(const menu of $('messages').querySelectorAll('details.messageActions[open]'))if(!menu.contains(e.target))menu.open=false;});
 function decorateStored(item,row,id){
   const stored=renderedRows.get(item);
   if(Number.isSafeInteger(row?.messageId)&&row.messageId>0)item.dataset.messageId=String(row.messageId);
   if(!stored)return;
-  decorateLetter(item,row,id,stored);
+  if(typeof row.createdAt==='string')stored.createdAt=row.createdAt;
+  decorateLetter(item,row,id,stored);decorateMessageActions(item,stored);
   stored.sceneBookmarkable=row?.sceneBookmarkable===true;
   stored.sceneBookmarked=row?.sceneBookmarked===true;
   const existing=item.querySelector('.sceneBookmark');
@@ -635,7 +716,6 @@ function message(role, text, model = '', follow=true) {
     const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');icon.setAttribute('aria-hidden','true');
     const use=document.createElementNS('http://www.w3.org/2000/svg','use');use.setAttribute('href','#fox');icon.append(use);
     const name=document.createElement('span');name.textContent='Тэнмиюка';label.append(icon,name);
-    if(model){const tag=document.createElement('span');tag.className='speakerModel';tag.textContent=model.split('/').pop();tag.title=model;label.append(tag);}
     item.append(label);
   }
   const content = document.createElement('p');
@@ -741,8 +821,9 @@ async function setThread(id, messages = [], local = null, keepView=false) {
     const row=messages[i],item=message(row.role,row.content,row.model,false);
     decorateStored(item,row,id);
   }
+  decorateDates();
   $('text').value = draft.text;
-  $('text').rows = Math.min(7,Math.max(2,draft.text.split('\n').length));
+  resizeComposer();
   for (const box of $('choices').querySelectorAll('input')) box.checked = false;
   memory()?.reset();
   draftStatus(draft.text ? 'Черновик на этом компьютере' : '');
@@ -757,25 +838,32 @@ function setPage(data={}){
 }
 async function readHistory(id,anchor=null,withIds=false,extra={}){
   if(!id)return {messages:[]};
-  const body=state?.historyPaging===true?{id,includeIds:true,limit:40,...(state?.sceneBookmarks===true?{sceneMarks:true}:{}),...(state?.queenLetters===true?{letterMarks:true}:{}),...(anchor!==null?{aroundId:anchor}:{}),...extra}:anchor===null&&!withIds?{id}:{id,includeIds:true};
+  const body=state?.historyPaging===true?{id,includeIds:true,...(state?.historyDates===true?{includeDates:true}:{}),limit:40,...(state?.sceneBookmarks===true?{sceneMarks:true}:{}),...(state?.queenLetters===true?{letterMarks:true}:{}),...(anchor!==null?{aroundId:anchor}:{}),...extra}:anchor===null&&!withIds?{id,...(state?.historyDates===true?{includeDates:true}:{})}:{id,includeIds:true,...(state?.historyDates===true?{includeDates:true}:{})};
   return request('history',body);
 }
 function visibleHistory(){
   return [...$('messages').children].map(el=>{
     const row=renderedRows.get(el);const id=Number(el.dataset.messageId);
-    return row&&Number.isSafeInteger(id)&&id>0&&['assistant','user'].includes(row.role)?{messageId:id,role:row.role,model:row.model,content:row.text,...(state?.sceneBookmarks===true&&row.role==='assistant'?{sceneBookmarkable:row.sceneBookmarkable,sceneBookmarked:row.sceneBookmarked}:{}),...(state?.queenLetters===true&&validLetter(row.queenLetter)?{queenLetter:row.queenLetter}:{})}:null;
+    return row&&Number.isSafeInteger(id)&&id>0&&['assistant','user'].includes(row.role)?{messageId:id,role:row.role,model:row.model,content:row.text,...(row.createdAt?{createdAt:row.createdAt}:{}),...(state?.sceneBookmarks===true&&row.role==='assistant'?{sceneBookmarkable:row.sceneBookmarkable,sceneBookmarked:row.sceneBookmarked}:{}),...(state?.queenLetters===true&&validLetter(row.queenLetter)?{queenLetter:row.queenLetter}:{})}:null;
   }).filter(Boolean);
 }
-async function openThread(id, anchor = null, keepView=false, withIds=false) {
-  await flushDraft();
-  const data=await readHistory(id,anchor,withIds),messages=data.messages;
+async function openThread(id, anchor = null, keepView=false, withIds=false, resumeReading=true) {
+  await flushDraft();await flushPosition();
+  const switching=id!==current;
+  const pos=anchor===null&&!keepView&&resumeReading?await savedPosition(id):null;
+  let data;
+  try{data=await readHistory(id,anchor??pos?.messageId??null,withIds);}catch(error){if(!pos)throw error;data=await readHistory(id,anchor,withIds);}
+  const messages=data.messages;
   if(anchor!==null && !messages.some(row=>row.messageId===anchor)) throw Error('Фрагмент больше недоступен.');
-  setPage(data);await setThread(id,messages,null,keepView);
-  if (draft.requestId) await checkResult();
-  if(anchor!==null && current===id) {
-    const target=[...$('messages').children].find(row=>row.dataset.messageId===String(anchor));
-    if(target) { target.tabIndex=-1;target.focus({preventScroll:true});target.scrollIntoView({block:'start'}); }
-  }
+  positionReady=false;
+  try{
+    setPage(data);await setThread(id,messages,null,keepView);
+    if (draft.requestId) await checkResult();
+    if(anchor!==null && current===id) {
+      const target=[...$('messages').children].find(row=>row.dataset.messageId===String(anchor));
+      if(target) { target.tabIndex=-1;target.focus({preventScroll:true});target.scrollIntoView({block:'start'}); }
+    }else if(current===id)restorePosition(pos);
+  }finally{positionReady=true;if(switching)writtenPositions.delete(current);await flushPosition();}
 }
 async function pageMore(direction){
   const id=current;const cursor=direction==='older'?historyPage.nextBeforeId:historyPage.nextAfterId;
@@ -785,6 +873,7 @@ async function pageMore(direction){
   const rows=[...new Map([...old,...data.messages].map(r=>[r.messageId,r])).values()].sort((a,b)=>a.messageId-b.messageId);
   const scroll=$('scroll'),height=scroll.scrollHeight,top=scroll.scrollTop,previous={...historyPage};
   $('messages').replaceChildren();for(const row of rows){const item=message(row.role,row.content,row.model,false);decorateStored(item,row,id);}
+  decorateDates();
   setPage(direction==='older'?{nextBeforeId:data.nextBeforeId,nextAfterId:previous.nextAfterId}:{nextBeforeId:previous.nextBeforeId,nextAfterId:data.nextAfterId});
   scroll.scrollTop=direction==='older'?top+scroll.scrollHeight-height:top;latestState();
 }
@@ -844,9 +933,14 @@ async function applyResult(result, sent=null) {
   if(state.historyPaging===true&&(!current||result.id===current)&&!historyPage.nextAfterId&&turn&&
     validRow(turn.user,'user')&&validRow(turn.assistant,'assistant')&&turn.assistant.content===result.answer&&turn.previousId===previous&&turn.user.messageId>=(previous||0)+1&&turn.assistant.messageId>turn.user.messageId){
     await setThread(result.id,[...priorRows,turn.user,turn.assistant],null,true);
+  }else if(current===result.id&&historyPage.nextAfterId&&priorRows.length){
+    // The reader is on an older page: don't append a new answer across an
+    // unloaded range or move the reader to the newest messages.
+    await setThread(result.id,priorRows,null,true);
   }else await openThread(result.id,null,true,Boolean(labels));
   if(sent&&turn?.assistant?.messageId&&!matchMedia('(prefers-reduced-motion:reduce)').matches){
     const row=[...$('messages').children].find(el=>el.dataset.messageId===String(turn.assistant.messageId));
+    if(row&&!validLetter(turn.assistant.queenLetter)){row.classList.add('freshAnswer');const finish=e=>{if(e.target===row){row.classList.remove('freshAnswer');row.removeEventListener('animationend',finish);}};row.addEventListener('animationend',finish);}
     if(row&&sceneDisplay.get(row)?.boundary&&row.querySelector('.sceneDivider')){
       row.classList.add('sceneArrival');row.addEventListener('animationend',()=>row.classList.remove('sceneArrival'),{once:true});
     }
@@ -869,7 +963,7 @@ async function applyResult(result, sent=null) {
 }
 async function checkResult() {
   if (!draft?.requestId) return;
-  const status = await request('request-status',{requestId:draft.requestId,...(state?.sceneBookmarks===true?{sceneMarks:true}:{}),...(state?.queenLetters===true?{letterMarks:true}:{})});
+  const status = await request('request-status',{requestId:draft.requestId,...(state?.historyDates===true?{includeDates:true}:{}),...(state?.sceneBookmarks===true?{sceneMarks:true}:{}),...(state?.queenLetters===true?{letterMarks:true}:{})});
   recoveryState = status.status;
   if (status.status === 'complete' && status.result) {
     if (!state.safe) return applyResult(status.result);
@@ -1048,11 +1142,17 @@ $('historyButton').onclick = () => runLocal(async () => {
 });
 $('closeHistory').onclick = () => $('history').close();
 $('new').onclick = () => run(async () => { await openThread(''); $('text').focus(); });
+function resizeComposer(){
+  const el=$('text');el.rows=2;el.style.height='auto';
+  // scrollHeight also includes soft-wrapped lines, unlike counting newlines.
+  const natural=el.scrollHeight;
+  if(natural>0){const style=getComputedStyle(el),borders=(parseFloat(style.borderTopWidth)||0)+(parseFloat(style.borderBottomWidth)||0),max=parseFloat(style.maxHeight);
+    const cap=Number.isFinite(max)?max:Math.max(80,Math.min(window.innerHeight*.28,220));el.style.height=Math.ceil(Math.min(natural+borders,cap))+'px';}
+}
 $('text').oninput = () => {
-  scheduleDraft();
-  $('text').rows = Math.min(7, Math.max(2, $('text').value.split('\n').length));
-  controls();
+  const follow=nearBottom()&&!historyPage.nextAfterId;scheduleDraft();resizeComposer();if(follow)toLatest();controls();schedulePosition();
 };
+window.addEventListener('resize',()=>{const follow=nearBottom()&&!historyPage.nextAfterId;resizeComposer();if(follow)toLatest();},{passive:true});
 $('text').onkeydown = event => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !mobile()) {
     event.preventDefault();
@@ -1177,6 +1277,7 @@ $('sendForm').onsubmit = async event => {
     const rid = crypto.randomUUID();
     body.requestId = rid;
     body.visualize = true; // optional local completion receipts only
+    if(state?.historyDates===true)body.includeDates=true;
     if(stream)body.stream=true;
     draft.requestId = rid;
     draft.sentText = $('text').value;
@@ -1220,7 +1321,7 @@ $('attach').onclick = () => {
   $('files').scrollIntoView({block:'start'});
 };
 $('choices').onchange = controls;
-document.addEventListener('keydown', e => { if (e.key !== 'Escape'||document.querySelector('dialog[open]'))return;if(readingMode&&!busy&&!localBusy){$('readerToggle').click();return;}if(panelOpen&&mobile())panel(false); });
+document.addEventListener('keydown', e => { if (e.key !== 'Escape'||document.querySelector('dialog[open]'))return;const menu=$('messages').querySelector('details.messageActions[open]');if(menu){menu.open=false;menu.querySelector('summary')?.focus({preventScroll:true});return;}if(readingMode&&!busy&&!localBusy){$('readerToggle').click();return;}if(panelOpen&&mobile())panel(false); });
 matchMedia('(max-width:780px)').addEventListener('change', () => panel(!readingMode&&!mobile()));
 async function health() {
   const result = await (await fetch('/health',{cache:'no-store'})).json();
@@ -1255,10 +1356,13 @@ async function start() {
   for(const file of state.unavailableFiles||[]){const info=document.createElement('p');info.className='unavailableFile';info.textContent=file.name+': '+file.reason;$('choices').append(info);}
   keyView();
   const {draft:resume} = await request('draft-get');
-  const id = resume?.id ?? state.chats[0]?.id ?? '';
-  const data=await readHistory(id);setPage(data);await setThread(id,data.messages,resume);
+  const recent=state?.lastReadChat;
+  const id = resume?.id ?? (state.chats.some(row=>row.id===recent)?recent:state.chats[0]?.id) ?? '';
+  const pos=await savedPosition(id);let data;try{data=await readHistory(id,pos?.messageId??null);}catch(error){if(!pos)throw error;data=await readHistory(id);}
+  setPage(data);await setThread(id,data.messages,resume);
   if (draft.requestId) await run(checkResult);
   if(state.sceneBookmarks===true&&state.sceneReader===true)setReaderMode(true);
+  if(current===id)restorePosition(pos);positionReady=true;schedulePosition();
   controls();
   if (state.key !== 'none' && !blocked()) await run(refresh, 'cloudError');
 }

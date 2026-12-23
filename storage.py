@@ -95,6 +95,17 @@ MIGRATIONS = (
     ),
     queen_letters.LETTER_MIGRATION,
     queen_letters.CORRESPONDENCE_MIGRATION,
+    (
+        """CREATE TABLE chat_positions (
+            cid TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+            message_id INTEGER REFERENCES messages(id) ON DELETE CASCADE,
+            offset_px INTEGER NOT NULL CHECK(typeof(offset_px)='integer' AND offset_px BETWEEN -1000000 AND 1000000),
+            opened_utc TEXT NOT NULL,
+            CHECK(message_id IS NOT NULL OR offset_px=0))""",
+        """CREATE TRIGGER chat_position_moved AFTER UPDATE OF conversation_id ON messages
+            WHEN OLD.conversation_id IS NOT NEW.conversation_id
+            BEGIN DELETE FROM chat_positions WHERE message_id=OLD.id; END""",
+    ),
 )
 VERSION = len(MIGRATIONS)
 
@@ -148,6 +159,7 @@ class Database:
         db.execute("SELECT answer_id,cid FROM scene_bookmarks LIMIT 0")
         db.execute("SELECT answer_id,user_id,cid,kind,seen,favorite FROM queen_letters LIMIT 0")
         db.execute("SELECT answer_id,source_id FROM queen_letter_replies LIMIT 0")
+        db.execute("SELECT cid,message_id,offset_px FROM chat_positions LIMIT 0")
         db.execute("SELECT request_id,fingerprint,owner,status,answer_id,rejection_code FROM chat_requests LIMIT 0")
         db.execute("SELECT id,version,kind,text,source_id,updated_utc FROM memory_notes LIMIT 0")
         db.execute("SELECT word,note_id FROM memory_words LIMIT 0")
@@ -280,13 +292,13 @@ class Database:
             return [{"id": cid, "title": title} for cid, title in db.execute(
                 "SELECT id,title FROM conversations ORDER BY updated_utc DESC,rowid DESC")]
 
-    def messages(self, cid, limit=None, *, include_ids=False):
+    def messages(self, cid, limit=None, *, include_ids=False, include_dates=False):
         with self._connect() as db:
             if not db.execute("SELECT 1 FROM conversations WHERE id=?", (cid,)).fetchone():
                 raise KeyError("Unknown conversation")
-            rows = db.execute("""SELECT role,content,model,id FROM messages WHERE conversation_id=?
+            rows = db.execute("""SELECT role,content,model,id,created_utc FROM messages WHERE conversation_id=?
                                ORDER BY id DESC LIMIT ?""", (cid, limit or -1)).fetchall()
-            return [dict({"role": role, "content": content, "model": model}, **({"messageId": mid} if include_ids else {})) for role,content,model,mid in reversed(rows)]
+            return [dict({"role": role, "content": content, "model": model}, **({"messageId": mid} if include_ids else {}), **({"createdAt": dt} if include_dates else {})) for role,content,model,mid,dt in reversed(rows)]
 
     # The only stored bookmark fields are the foreign keys. Do not copy prose or
     # create any memory, feedback, vector, lesson or request on a bookmark tap.
@@ -365,13 +377,13 @@ class Database:
         more=more or len(rows)>scan
         return {"entries":entries,"more":more,"nextBeforeId":cursor if more else None}
 
-    def history_page(self, cid, limit, *, before=None, after=None, around=None, include_ids=False, scene_marks=False, letter_marks=False, secret=None):
+    def history_page(self, cid, limit, *, before=None, after=None, around=None, include_ids=False, include_dates=False, scene_marks=False, letter_marks=False, secret=None):
         """Stable keyset windows. A source from another thread never resolves here."""
         with self._connect() as db:
             db.execute("BEGIN")
             if not db.execute("SELECT 1 FROM conversations WHERE id=?",(cid,)).fetchone():
                 raise KeyError("Unknown conversation")
-            select = "SELECT id,role,content,model FROM messages WHERE conversation_id=?"
+            select = "SELECT id,role,content,model,created_utc FROM messages WHERE conversation_id=?"
             if around is not None:
                 if not db.execute(select+" AND id=?",(cid,around)).fetchone():
                     raise KeyError("Unknown source")
@@ -385,26 +397,47 @@ class Database:
                 rows = db.execute(select+" ORDER BY id DESC LIMIT ?",(cid,limit)).fetchall()[::-1]
             older = rows[0][0] if rows and db.execute("SELECT 1 FROM messages WHERE conversation_id=? AND id<? LIMIT 1",(cid,rows[0][0])).fetchone() else None
             newer = rows[-1][0] if rows and db.execute("SELECT 1 FROM messages WHERE conversation_id=? AND id>? LIMIT 1",(cid,rows[-1][0])).fetchone() else None
-            entries=[dict(role=r,content=c,model=m,**({"messageId":i} if include_ids else {})) for i,r,c,m in rows]
+            entries=[dict(role=r,content=c,model=m,**({"messageId":i} if include_ids else {}),**({"createdAt":dt} if include_dates else {})) for i,r,c,m,dt in rows]
             if scene_marks and include_ids:self._scene_flags(db,cid,entries,secret)
             if letter_marks and include_ids:queen_letters.flags(db,cid,entries,secret)
             return {"messages":entries,"hasMore":older is not None,"nextBeforeId":older,"nextAfterId":newer}
 
-    def request_turn(self, rid, *, scene_marks=False,letter_marks=False,secret=None):
+    def request_turn(self, rid, *, scene_marks=False,letter_marks=False,include_dates=False,secret=None):
         """Exact pair for this durable request, even after later turns and restarts."""
         with self._connect() as db:
             db.execute("BEGIN")
-            rows=db.execute("""SELECT m.id,m.role,m.content,m.model,m.conversation_id FROM chat_requests r
+            rows=db.execute("""SELECT m.id,m.role,m.content,m.model,m.conversation_id,m.created_utc FROM chat_requests r
                 JOIN messages a ON a.id=r.answer_id JOIN messages m ON m.conversation_id=a.conversation_id
                 AND m.id<=a.id WHERE r.request_id=? AND r.status='complete'
                 ORDER BY m.id DESC LIMIT 3""",(rid,)).fetchall()
             if len(rows)<2 or rows[0][1]!="assistant" or rows[1][1]!="user": return None
             def entry(row):
-                return {"messageId":row[0],"role":row[1],"content":row[2],"model":row[3]}
+                return {"messageId":row[0],"role":row[1],"content":row[2],"model":row[3],**({"createdAt":row[5]} if include_dates else {})}
             assistant=entry(rows[0])
             if scene_marks:self._scene_flags(db,rows[0][4],[assistant],secret)
             if letter_marks:queen_letters.flags(db,rows[0][4],[assistant],secret)
             return {"assistant":assistant,"user":entry(rows[1]),"previousId":rows[2][0] if len(rows)>2 else None}
+
+    def chat_position(self,cid):
+        # Reading UI state is not a memory lookup and never fetches message prose.
+        with self._connect() as con:
+            row=con.execute("SELECT message_id,offset_px FROM chat_positions WHERE cid=?",(cid,)).fetchone()
+        return None if row is None else dict(messageId=row[0],offset=row[1],latest=row[0] is None)
+
+    def recent_chat_position(self):
+        with self._connect() as con:
+            row=con.execute("SELECT cid FROM chat_positions ORDER BY opened_utc DESC,rowid DESC LIMIT 1").fetchone()
+        return row[0] if row else None
+
+    def save_chat_position(self,cid,mid,offset):
+        with self._write() as con:
+            if not con.execute("SELECT 1 FROM conversations WHERE id=?",(cid,)).fetchone():raise KeyError(cid)
+            if mid is not None and not con.execute("SELECT 1 FROM messages WHERE conversation_id=? AND id=?",(cid,mid)).fetchone():
+                raise KeyError(mid)
+            con.execute("""INSERT INTO chat_positions(cid,message_id,offset_px,opened_utc) VALUES(?,?,?,?)
+                ON CONFLICT(cid) DO UPDATE SET message_id=excluded.message_id,offset_px=excluded.offset_px,opened_utc=excluded.opened_utc""",
+                (cid,mid,offset,datetime.now(timezone.utc).isoformat(timespec="microseconds")))
+        return dict(messageId=mid,offset=offset,latest=mid is None)
 
     def last_message_time(self, cid):
         """One local timestamp for already-selected conversation continuity."""

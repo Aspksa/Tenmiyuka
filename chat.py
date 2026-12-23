@@ -168,7 +168,7 @@ class Chat:
     @staticmethod
     def fingerprint(body):
         # Bind to client intent, not mutable history, file contents or API credentials.
-        payload = {k: v for k, v in body.items() if k != "requestId"}
+        payload = {k: v for k, v in body.items() if k not in ("requestId","includeDates")}
         data = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
         return hashlib.sha256(data.encode("ascii")).hexdigest()
 
@@ -179,7 +179,7 @@ class Chat:
         except (ChatError,OSError):
             return None
 
-    def request_status(self, rid, fingerprint=None, *, include_result=True, scene_marks=False, letter_marks=False):
+    def request_status(self, rid, fingerprint=None, *, include_result=True, scene_marks=False, letter_marks=False, include_dates=False):
         row = self.db.request_record(rid)
         if row is None:
             return {"status": "not_found"}
@@ -193,7 +193,7 @@ class Chat:
                 return {"status": "deleted"}
             if not include_result:
                 return {"status": "complete"}
-            turn=self.db.request_turn(rid,scene_marks=scene_marks,letter_marks=letter_marks,secret=self._bookmark_secret() if (scene_marks or letter_marks) else None)
+            turn=self.db.request_turn(rid,scene_marks=scene_marks,include_dates=include_dates,letter_marks=letter_marks,secret=self._bookmark_secret() if (scene_marks or letter_marks) else None)
             if turn is None:  # Thread removed between the two read snapshots.
                 return {"status":"deleted"}
             return {"status": "complete", "result": {"id": cid, "answer": answer,
@@ -249,8 +249,8 @@ class Chat:
             # an optional local visual effect was unavailable.
             return None
 
-    def previous_result(self, rid, fingerprint, *,scene_marks=False,letter_marks=False):
-        record = self.request_status(rid, fingerprint,scene_marks=scene_marks,letter_marks=letter_marks)
+    def previous_result(self, rid, fingerprint, *,scene_marks=False,letter_marks=False,include_dates=False):
+        record = self.request_status(rid, fingerprint,scene_marks=scene_marks,include_dates=include_dates,letter_marks=letter_marks)
         status = record["status"]
         if status == "complete":
             return record["result"]
@@ -274,10 +274,25 @@ class Chat:
             return {"key": self.keys.mode(), "windows": os.name == "nt", "streaming": True, "checkpoints": True, "ledger": True, "vectorIndex": True,
                     "semantic": semantic_status(self.root),
                     "storageId": self.db.get_setting("storage.identity"),
+                    "chatPositions":True,"historyDates":True,"lastReadChat":self.db.recent_chat_position(),
                     "queenLetters":True,"queenCorrespondence":True,"queenLettersUnread":letters_unread,
                     "sceneBookmarks":True,"sceneReader":self.db.get_setting("scene.reader.enabled") is True,
                     "safe": self.safe, "offline": self.offline,
                     "chats": self.db.conversations(), "files":files,"unavailableFiles":unavailable,"historyPaging":True}
+        if route in {"chat-position-get","chat-position-save"}:
+            if not cid or len(cid)!=32 or any(ch not in "0123456789abcdef" for ch in cid):
+                raise ChatError("Укажите сохранённый диалог.")
+            if route=="chat-position-get":return {"position":self.db.chat_position(cid)}
+            if self.safe:raise ChatError("Резервный режим доступен только для чтения.",403)
+            latest=body.get("latest")
+            mid=body.get("messageId")
+            offset=body.get("offset",0 if latest is True else None)
+            if type(latest) is not bool or type(offset) is not int or not -1000000<=offset<=1000000:
+                raise ChatError("Укажите корректную позицию чтения.")
+            if latest and (mid is not None or offset!=0) or not latest and (type(mid) is not int or not 1<=mid<=2**63-1):
+                raise ChatError("Некорректная привязка позиции к сообщению.")
+            try:return {"position":self.db.save_chat_position(cid,mid,offset)}
+            except KeyError:raise ChatError("Диалог или сообщение больше недоступны.",404) from None
         if route in {"queen-letters","queen-letter","queen-letter-preview"}:
             return queen_letters.route(self.db,route,body,self.safe,self._bookmark_secret())
         if route in {"scene-bookmarks","scene-bookmark","scene-reader"}:
@@ -343,14 +358,14 @@ class Chat:
                         type(v) is not int or not 1<=v<=2**63-1 for v in cursors.values()):
                     raise ChatError("Некорректная страница переписки.")
                 return self.db.history_page(cid,limit,before=cursors.get("beforeId"),after=cursors.get("afterId"),
-                    around=cursors.get("aroundId"),include_ids=body.get("includeIds") is True,scene_marks=body.get("sceneMarks") is True,letter_marks=body.get("letterMarks") is True,
+                    around=cursors.get("aroundId"),include_ids=body.get("includeIds") is True,scene_marks=body.get("sceneMarks") is True,include_dates=body.get("includeDates") is True,letter_marks=body.get("letterMarks") is True,
                     secret=self._bookmark_secret() if (body.get("sceneMarks") is True or body.get("letterMarks") is True) else None)
             # Original callers may explicitly fetch the full transcript. The current UI always pages.
-            return {"messages": self.db.messages(cid, include_ids=body.get("includeIds") is True)}
+            return {"messages": self.db.messages(cid, include_ids=body.get("includeIds") is True,include_dates=body.get("includeDates") is True)}
         if route == "request-progress":
             return self.request_progress(self.request_id(body))
         if route == "request-status":
-            return self.request_status(self.request_id(body),scene_marks=body.get("sceneMarks") is True,letter_marks=body.get("letterMarks") is True)
+            return self.request_status(self.request_id(body),scene_marks=body.get("sceneMarks") is True,include_dates=body.get("includeDates") is True,letter_marks=body.get("letterMarks") is True)
         if route in ("draft-get", "draft-save"):
             return draft_route(self, route, body)
         if route in ("memory-search", "memory-save", "memory-revoke"):
@@ -392,7 +407,7 @@ class Chat:
         if route == "send" and "requestId" in body:
             rid = self.request_id(body)
             fingerprint = self.fingerprint(body)
-            cached = self.previous_result(rid, fingerprint,scene_marks=body.get("sceneMarks") is True,letter_marks=body.get("letterMarks") is True)
+            cached = self.previous_result(rid, fingerprint,scene_marks=body.get("sceneMarks") is True,include_dates=body.get("includeDates") is True,letter_marks=body.get("letterMarks") is True)
             if cached is not None:
                 return cached
         if self.safe:
@@ -509,7 +524,7 @@ class Chat:
             self.db.set_setting("cloud.model", model)
         if rid is not None and not self.db.reserve_request(rid, fingerprint, self.owner):
             # Another tab/process may have won the race after the initial read.
-            return self.previous_result(rid, fingerprint,scene_marks=body.get("sceneMarks") is True,letter_marks=body.get("letterMarks") is True)
+            return self.previous_result(rid, fingerprint,scene_marks=body.get("sceneMarks") is True,include_dates=body.get("includeDates") is True,letter_marks=body.get("letterMarks") is True)
         stream = body.get("stream") is True
         try:
             if stream:
@@ -538,7 +553,7 @@ class Chat:
                 with self.progress_lock:
                     self.progress_id, self.progress_parts = None, []
         result={"id": cid, "answer": answer, "chats": self.db.conversations()}
-        if rid: result["turn"]=self.db.request_turn(rid,scene_marks=body.get("sceneMarks") is True,letter_marks=body.get("letterMarks") is True,secret=key)
+        if rid: result["turn"]=self.db.request_turn(rid,scene_marks=body.get("sceneMarks") is True,include_dates=body.get("includeDates") is True,letter_marks=body.get("letterMarks") is True,secret=key)
         if body.get("visualize") is True:
             signals=self._fresh_turn_signals(rid,cid,
                 memory_count=len(body.get("memory",[])) if memory_context else 0,
