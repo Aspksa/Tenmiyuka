@@ -20,7 +20,7 @@ from scene_checkpoints import SceneCheckpoints
 from memory_graph import graph as memory_graph
 from semantic_embeddings import status as semantic_status
 from memory_ledger import view as ledger_view
-from lesson_review import trial_view
+from lesson_review import trial_view, evolution_view
 from persistent_vectors import status as vector_status, build_step as vector_build_step
 from experience import Experience
 from conversation_recall import Recall
@@ -198,6 +198,7 @@ class Chat:
             if route=="memory-ledger":
                 result=ledger_view(self.db,secret=secret)
                 result["lessonTrials"]=trial_view(self.db,secret=secret)
+                result["evolution"]=evolution_view(self.db,secret=secret)
                 return result
             return memory_graph(self.db,secret=secret)
         if route == "scene-checkpoint":

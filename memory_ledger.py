@@ -5,7 +5,7 @@ true. No prompt-builder imports this module. Superseded or revoked values cannot
 be reconstructed from this ledger. SQLite backups are a separate feature.
 """
 from datetime import datetime, timezone, timedelta
-from experience import _CLOSED, note_importance, classify, character_facet
+from experience import _CLOSED, note_importance, classify, character_facet, decision_fields
 from local_retrieval import _private
 
 LEDGER_MIGRATION = (
@@ -213,6 +213,8 @@ def view(db, secret=None):
                            text=content if available else None,sourceTitle=title if available and title
                            and not _private(title,secret) else None,observedAt=observed if available else None,
                            warning=warn))
+        if available and detail in {"scene-decision","scene-outcome"} and (fields:=decision_fields(quote)):
+            result[-1].update(decision=fields,decisionKind=detail,messageId=mid,sourceId=cid)
         if available and detail=="character" and ident in histories:
             trail,more=histories[ident]
             result[-1].update(characterHistory=trail,moreCharacterHistory=more,

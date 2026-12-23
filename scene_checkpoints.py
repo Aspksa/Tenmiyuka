@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from cloudru import ChatError
 import scene_continuity as stage
-from scene_threads import NAMES, DIRECTOR, line_command
+from scene_threads import AUDIENCES, CARE, CAUSES, DIRECTOR, MEETING_RESULTS, MEETINGS, NAMES, NEXT_MEETING, line_command
 
 CHECKPOINT_MIGRATION = (
     """CREATE TABLE scene_checkpoints (
@@ -67,6 +67,10 @@ def _vocabulary():
     for kind, value in [*stage._AMBIENCE.values(), *stage._CHANGE.values()]:
         allowed.setdefault("room:"+kind,set()).add(value)
     events.update(value for _, value in stage._CHANGE.values())
+    allowed.update({"audience":set(AUDIENCES.values()),"meeting:offer":set(MEETINGS.values()),
+                    "meeting:result":MEETING_RESULTS,"meeting:care":set(CARE.values()),
+                    "meeting:previous":MEETING_RESULTS|{"Тэнмиюка "+v for v in CARE.values()},
+                    "queen:reason":{reason for _,reason in CAUSES.values()}})
     for slot,value in stage.QUEEN_BEATS.values():
         allowed.setdefault("queen:"+slot,set()).add(value)
     for slot, item in stage._GARMENTS.values():
@@ -107,6 +111,26 @@ def _load(row):
         return state,events
     except (ValueError,TypeError,RecursionError):
         return None
+
+
+def locally_fictional(conn,cid,user_id,answer_id=None,text=""):
+    """Classify already stored scene turns, including beyond the short prompt suffix.
+
+    This is a conservative filter for *local* memory/experience, never consent
+    to transmit an old checkpoint. Work/exit cues can end the adjacent scene.
+    Older schemas have no checkpoint table yet.
+    """
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scene_checkpoints'").fetchone() is None:
+        return False
+    row=conn.execute(_SELECT,(cid,)).fetchone()
+    if _load(row) is None:
+        return False
+    if answer_id is not None and row[0]<=user_id<answer_id<=row[1]:
+        return True
+    previous=conn.execute("SELECT id FROM messages WHERE conversation_id=? AND id<? ORDER BY id DESC LIMIT 1",(cid,user_id)).fetchone()
+    if previous!=(row[1],):
+        return False
+    return stage.scene_intent(text)!='stop' and not stage._RESET.search(stage._line(text))
 
 
 def _json(obj):
@@ -207,7 +231,7 @@ def _suitable(text,count):
         return False
     if _RECALL.fullmatch(line):
         return True
-    return count>stage._MAX_PAIRS and (line in DIRECTOR or any(p.fullmatch(line) for p in (stage._FOLLOW,stage._LENS,stage._READING,stage._ASK)))
+    return count>stage._MAX_PAIRS and (line in NEXT_MEETING or line in DIRECTOR or any(p.fullmatch(line) for p in (stage._FOLLOW,stage._LENS,stage._READING,stage._ASK)))
 
 
 class SceneCheckpoints:
@@ -264,6 +288,13 @@ class SceneCheckpoints:
             head=con.execute("SELECT id FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT 1",(cid,)).fetchone()
             if head!=(row[1],):
                 return {"checkpoint":None}
+            if signal.rstrip(" .!").strip() in NEXT_MEETING:
+                # A cut advances time. A preview at the boundary can carry the
+                # last established outcome, not stale props, outfits or consent.
+                active, state, events=stage._stage(text, (), seed=anchors)
+                if not active or not state.get("meeting:previous"):
+                    return {"checkpoint":None}
+                anchors=(state,events)
             labels=stage.anchor_labels(*anchors)
             if branch:
                 labels.insert(0,f"Только сюжетная линия «{branch[0]}» (источники в диапазоне №{branch[2]}–{branch[3]}). Не смешивай её с другими линиями.")

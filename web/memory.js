@@ -117,7 +117,7 @@
   }
   function suggestion(e) {
     const row = elem('article'); row.className = 'experienceCard';
-    const specifics={topic:'Открытая тема',joke:'Своя шутка',expression:'Наше выражение',moment:'Важный момент',scene:'Событие художественной сцены',character:'Художественный вкус Тэнмиюки',knowledge:'Знание из разговора','style-error':'Замеченная ошибка общения','tone-reaction':'Реакция на тон','topic-reaction':'Реакция на тему','emotion-context':'Эмоция в прошлом разговоре','topic-interest':'Интерес к теме',success:'Что помогло',failure:'Что не помогло'};
+    const specifics={topic:'Открытая тема',joke:'Своя шутка',expression:'Наше выражение',moment:'Важный момент',scene:'Событие художественной сцены','scene-decision':'Решение королевы','scene-outcome':'Последствие решения',character:'Художественный вкус Тэнмиюки',knowledge:'Знание из разговора','style-error':'Замеченная ошибка общения','tone-reaction':'Реакция на тон','topic-reaction':'Реакция на тему','emotion-context':'Эмоция в прошлом разговоре','topic-interest':'Интерес к теме',success:'Что помогло',failure:'Что не помогло'};
     const facets={trait:'Черта характера',value:'Принцип',habit:'Привычка',preference:'Вкус',interest:'Интерес'};
     const name=e.detail==='character' && facets[e.characterFacet]?(e.replacement?'Изменение · ':'')+facets[e.characterFacet]:e.replacement?(e.detail==='character'?'Изменился вкус героини':'Изменилось предпочтение'):specifics[e.detail] || kinds[e.kind] || 'Предложение';
     const source = state?.chats?.find(c => c.id === e.sourceId)?.title || 'Сохранённый диалог';
@@ -357,7 +357,8 @@
   ledgerBox.id='memoryLedger';
   const ledgerList=elem('div'),ledgerNotice=elem('p');ledgerNotice.setAttribute('role','status');
   const trialsList=elem('div');trialsList.className='lessonTrialList';
-  ledgerBox.append(ledgerCaption,elem('p','Версии, основания, важность и записи, которые стоит перепроверить. Старый текст не восстанавливается.'),ledgerList,trialsList,ledgerNotice);
+  const evolutionList=elem('div');evolutionList.className='evolutionList';
+  ledgerBox.append(ledgerCaption,elem('p','Версии, основания, важность и записи, которые стоит перепроверить. Старый текст не восстанавливается.'),evolutionList,ledgerList,trialsList,ledgerNotice);
   panel.insertBefore(ledgerBox,form);
   let ledgerGeneration=0;
   const groupLabels={event:'Событие',knowledge:'Знание',lesson:'Урок',character:'Художественная личность'};
@@ -366,12 +367,14 @@
   const characterFacets={trait:'Характер',value:'Принципы',habit:'Привычки',preference:'Вкусы',interest:'Интересы'};
   function ledgerCard(e){
     const card=elem('article');card.className='ledgerCard';
-    const group=characterFacets[e.characterFacet] || groupLabels[e.category] || 'Запись памяти',action=actionLabels[e.action] || 'Изменение';
+    const group=(e.decisionKind==='scene-decision'?'Решение королевы':e.decisionKind==='scene-outcome'?'Последствие решения':null) || characterFacets[e.characterFacet] || groupLabels[e.category] || 'Запись памяти',action=actionLabels[e.action] || 'Изменение';
     card.append(elem('strong',action+' · '+group+(e.importance==='important'?' · важное':'')));
     if(typeof e.when==='string'){
       const dt=new Date(e.when);card.append(elem('small',Number.isFinite(dt.valueOf())?dt.toLocaleString('ru-RU')+' · версия '+e.version:'Версия '+e.version));
     }
-    if(e.current===true && typeof e.text==='string'){card.append(elem('p',e.text));if(e.sourceTitle)card.append(elem('small','Источник: '+e.sourceTitle));if(e.observedAt){const dt=new Date(e.observedAt);if(Number.isFinite(dt.valueOf())) card.append(elem('small','Сообщение: '+dt.toLocaleString('ru-RU')));}}
+    if(e.current===true && typeof e.text==='string'){
+      if(e.decision && typeof e.decision.choice==='string'){const dl=elem('dl');dl.className='decisionFields';for(const [key,label] of [['choice','Решение'],['reason','Причина'],['outcome','Последствие'],['revision','Пересмотр']]){if(typeof e.decision[key]==='string' && e.decision[key])dl.append(elem('dt',label),elem('dd',e.decision[key]));} card.append(dl);card.append(elem('small','Художественная сцена · со слов автора.'));}
+      else card.append(elem('p',e.text));if(e.sourceTitle)card.append(elem('small','Источник: '+e.sourceTitle));if(e.observedAt){const dt=new Date(e.observedAt);if(Number.isFinite(dt.valueOf())) card.append(elem('small','Сообщение: '+dt.toLocaleString('ru-RU')));}}
     else card.append(elem('small','Текст предыдущей версии не хранится в журнале.'));
     if(e.current===true && Array.isArray(e.characterHistory) && e.characterHistory.length>1){
       const timeline=elem('details');timeline.className='characterHistory';timeline.append(elem('summary','Хроника характера'));
@@ -389,6 +392,48 @@
     if(proofLabels[e.evidence])card.append(elem('small',proofLabels[e.evidence]));
     if(typeof e.warning==='string' && e.warning){const hint=elem('p',e.warning);hint.className='ledgerWarning';card.append(hint);}
     return card;
+  }
+  function drawEvolution(data){
+    evolutionList.replaceChildren();
+    if(!data || !Array.isArray(data.patterns) || !Array.isArray(data.trials))return;
+    const title=elem('strong','Дерево развития');title.className='evolutionHeading';
+    const core=elem('div','Тэнмиюка');core.className='evolutionCore';
+    const tree=elem('div');tree.className='evolutionTree';tree.setAttribute('aria-label','Четыре направления развития по локальным источникам');
+    const branchLabels={character:['Характер','подтверждённые черты'],wisdom:['Мудрость','отзывы о результате совета'],understanding:['Понимание','типы повторных поправок'],humor:['Юмор','подтверждённые предпочтения и шутки']};
+    for(const [key,[name,label]] of Object.entries(branchLabels)){
+      const branch=elem('div');branch.className='evolutionBranch';
+      const raw=data.branches?.[key],count=Number.isSafeInteger(raw)?raw:raw?.count;
+      branch.append(elem('span',name));
+      if(Number.isSafeInteger(count) && count>=0)branch.append(elem('strong',String(count)),elem('small',label));
+      else branch.append(elem('small','Нет сводки'));
+      tree.append(branch);
+    }
+    evolutionList.append(title,elem('p','Это учтённые источники, а не проценты сознания или уровни интеллекта.'),core,tree);
+    if(data.patterns.length){
+      const folded=elem('details');folded.className='growthDetails';folded.append(elem('summary','Повторяющиеся наблюдения'));
+      for(const row of data.patterns.slice(0,12)){
+        if(typeof row?.label!=='string' || !Number.isSafeInteger(row.count))continue;
+        const card=elem('article');card.className='ledgerCard';card.append(elem('p',row.label),elem('small','Наблюдений: '+row.count+(row.state==='review'?' · действующую привычку стоит пересмотреть':' · предложение, не принятое правило')));
+        if(typeof row.suggestion==='string' && row.suggestion)card.append(elem('small',row.state==='review'?'Проверяемая привычка':'Предлагаемая привычка'),elem('p',row.suggestion));
+        if(Array.isArray(row.sources)){const ids=row.sources.filter(r=>Number.isSafeInteger(r?.messageId)).slice(0,8).map(r=>'№'+r.messageId);if(ids.length)card.append(elem('small','Источники: '+ids.join(', ')));}
+        folded.append(card);
+      }
+      evolutionList.append(folded);
+    }
+    if(data.trials.length){
+      const folded=elem('details');folded.className='growthDetails';folded.append(elem('summary','Сравнение до и после'));
+      const stats=(row)=>Number.isSafeInteger(row?.checked)?'проверено '+row.checked+' · выполнено '+(row.met||0)+' · превышено '+(row.exceeded||0):'Нет измерения';
+      const feedback=(r)=>'Отзывы: понравилось '+(r?.liked||0)+' · не понравилось '+(r?.disliked||0)+'; результаты: помогло '+(r?.success||0)+' · не помогло '+(r?.failure||0);
+      for(const row of data.trials.slice(0,16)){
+        if(typeof row?.label!=='string')continue;
+        const card=elem('article');card.className='ledgerCard';card.append(elem('strong',row.label),elem('small',(typeof row.model==='string'?row.model:'Модель')+(Number.isInteger(row.version)?' · версия '+row.version:'')),elem('p','До: '+stats(row.before)),elem('p','После: '+stats(row.after)),elem('small','До · '+feedback(row.before)),elem('small','После · '+feedback(row.after)));
+        if(row.review===true){const warn=elem('p','Стоит пересмотреть: '+(typeof row.reason==='string'?row.reason:'наблюдались замечания.'));warn.className='ledgerWarning';card.append(warn);}
+        folded.append(card);
+      }
+      folded.append(elem('small','Сравнение формы и отзывов не доказывает причинность или изменение модели.'));
+      evolutionList.append(folded);
+    }
+    if(data.limited===true)evolutionList.append(elem('small','Показана ограниченная выборка локальных наблюдений.'));
   }
   function drawTrials(data){
     trialsList.replaceChildren();
@@ -417,8 +462,8 @@
     ledgerNotice.textContent='Читаю журнал…';
     try{const data=await request('memory-ledger');if(ticket!==ledgerGeneration || !panel.open || !ledgerBox.open)return;
       if(!Array.isArray(data.entries)||data.entries.length>100)throw Error('Некорректный журнал памяти.');
-      ledgerList.replaceChildren(...data.entries.map(ledgerCard));drawTrials(data.lessonTrials);ledgerNotice.textContent=data.entries.length?(data.more?'Показаны недавние изменения.':''):'Записей пока нет.';
-    }catch(e){if(ticket===ledgerGeneration){ledgerList.replaceChildren();trialsList.replaceChildren();ledgerNotice.textContent=e.message || 'Журнал недоступен.';}}
+      drawEvolution(data.evolution);ledgerList.replaceChildren(...data.entries.map(ledgerCard));drawTrials(data.lessonTrials);ledgerNotice.textContent=data.entries.length?(data.more?'Показаны недавние изменения.':''):'Записей пока нет.';
+    }catch(e){if(ticket===ledgerGeneration){ledgerList.replaceChildren();trialsList.replaceChildren();evolutionList.replaceChildren();ledgerNotice.textContent=e.message || 'Журнал недоступен.';}}
   }
   ledgerBox.addEventListener('toggle',()=>void refreshLedger());
   const vectorBox=elem('details'),vectorCaption=elem('summary','Постоянный векторный индекс');vectorBox.id='vectorIndex';
@@ -493,7 +538,7 @@
     reset: () => {
       picked.clear(); count(); resetForm(); filter.value = ''; notice.textContent = '';
       lastDismissed=null; undo.hidden=true; proposalNotice.textContent=''; proposalItems.replaceChildren();
-      shelfNotice.textContent=''; openItems.replaceChildren(); closedItems.replaceChildren();graphSelected=null;graphCanvas.replaceChildren();graphDetail.replaceChildren();checkpointText.textContent='';sceneLines.textContent='';ledgerList.replaceChildren();trialsList.replaceChildren();ledgerNotice.textContent='';
+      shelfNotice.textContent=''; openItems.replaceChildren(); closedItems.replaceChildren();graphSelected=null;graphCanvas.replaceChildren();graphDetail.replaceChildren();checkpointText.textContent='';sceneLines.textContent='';ledgerList.replaceChildren();trialsList.replaceChildren();evolutionList.replaceChildren();ledgerNotice.textContent='';
       items.querySelectorAll('input:checked').forEach(el => {el.checked=false;}); void refreshAll();
     }, refresh:refreshAll
   };

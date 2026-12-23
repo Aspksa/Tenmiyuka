@@ -84,6 +84,14 @@ def _cue(text):
         return "shared" if "выражения" in s else "jokes"
     if re.fullmatch(r"(?:вспомни )?(?:какие (?:у нас )?)?(?:наши (?:особые |общие )?|особые |общие )выражения", s):
         return "expressions"
+    if re.fullmatch(r"(?:вспомни )?(?:(?:какие решения (?:принимала|приняла) (?:тэнмиюка|королева)|"
+                    r"что (?:решила|выбрала) (?:тэнмиюка|королева)) в (?:наших сценах|нашей сцене|этой сцене)|"
+                    r"решения (?:тэнмиюки|королевы) в (?:нашей истории|наших сценах))",s):
+        return "decisions"
+    if re.fullmatch(r"(?:вспомни )?(?:чем обернулись решения|каковы последствия решений|"
+                    r"к чему привели решения) (?:тэнмиюки|королевы) "
+                    r"в (?:нашей истории|наших сценах|нашей сцене|этой сцене)",s):
+        return "decision-results"
     if re.fullmatch(r"(?:наша история сцен|история наших сцен|(?:вспомни )?наши сцены|что было в наших сценах)",s):
         return "scenes"
     if re.fullmatch(_OPEN, s):
@@ -134,6 +142,9 @@ def _note_scope(text,query):
     # Categories above bypass ordinary ranking entirely. The same guard runs
     # after persisted-vector hits and before on-demand embedding candidates.
     # Manual local browsing, explicit version consent and source checks remain intact.
+    from experience import _SCENE_DECISION_PREFIX, _SCENE_RESULT_PREFIX
+    if text.startswith((_SCENE_DECISION_PREFIX,_SCENE_RESULT_PREFIX)):
+        return False  # These episodes have explicit reviewed category lookups.
     if text.startswith(_SOCIAL_TEXT):
         return False
     if text.startswith("Художественный вкус Тэнмиюки (не факт о хозяине):"):
@@ -213,11 +224,15 @@ def _reviewed_notes(con, cue, secret):
     filters = {"open": "(e.kind='promise' OR e.detail='topic')",
                "jokes": "e.detail='joke'", "expressions": "e.detail='expression'",
                "shared": "e.detail IN ('expression','joke')",
-               "scenes":"(e.kind='event' AND (e.detail='scene' OR n.text LIKE 'Вымышленное событие (только внутри сцены): %'))"}
+               "decisions":"e.kind='event' AND e.detail='scene-decision'",
+               "decision-results":"e.kind='event' AND e.detail IN ('scene-decision','scene-outcome')",
+               "scenes":"(e.kind='event' AND (e.detail='scene' OR (e.detail IS NULL AND n.text LIKE 'Вымышленное событие (только внутри сцены): %')))"}
     filters.update({key:"e.detail=?" for key in _SOCIAL_FILTERS})
     selected = filters[cue]
-    order="m.created_utc DESC,m.id DESC" if cue=="scenes" else "n.updated_utc DESC,n.id"
-    rows = con.execute(NOTES + f""" JOIN experience_candidates e ON e.memory_id=n.id
+    order="m.created_utc DESC,m.id DESC" if cue in {"scenes","decisions","decision-results"} else "n.updated_utc DESC,n.id"
+    rows = con.execute("""SELECT n.id,n.version,n.kind,n.text,n.source_id,c.title,n.updated_utc,e.quote
+        FROM memory_notes n LEFT JOIN conversations c ON c.id=n.source_id""" +
+        f""" JOIN experience_candidates e ON e.memory_id=n.id
         JOIN messages m ON m.id=e.message_id
         WHERE e.status='accepted' AND {selected} AND {persistent._ACTIVE}
           AND e.closed=0 AND e.superseded=0 AND e.note_version=n.version AND e.cid=n.source_id AND e.text=n.text
@@ -225,11 +240,15 @@ def _reviewed_notes(con, cue, secret):
     found = []
     for row in rows:
         item = _entry(row)
+        if cue=="decision-results":
+            from experience import decision_fields
+            if not (fields:=decision_fields(row[-1])) or not fields["outcome"]:
+                continue
         if not _private(item["text"],secret) and not _private(item["sourceTitle"] or "",secret):
             found.append(item)
             if len(found)==3:
                 break
-    return list(reversed(found)) if cue=="scenes" else found
+    return list(reversed(found)) if cue in {"scenes","decisions","decision-results"} else found
 
 
 def _queen_notes(con,facet,secret):
@@ -411,7 +430,7 @@ class Recall:
             if cue and cue.startswith("queen:"):
                 result["memories"]=_queen_notes(con,cue[6:],secret)
                 return result
-            if cue in ("open","shared","jokes","expressions","scenes") or cue in _SOCIAL_FILTERS:
+            if cue in ("open","shared","jokes","expressions","scenes","decisions","decision-results") or cue in _SOCIAL_FILTERS:
                 result["memories"] = _reviewed_notes(con,cue,secret)
                 return result
             archive = parse_archive(text)

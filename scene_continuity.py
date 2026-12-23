@@ -8,7 +8,8 @@ here is evidence about the user's life, actual location or the model's body.
 import re
 from collections import deque
 from dialogue_context import scene_intent
-from scene_threads import DIRECTOR, QUEEN_BEATS, line_command, next_beat
+from scene_threads import (AUDIENCES, CARE, CAUSES, DIRECTOR, MEETINGS, NEXT_MEETING, QUEEN_BEATS,
+                           agreement, line_command, meeting_hint, next_beat)
 
 
 _MAX_PAIRS = 10
@@ -134,6 +135,7 @@ _CHANGE = {
 _CONDITIONS = {
     "кольцо треснуло": ("кольцо","треснуло"), "медальон открыт": ("медальон","открыт"),
     "медальон закрыт": ("медальон","закрыт"), "корона повреждена": ("корона","повреждена"),
+    "печать на письме надломлена": ("письмо","печать надломлена"),
     "письмо запечатано": ("письмо","запечатано"), "письмо вскрыто": ("письмо","вскрыто"),
     "ключ сломан": ("ключ","сломан"), "ключ починен": ("ключ","починен"),
     "чашка разбита": ("чашка","разбита"), "книга закрыта": ("книга","закрыта"),
@@ -170,6 +172,24 @@ def _details(clause, role):
         key, value = _AMBIENCE[clause]
         return ("room:"+key, value)
     who,_,action = clause.partition(" ")
+    if role=="user":
+        if clause in AUDIENCES: return ("audience",AUDIENCES[clause])
+        if clause in NEXT_MEETING:
+            return ("next_meeting",None)
+        for verb,kind in (("я согласился ","accept_meeting"),("я согласилась ","accept_meeting"),
+                          ("я отказался ","decline_meeting"),("я отказалась ","decline_meeting")):
+            if clause.startswith(verb) and clause[len(verb):] in MEETINGS:
+                return kind,MEETINGS[clause[len(verb):]]
+        if clause.startswith("мы договорились ") and clause[len("мы договорились "):] in MEETINGS:
+            return ("meeting:result",agreement(MEETINGS[clause[len("мы договорились "):]],True))
+    if who in ("я","ты","королева","тэнмиюка") and _actor(who,role)=="assistant":
+        if action.startswith("предложила ") and action[len("предложила "):] in MEETINGS:
+            return ("queen:invitation",MEETINGS[action[len("предложила "):]])
+        if action in CARE: return ("queen:care",CARE[action])
+        if action in CAUSES:
+            # Her own reaction is valid fictional narration; the model cannot
+            # establish a shared outside event merely by naming it as its cause.
+            return ("queen:cause",CAUSES[action]) if role=="user" else ("queen:reaction",CAUSES[action][0])
     if who in ("я","ты","королева","тэнмиюка") and action in QUEEN_BEATS and _actor(who,role)=="assistant":
         slot,value=QUEEN_BEATS[action]
         return ("queen:"+slot,value)
@@ -330,6 +350,31 @@ def _stage(text, history, *, seed=None):
                     if k.startswith("away|") and k.endswith("|"+kind):
                         del state[k]  # unique known object newly placed by an allowed source
             if kind=="clear": clear()
+            elif kind=="next_meeting":
+                # A cut in this same branch, not permission to teleport props
+                # or keep a previous acceptance open. Only last explicit outcome.
+                previous=state.get("meeting:result")
+                previous_care=state.get("meeting:care")
+                clear()
+                if previous: state["meeting:previous"]=previous
+                elif previous_care: state["meeting:previous"]="Тэнмиюка "+previous_care
+            elif kind=="queen:invitation":
+                state["meeting:offer"]=value
+            elif kind in ("accept_meeting","decline_meeting"):
+                offered=state.get("meeting:offer")==value
+                withdrawn=(kind=="decline_meeting" and agreement(value,True) in
+                           (state.get("meeting:result"),state.get("meeting:previous")))
+                if offered or withdrawn:
+                    if offered: state.pop("meeting:offer")
+                    state["meeting:result"]=agreement(value,kind=="accept_meeting")
+            elif kind=="meeting:result":
+                state.pop("meeting:offer",None);state[kind]=value
+            elif kind=="queen:care":
+                state["meeting:care"]=value
+            elif kind=="queen:cause":
+                state["queen:reaction"],state["queen:reason"]=value
+            elif kind=="queen:reaction":
+                state.pop("queen:reason",None);state[kind]=value
             elif kind in ("separated","place"):
                 if kind=="separated" or state.get("place")!=value:
                     old=state.get("place")
@@ -340,7 +385,7 @@ def _stage(text, history, *, seed=None):
                             if key.startswith("room:") or (key.startswith("item:") and val not in _WHO):
                                 state["away|"+old+"|"+key]=val
                     for key in list(state):
-                        if not (key.startswith(("away|","wear:","condition:","ambiguous:","queen:")) or
+                        if not (key.startswith(("away|","wear:","condition:","ambiguous:","queen:","meeting:")) or
                                 (key.startswith("item:") and state[key] in _WHO)):
                             del state[key]
                     if kind=="place":
@@ -440,6 +485,18 @@ def anchor_labels(state,events):
     for k,v in state.items():
         if k.startswith("condition:"):
             labels.append("Установленное состояние: "+k.partition(":")[2]+" — "+v+".")
+    if state.get("audience"):
+        labels.append("Установленная обстановка разговора: "+state["audience"]+".")
+    if state.get("meeting:previous"):
+        labels.append("Итог прошлой встречи: "+state["meeting:previous"]+". Это прошлое событие, не согласие на новый жест.")
+    if state.get("meeting:offer"):
+        labels.append("Тэнмиюка предложила "+state["meeting:offer"]+"; ответ пока не показан.")
+    if state.get("meeting:result"):
+        labels.append("Результат приглашения в этой встрече: "+state["meeting:result"]+". Это относится только к названному действию.")
+    if state.get("meeting:care"):
+        labels.append("Уже показанный поступок Тэнмиюки: "+state["meeting:care"]+". Реакция второй стороны из него не следует.")
+    if state.get("queen:reason"):
+        labels.append("Названная в сцене причина последней реакции: "+state["queen:reason"]+".")
     if state.get("queen:reaction"):
         labels.append("Последняя прямо описанная реакция Тэнмиюки: "+state["queen:reaction"]+". Это прошлый момент, не неизменное настроение.")
     if state.get("queen:choice"):
@@ -472,12 +529,14 @@ def scene_hint(text, history=()):
     if cmd and cmd[0]=="resume":
         labels.append("Возврат к выбранной сюжетной линии «"+cmd[1]+"». Используй только сведения именно этой линии. Если в доступном контексте нет ни одного её факта, не подставляй другую линию: попроси напомнить одну опорную деталь.")
     if signal in DIRECTOR: labels.append(DIRECTOR[signal])
+    contextual=meeting_hint(state,signal)
+    if contextual: labels.append(contextual)
     consequence=""
     if signal in ("усиль напряжение","добавь неожиданный поворот") or _READING.fullmatch(signal):
         consequence=next_beat(state)
     elif _NARRATE.fullmatch(signal):
         consequence=next_beat(state,_recent_anchors(history))
-    if consequence: labels.append(consequence)
+    if consequence and not contextual: labels.append(consequence)
     if _READING.match(signal):
         labels.append("Пиши связной книжной прозой: абзац меняет положение дел, следующая реплика отвечает на это изменение. Не пересказывай начало и не добирай длину перечислением жестов.")
     if _LENS.fullmatch(signal):

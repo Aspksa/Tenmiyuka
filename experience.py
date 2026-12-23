@@ -101,6 +101,8 @@ _CONVERSATION_STYLE = (
     (re.compile(r"называй меня хозяином в каждом (?:сообщении|ответе)"),("address-frequency","each")),
     (re.compile(r"не (?:задавай постоянно вопросы|задавай вопросы (?:постоянно|в каждом ответе)|"
                 r"заканчивай каждый ответ вопросом)"),("question-frequency","less")),
+    (re.compile(r"не повторяй уже заданный вопрос"),("question-repeat","avoid")),
+    (re.compile(r"обычно отвечай без официоза"),("register","plain")),
     (re.compile(r"не повторяй (?:постоянно )?одно и то же"),("repetition","less")),
     (re.compile(r"(?:обычно |всегда )отвечай не (?:коротко|кратко),? а подробно"),("length","long")),
     (re.compile(r"(?:обычно |всегда )отвечай не подробно,? а (?:коротко|кратко)"),("length","short")),
@@ -152,7 +154,9 @@ _TASTES = {
 }
 _REASONS = (r"там тихо|там легко сосредоточиться|так проще сосредоточиться|ей нравится аромат|"
             r"мне нравится аромат|ей нравится вкус|мне нравится вкус|так легче начать разговор|"
-            r"план помог не забыть детали|без плана мы пропустили деталь|это оставляет место для неожиданностей")
+            r"план помог не забыть детали|без плана мы пропустили деталь|это оставляет место для неожиданностей|"
+            r"в прошлой сцене они пропустили деталь|"
+            r"в прошлой сцене они не забыли детали")
 _TASTE_END = (r"(?P<taste>"+"|".join(_TASTES)+r")(?:,? (?:потому что|так как) (?P<reason>"+_REASONS+r"))?")
 _CHARACTER = re.compile(r"(?:пусть (?:моя )?(?:тэнмиюка|королева) (?:теперь )?предпочитает |"
                         r"(?:в нашей истории|по замыслу) (?:тэнмиюка|королева) (?:теперь )?предпочитает )"+_TASTE_END)
@@ -253,7 +257,7 @@ def classify(kind, detail, *, pending=False):
     category=("character" if detail=="character" else "lesson" if kind in {"lesson","feedback"}
               else "knowledge" if detail=="knowledge" else "event" if kind in {"event","promise"} else "knowledge")
     evidence=("model_statement" if kind=="promise" else "unconfirmed" if pending else
-              "confirmed_fiction" if detail in {"scene","character"} else
+              "confirmed_fiction" if detail in {"scene","character","scene-decision","scene-outcome"} else
               "author_report" if kind in {"feedback","event","preference"} else "author_confirmed")
     return category,evidence
 
@@ -366,7 +370,7 @@ def _joke(n):
 def _real_advice(con,cid,message_id):
     # A literal instruction uttered by a fictional character isn't a real
     # recommendation just because the user subsequently leaves the scene.
-    rows=con.execute("""SELECT role,content FROM messages WHERE conversation_id=? AND id<=?
+    rows=con.execute("""SELECT role,content,id FROM messages WHERE conversation_id=? AND id<=?
                         ORDER BY id DESC LIMIT 10""",(cid,message_id)).fetchall()
     if len(rows)<2 or rows[0][0]!="assistant" or rows[1][0]!="user":
         return False
@@ -377,7 +381,10 @@ def _real_advice(con,cid,message_id):
         return False
     if exit_cue:
         return True
-    return not has_active_scene([{"role":r,"content":v} for r,v in reversed(rows)])
+    from scene_checkpoints import locally_fictional
+    if locally_fictional(con,cid,rows[1][2],rows[0][2],rows[1][1]):
+        return False
+    return not has_active_scene([{"role":r,"content":v} for r,v,_ in reversed(rows)])
 
 
 def _delayed_reply(con,cid,uid,m,secret):
@@ -448,6 +455,77 @@ _WE_BEAT = (r"(?:обнялись|поцеловались|танцевали(?:
             r"договорились сначала спрашивать разрешения|договорились не торопить события|пожали друг другу руки)")
 _BEAT = (r"(?:мы "+_WE_BEAT+r"|королева (?:открыла (?:портал|тоннель)|вернулась во дворец|"
            r"попросила время подумать|поблагодарила меня за помощь|отказалась от танца))")
+# Author-narrated episodes, not choices inferred from assistant banter. A
+# one-off decision is never a durable preference. All clauses are closed;
+# preserve the author's spelling in the fields shown on the local ledger.
+_DECISION_CHOICE=(r"сначала выслушать обе стороны|отложить голосование|проверить карту|"
+                  r"дать советнику слово|составить план|действовать без плана")
+_DECISION_REASON=(r"не хватало сведений|свидетели расходились в показаниях|дорога была незнакомой|"
+                  r"она не хотела торопиться|в прошлый раз они упустили деталь")
+_DECISION_OUTCOME=(r"совет наш[её]л ошибку|совет не приш[её]л к согласию|совет услышал обе стороны|"
+                   r"путники нашли дорогу|обсуждение затянулось|они не забыли детали|они пропустили деталь")
+_DECISION_REVISION=(r"она изменила мнение о плане|она решила пересмотреть свой подход|"
+                    r"она по-прежнему считала свой выбор верным")
+_DECISION_HEAD=r"в (?:нашей|этой) сцене (?:тэнмиюка|королева) (?:решила|выбрала) "
+_RESULT_HEAD=r"в (?:нашей|этой) сцене после (?:е[её] )?решения "
+_DECISION_RE=re.compile(_DECISION_HEAD+r"(?P<choice>"+_DECISION_CHOICE+r")"
+    r"(?:,? (?:потому что|так как) (?P<reason>"+_DECISION_REASON+r"))?"
+    r"(?:[.;,] (?:в итоге|в результате) (?P<outcome>"+_DECISION_OUTCOME+r")"
+    r"(?:[.;,] (?:после этого|поэтому) (?P<revision>"+_DECISION_REVISION+r"))?)?", re.I)
+_RESULT_RE=re.compile(_RESULT_HEAD+r"(?P<choice>"+_DECISION_CHOICE+r"),? "
+    r"(?P<outcome>"+_DECISION_OUTCOME+r")(?:[.;,] (?:после этого|поэтому) "
+    r"(?P<revision>"+_DECISION_REVISION+r"))?", re.I)
+_SCENE_DECISION_PREFIX="Вымышленное событие (только внутри сцены): Решение героини. "
+_SCENE_RESULT_PREFIX="Вымышленное событие (только внутри сцены): Последствие решения. "
+
+
+def decision_fields(quote):
+    """Literal author-supplied clauses; absent reason/result/revision stay null."""
+    literal=quote.strip().rstrip(".!")
+    m=_DECISION_RE.fullmatch(literal) or _RESULT_RE.fullmatch(literal)
+    if m:
+        return {key:m.groupdict().get(key) for key in ("choice","reason","outcome","revision")}
+    return None
+
+
+def _previous_decision(con,cid,uid,match):
+    # The outcome names the choice itself. Link only an immediately preceding
+    # author-reported choice in this conversation. Retain its message id ONLY,
+    # never copy its reason or assistant narration into the independent report.
+    row=con.execute("""SELECT m.id,m.content,e.quote FROM messages m
+        JOIN experience_candidates e ON e.cid=m.conversation_id AND e.message_id=m.id
+        JOIN experience_sources s ON s.candidate_id=e.id AND s.message_id=m.id
+        WHERE m.id=(SELECT MAX(id) FROM messages WHERE conversation_id=? AND role='user' AND id<?)
+          AND e.detail='scene-decision' AND e.status<>'dismissed' AND e.superseded=0""",(cid,uid)).fetchone()
+    if row and row[1].strip()==row[2] and (old:=decision_fields(row[2])) and old["outcome"] is None:
+        if _norm(old["choice"])==_norm(match["choice"]):
+            return row[0]
+    return None
+
+
+# An explicit "now prefers... because in the last scene..." attribution must
+# agree with the immediately preceding source, not a vaguely similar old scene.
+# Validate the actual reported outcome and strategy, never diagnose a change.
+_RESULT_TASTES={
+    "в прошлой сцене они пропустили деталь":("четкий план","действовать без плана","они пропустили деталь"),
+    "в прошлой сцене они не забыли детали":("четкий план","составить план","они не забыли детали"),
+}
+
+
+def _result_basis(con,cid,uid,taste):
+    row=con.execute("""SELECT m.id,m.content,e.quote,e.prior_id FROM messages m
+        JOIN experience_candidates e ON e.cid=m.conversation_id AND e.message_id=m.id
+        JOIN experience_sources s ON s.candidate_id=e.id AND s.message_id=m.id
+        WHERE m.id=(SELECT MAX(id) FROM messages WHERE conversation_id=? AND role='user' AND id<?)
+          AND e.status<>'dismissed' AND e.superseded=0 AND e.detail IN('scene-decision','scene-outcome')""",
+        (cid,uid)).fetchone()
+    if row and row[1].strip()==row[2] and (seen:=decision_fields(row[2])) and seen["outcome"]:
+        actual=(taste["taste"],_norm(seen["choice"]),_norm(seen["outcome"]))
+        if actual==_RESULT_TASTES[taste["reason"]]:
+            return row[0], row[3]
+    return None
+
+
 _NEXT_BEAT = r",? (?:а )?(?:потом|затем) "
 _SCENE_EVENT = re.compile(r"в нашей сцене (?:"+_BEAT+r"|сначала (?:"+_BEAT+_NEXT_BEAT+_BEAT+
                           r"|мы "+_WE_BEAT+_NEXT_BEAT+_WE_BEAT+r"))")
@@ -530,9 +608,22 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
                                  AND id<? ORDER BY id DESC LIMIT 1""",(cid,user_id)).fetchone()
             if actual==(pid,prior):
                 previous_taste=actual
+    reviewed_basis=None
+    reported_taste=_CHARACTER.fullmatch(n)
+    if reported_taste and reported_taste["reason"] in _RESULT_TASTES:
+        reviewed_basis=_result_basis(con,cid,user_id,reported_taste)
+        if not reviewed_basis:
+            return
+    # Assistant-authored explanations are not authority about the outcome
+    # of a previous scene, even when their fictional taste is later endorsed.
+    if previous_taste and (proposal:=_SELF_TASTE.fullmatch(_norm(previous_taste[1]))) and proposal["reason"] in _RESULT_TASTES:
+        return
     character=bool(authored or previous_taste)
     scene_text=_IMPORTANT.sub("",n,count=1)
-    in_scene = not exit_cue and bool(_SCENE_EVENT.fullmatch(scene_text) or _SCENE_ONLY.fullmatch(scene_text))
+    decision=None if exit_cue else _DECISION_RE.fullmatch(q.rstrip(".!"))
+    consequence=None if exit_cue else _RESULT_RE.fullmatch(q.rstrip(".!"))
+    decision_source=_previous_decision(con,cid,user_id,consequence) if consequence else None
+    in_scene = not exit_cue and bool(decision or decision_source or _SCENE_EVENT.fullmatch(scene_text) or _SCENE_ONLY.fullmatch(scene_text))
     if not character and not in_scene and not exit_cue and scene_intent(q)=="start":
         return
     if not character and not in_scene and not exit_cue and previous_assistant:
@@ -541,7 +632,8 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
         rows=con.execute("""SELECT role,content FROM messages WHERE conversation_id=? AND id<?
                             ORDER BY id DESC LIMIT 10""",(cid,user_id)).fetchall()
         history=[{"role":role,"content":body} for role,body in reversed(rows)]
-        if has_active_scene(history):
+        from scene_checkpoints import locally_fictional
+        if locally_fictional(con,cid,user_id,assistant_id,text) or has_active_scene(history):
             return
     # A fictional cue can be in the preceding user message even if the
     # assistant's answer was just «Хорошо». Do not promote the next in-role
@@ -614,6 +706,8 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
     elif character:
         detail="character"
         pid,prior=previous_taste or (None,None)
+        if reviewed_basis:
+            pid,context_source=reviewed_basis
         candidates.append(("preference",q,_CHARACTER_PREFIX+(prior+"\nОдобрение автора: " if prior else "")+q,
                            user_id,pid,prior))
     elif prior_moment:
@@ -639,6 +733,10 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
     elif _TOPIC.fullmatch(n) or _NAMED_OPEN.fullmatch(n):
         detail = "topic"
         candidates.append(("event", q, "Открытая тема разговора, не запланированное действие: " + q,user_id,None,None))
+    elif decision or decision_source:
+        detail="scene-decision" if decision else "scene-outcome"
+        prefix=_SCENE_DECISION_PREFIX if decision else _SCENE_RESULT_PREFIX
+        candidates.append(("event",q,prefix+q,user_id,decision_source,None))
     elif in_scene:
         detail = "scene"
         candidates.append(("event", q, "Вымышленное событие (только внутри сцены): " + q, user_id, None, None))
@@ -755,7 +853,9 @@ def _entry(con,row):
         FROM experience_sources s JOIN messages m ON m.id=s.message_id AND m.conversation_id=?
         WHERE s.candidate_id=? ORDER BY s.message_id DESC LIMIT 3""",(e["sourceId"],e["experienceId"]))]
 
-    if e["detail"]=="scene":
+    if original and e["detail"] in {"scene-decision","scene-outcome"}:
+        e["decision"]=decision_fields(e["quote"])
+    if e["detail"] in {"scene","scene-decision","scene-outcome"}:
         e["scope"]="scene"
     if e["detail"]=="character":
         e["characterFacet"]=character_facet(e["quote"],e["priorQuote"]) if original else None

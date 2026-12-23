@@ -39,10 +39,39 @@ LESSON_TRIAL_MIGRATION=(
     """CREATE TRIGGER trial_feedback_deleted BEFORE DELETE ON messages BEGIN
        UPDATE lesson_trials SET feedback_id=NULL,rating='none',outcome='unknown' WHERE feedback_id=OLD.id; END""",
 )
+# No retrospective fabrication of "before" observations on migration.
+# One finite line per completed eligible exchange, capped globally. There is
+# no advice, quoted text, embedding, emotional assessment or persona mutation.
+EVOLUTION_MIGRATION=(
+    """CREATE TABLE reflection_turns(
+       answer_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+       prompt_id INTEGER NOT NULL UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
+       cid TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+       model TEXT NOT NULL, unselected INTEGER NOT NULL CHECK(unselected IN(0,1)),
+       form INTEGER NOT NULL CHECK(form IN(-1,0,1)),
+       feedback_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+       rating TEXT NOT NULL DEFAULT 'none' CHECK(rating IN('none','like','dislike')),
+       outcome TEXT NOT NULL DEFAULT 'unknown' CHECK(outcome IN('unknown','reported_success','reported_failure')))""",
+    "CREATE INDEX reflection_before ON reflection_turns(cid,model,unselected,answer_id DESC)",
+    """CREATE TRIGGER reflection_source_changed AFTER UPDATE OF id,content,model,role,conversation_id ON messages
+       WHEN OLD.id<>NEW.id OR OLD.content<>NEW.content OR OLD.model<>NEW.model OR OLD.role<>NEW.role
+       OR OLD.conversation_id<>NEW.conversation_id BEGIN
+       DELETE FROM reflection_turns WHERE prompt_id=OLD.id OR answer_id=OLD.id;
+       UPDATE reflection_turns SET feedback_id=NULL,rating='none',outcome='unknown' WHERE feedback_id=OLD.id; END""",
+    """CREATE TRIGGER reflection_feedback_deleted BEFORE DELETE ON messages BEGIN
+       UPDATE reflection_turns SET feedback_id=NULL,rating='none',outcome='unknown' WHERE feedback_id=OLD.id; END""",
+    # Fix classification of still-active long scenes indexed by an older
+    # short-suffix router. This touches derived index metadata only; the
+    # existing vector trigger invalidates any stale cached scope.
+    """UPDATE history_pair_index SET fiction=1 WHERE fiction=0 AND EXISTS(
+       SELECT 1 FROM scene_checkpoints s WHERE s.cid=history_pair_index.cid
+       AND history_pair_index.user_id>=s.first_id AND history_pair_index.answer_id<=s.last_id)""",
+)
+
 _ID=re.compile("[0-9a-f]{32}")
 _MODEL=re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,150}")
 _LABELS={"length":"Длина ответа","address-frequency":"Частота обращения","question-count":"Один вопрос за раз",
-         "question-frequency":"Частота вопросов","repetition":"Меньше повторов","disagreement":"Объяснять несогласие","humor":"Юмор в ответах"}
+         "question-frequency":"Частота вопросов","repetition":"Меньше повторов","disagreement":"Объяснять несогласие","humor":"Юмор в ответах","question-repeat":"Не повторять заданный вопрос","register":"Обычная речь без официоза"}
 _RATING={"мне понравился ответ":"like","мне понравился этот ответ":"like","мне понравился твой ответ":"like",
          "мне не понравился ответ":"dislike","мне не понравился этот ответ":"dislike","мне не понравился твой ответ":"dislike"}
 _RESULT=re.compile(r"(?:(?:да|нет),? )?(?:(?:это|совет|твой совет) )?(?P<neg>не )?(?:сработало|сработал|помогло|помог)(?:,? спасибо)?")
@@ -107,9 +136,14 @@ def record_trials(conn,cid,user_id,answer_id,text,answer,previous_assistant,*,le
             outcome=("reported_failure" if result["neg"] else "reported_success") if result else "unknown"
             conn.execute("UPDATE lesson_trials SET feedback_id=?,rating=?,outcome=? WHERE answer_id=? AND note_id=?",
                          (user_id,rating,outcome,pid,linked[0]))
+    # New observations are prospectively collected only after migration.
+    # Reflections are never used as instructions to either model or author.
+    real=_real_advice(conn,cid,answer_id)
+    if max(len(text),len(answer)) <= 4000 and real:
+        _observe(conn,cid,user_id,answer_id,text,answer,previous_assistant,row[0],lesson_refs,rating,result,secret)
     if not isinstance(lesson_refs,(list,tuple)) or not 1<=len(lesson_refs)<=3:
         return
-    if not _real_advice(conn,cid,answer_id):  # fictional dialogue cannot evaluate real habits
+    if not real:  # fictional dialogue cannot evaluate real habits
         return
     for ref in lesson_refs:
         if not isinstance(ref,dict):
@@ -127,22 +161,171 @@ def trial_view(db,cid="",*,secret=None):
         raise ChatError("Некорректный диалог.")
     with db._connect() as con:
         con.execute("BEGIN")
-        where="WHERE a.conversation_id=?" if cid else ""
-        rows=con.execute("""SELECT t.note_id,t.version,t.answer_id,t.prompt_id,a.conversation_id,a.model,t.format_check,
-             t.feedback_id,t.rating,t.outcome,t.single_ref,p.content,a.content,f.content
-             FROM lesson_trials t JOIN messages a ON a.id=t.answer_id AND a.role='assistant'
-             JOIN messages p ON p.id=t.prompt_id AND p.role='user' AND p.conversation_id=a.conversation_id
-             LEFT JOIN messages f ON f.id=t.feedback_id AND f.conversation_id=a.conversation_id AND f.role='user'
-             """+where+" ORDER BY t.answer_id DESC,t.note_id LIMIT 97",(cid,) if cid else ()).fetchall()
-        entries=[]
-        for ident,version,aid,uid,tid,model,check,fid,rating,outcome,single,prompt,answer,feedback in rows:
-            note=_lesson(con,ident,version,secret)
-            if not note or any(_private(s,secret) for s in (prompt,answer,model)):
-                continue
-            if feedback is None or _private(feedback,secret):
-                fid,rating,outcome=None,"none","unknown"
-            entries.append(dict(memoryId=ident,version=version,answerId=aid,promptId=uid,conversationId=tid,model=model,
-                         text=note[0],sourceId=note[2],sourceMessageId=note[3],formatCheck=check,feedbackId=fid,
-                         rating=rating,outcome=outcome,singleSelection=bool(single)))
-            if len(entries)>32: break
+        return _trial_entries(con,cid,secret)
+
+
+def _trial_entries(con,cid,secret):
+    where="WHERE a.conversation_id=?" if cid else ""
+    rows=con.execute("""SELECT t.note_id,t.version,t.answer_id,t.prompt_id,a.conversation_id,a.model,t.format_check,
+         t.feedback_id,t.rating,t.outcome,t.single_ref,p.content,a.content,f.content
+         FROM lesson_trials t JOIN messages a ON a.id=t.answer_id AND a.role='assistant'
+         JOIN messages p ON p.id=t.prompt_id AND p.role='user' AND p.conversation_id=a.conversation_id
+         LEFT JOIN messages f ON f.id=t.feedback_id AND f.conversation_id=a.conversation_id AND f.role='user'
+         """+where+" ORDER BY t.answer_id DESC,t.note_id LIMIT 97",(cid,) if cid else ()).fetchall()
+    entries=[]
+    for ident,version,aid,uid,tid,model,check,fid,rating,outcome,single,prompt,answer,feedback in rows:
+        note=_lesson(con,ident,version,secret)
+        if not note or any(_private(s,secret) for s in (prompt,answer,model)):
+            continue
+        if feedback is None or _private(feedback,secret):
+            fid,rating,outcome=None,"none","unknown"
+        entries.append(dict(memoryId=ident,version=version,answerId=aid,promptId=uid,conversationId=tid,model=model,
+                     text=note[0],sourceId=note[2],sourceMessageId=note[3],formatCheck=check,feedbackId=fid,
+                     rating=rating,outcome=outcome,singleSelection=bool(single)))
+        if len(entries)>32: break
     return {"entries":entries[:32],"more":len(entries)>32}
+
+
+def _observe(con,cid,uid,aid,text,answer,previous,model,refs,rating,result,secret):
+    if previous and (result or rating!="none"):
+        pid,quote=previous
+        if not _private(quote,secret) and (rating!="none" or (len(quote)<=300 and _single_advice(quote))):
+            outcome=("reported_failure" if result["neg"] else "reported_success") if result else "unknown"
+            con.execute("""UPDATE reflection_turns SET feedback_id=?,rating=?,outcome=? WHERE answer_id=?
+                AND cid=? AND feedback_id IS NULL AND answer_id=(
+                SELECT max(id) FROM messages WHERE conversation_id=? AND id<?)
+                AND EXISTS(SELECT 1 FROM messages a WHERE a.id=? AND a.content=? AND a.role='assistant')""",
+                (uid,rating,outcome,pid,cid,cid,uid,pid,quote))
+    form={"not_checked":-1,"one_question_limit_met":1,"one_question_limit_exceeded":0}[_format(("question-count","one"),answer)]
+    con.execute("""INSERT OR IGNORE INTO reflection_turns(answer_id,prompt_id,cid,model,unselected,form)
+                   VALUES(?,?,?,?,?,?)""",(aid,uid,cid,model,int(isinstance(refs,(list,tuple)) and len(refs)==0),form))
+    con.execute("DELETE FROM reflection_turns WHERE answer_id IN (SELECT answer_id FROM reflection_turns ORDER BY answer_id DESC LIMIT -1 OFFSET 512)")
+
+
+# One observation of the same kind after two DIFFERENT assistant turns is a
+# possible habit, not two votes for a new permanent rule.
+_CORRECTIONS={
+    "задала сразу несколько вопросов":("one-question","Несколько вопросов сразу","Задавай один вопрос за раз."),
+    "повторила вопрос":("fresh-question","Повтор вопроса","Не повторяй уже заданный вопрос."),
+    "повторила одну и ту же фразу":("fresh-phrase","Повтор фразы","Не повторяй одно и то же."),
+    "ответила слишком официально":("less-formal","Слишком официальная речь","Обычно отвечай без официоза."),
+    "слишком часто повторяла обращение":("less-address","Повтор обращения","Не называй меня хозяином в каждом сообщении."),
+}
+def _patterns(con,cid,secret):
+    where="AND e.cid=?" if cid else ""
+    rows=con.execute("""SELECT e.id,e.cid,e.message_id,e.prior_id,e.quote,p.content,q.content FROM experience_candidates e
+        JOIN messages p ON p.id=e.prior_id AND p.conversation_id=e.cid AND p.role='assistant'
+        JOIN messages q ON q.id=e.message_id AND q.conversation_id=e.cid AND q.role='user'
+        JOIN experience_sources s ON s.candidate_id=e.id AND s.message_id=e.message_id
+        WHERE e.kind='feedback' AND e.detail='style-error' AND e.closed=0 AND e.superseded=0
+        AND e.status IN('pending','accepted') """+where+" ORDER BY e.message_id DESC LIMIT 97",
+        (cid,) if cid else ()).fetchall()
+    groups={}
+    for eid,tid,mid,pid,quote,prior,current in rows[:96]:
+        if current.strip()!=quote or any(_private(x,secret) for x in (current,prior)): continue
+        n=_norm(quote)
+        item=next((v for suffix,v in _CORRECTIONS.items() if n.endswith(suffix)),None)
+        if not item: continue
+        kind,label,suggestion=item
+        obs=groups.setdefault(kind,{"kind":kind,"label":label,"suggestion":suggestion,"state":"candidate","evidence":{}})
+        obs["evidence"][pid]={"conversationId":tid,"messageId":mid,"priorMessageId":pid,"experienceId":eid}
+    result=[]
+    for group in groups.values():
+        evidence=list(group.pop("evidence").values())
+        if len(evidence)>=2:
+            result.append(dict(group,count=len(evidence),sources=evidence[:4]))
+    return result,len(rows)>96
+
+
+def _counts():
+    return dict(checked=0,met=0,exceeded=0,success=0,failure=0,liked=0,disliked=0,samples=0)
+
+
+def _observe_counts(b,form,rating,outcome):
+    b["samples"]+=1
+    if form>=0:
+        b["checked"]+=1
+        b["met" if form else "exceeded"]+=1
+    if rating in ("like","dislike"): b["liked" if rating=="like" else "disliked"]+=1
+    if outcome in ("reported_success","reported_failure"): b["success" if outcome=="reported_success" else "failure"]+=1
+
+
+def evolution_view(db,cid="",*,secret=None):
+    """Bounded local evidence. No model evaluation, corpus backfill or new memory."""
+    if not isinstance(cid,str) or (cid and not _ID.fullmatch(cid)): raise ChatError("Некорректный диалог.")
+    with db._connect() as con:
+        con.execute("BEGIN")
+        selected=_trial_entries(con,cid,secret)
+        patterns,large=_patterns(con,cid,secret)
+        groups={};outcomes=set()
+        for row in selected["entries"]:
+            if not row["singleSelection"]: continue
+            key=row["memoryId"],row["version"],row["model"]
+            g=groups.setdefault(key,dict(memoryId=key[0],version=key[1],model=key[2],label=row["text"],
+                                          before=_counts(),after=_counts(),sources=[],seenBefore=set(),checkedPrompts=set()))
+            after=g["after"];flag={"one_question_limit_met":1,"one_question_limit_exceeded":0}.get(row["formatCheck"],-1)
+            _observe_counts(after,flag,row["rating"],row["outcome"])
+            if row["outcome"]!="unknown" and row["feedbackId"] is not None:outcomes.add(row["feedbackId"])
+            if len(g["sources"])<4:
+                g["sources"].append({k:row[k] for k in ("conversationId","promptId","answerId","feedbackId")})
+            tid=row["conversationId"]
+            # Exact same user question, same thread and actual answer model.
+            # Do not use any earlier message containing an already selected note.
+            # Avoid cherry-picking by outcome: inspect the last 16 unselected rows
+            # before the first retained use, take at most 4 exact distinct pairs.
+            first=con.execute("""SELECT min(t.answer_id) FROM lesson_trials t JOIN messages a ON a.id=t.answer_id
+                WHERE t.note_id=? AND t.version=? AND a.model=? AND a.conversation_id=?""",(*key,tid)).fetchone()[0]
+            current=con.execute("SELECT content FROM messages WHERE id=?",(row["promptId"],)).fetchone()
+            if not current or not first or (tid,current[0]) in g["checkedPrompts"]: continue
+            g["checkedPrompts"].add((tid,current[0]))
+            prior=con.execute("""SELECT r.answer_id,r.form,r.rating,r.outcome,p.content,a.content,f.content
+                FROM reflection_turns r JOIN messages p ON p.id=r.prompt_id JOIN messages a ON a.id=r.answer_id
+                LEFT JOIN messages f ON f.id=r.feedback_id WHERE r.unselected=1 AND r.cid=? AND r.model=? AND r.answer_id<?
+                ORDER BY r.answer_id DESC LIMIT 16""",(tid,key[2],first))
+            matched=0
+            is_format=_lesson(con,key[0],key[1],secret)[1]==("question-count","one")
+            for aid,bform,rating,outcome,qp,qa,qf in prior:
+                if aid in g["seenBefore"] or qp!=current[0] or _private(qp,secret) or _private(qa,secret):continue
+                if qf is None or _private(qf,secret):rating,outcome="none","unknown"
+                g["seenBefore"].add(aid)
+                _observe_counts(g["before"],bform if is_format else -1,rating,outcome)
+                matched+=1
+                if matched>=4:break
+        for g in groups.values():
+            del g["seenBefore"],g["checkedPrompts"]
+            a=g["after"];g["review"]=a["exceeded"]>=2 or a["failure"]>=2
+            g["reason"]=("Дважды или чаще превышен явный лимит вопросов." if a["exceeded"]>=2 else
+                         "Получено не меньше двух явных сообщений о неудачном результате." if a["failure"]>=2 else "")
+        # Count only current, confirmed author entries from the same privacy gate
+        # as automatic retrieval. Branch labels are evidence counts, not XP.
+        condition=" AND e.cid=?" if cid else ""
+        records=con.execute("""SELECT e.detail,e.quote,e.prior_quote,n.text,c.title FROM experience_candidates e
+            JOIN memory_notes n ON n.id=e.memory_id AND n.version=e.note_version AND n.text=e.text AND n.source_id=e.cid
+            JOIN conversations c ON c.id=e.cid WHERE e.status='accepted' AND e.closed=0 AND e.superseded=0
+            AND (e.detail IN ('character','joke') OR e.kind='preference') AND """+_ACTIVE+condition+
+            " ORDER BY e.message_id DESC LIMIT 97",(cid,) if cid else ()).fetchall()
+        counts=dict(character=0,wisdom=len(outcomes),understanding=len(patterns),humor=0)
+        active=set()
+        for detail,quote,prior,value,title in records[:96]:
+            if _private(value,secret) or _private(title,secret):continue
+            slot=_slot(quote,prior)
+            if slot: active.add(slot)
+            if detail=="character":counts["character"]+=1
+            if detail=="joke" or (slot or ("",))[0]=="humor":counts["humor"]+=1
+        # A habit is active globally; selected-thread scope restricts the evidence
+        # on display, not which existing reviewed rule may already express it.
+        wanted={_slot(g["suggestion"]) for g in patterns}
+        if wanted-active:
+            for quote,value,title in con.execute("""SELECT e.quote,n.text,c.title FROM experience_candidates e
+                JOIN memory_notes n ON n.id=e.memory_id AND n.version=e.note_version AND n.text=e.text
+                JOIN conversations c ON c.id=e.cid AND n.source_id=c.id WHERE e.kind='preference'
+                AND e.status='accepted' AND e.superseded=0 AND e.closed=0 AND """+_ACTIVE+" LIMIT 512"):
+                if not _private(value,secret) and not _private(title,secret):
+                    active.add(_slot(quote))
+        for group in patterns:
+            if _slot(group["suggestion"]) in active:
+                group["state"]="review"
+        scoped=" WHERE cid=?" if cid else ""
+        scanned=con.execute("SELECT count(*) FROM reflection_turns"+scoped,(cid,) if cid else ()).fetchone()[0]
+        return dict(patterns=patterns,trials=list(groups.values()),branches=counts,scanned=scanned,
+                    limited=large or selected["more"] or len(records)>96 or scanned>=512)

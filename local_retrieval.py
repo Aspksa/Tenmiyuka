@@ -132,9 +132,13 @@ def index_pair(con,cid,uid,aid,text,answer,*,secret=None):
         # A plain continuation in an already established fictional thread still
         # is not evidence that the scene happened in the physical world.
         from scene_continuity import has_active_scene
+        from scene_checkpoints import locally_fictional
+        from dialogue_context import scene_intent
         h=con.execute("""SELECT role,content FROM messages WHERE conversation_id=? AND id<?
                          ORDER BY id DESC LIMIT 10""",(cid,uid)).fetchall()
-        fictional=has_active_scene([{"role":r,"content":c} for r,c in reversed(h)]) and not re.search(
+        history=[{"role":r,"content":c} for r,c in reversed(h)]
+        current=history+[{"role":"user","content":text},{"role":"assistant","content":answer}]
+        fictional=(locally_fictional(con,cid,uid,aid,text) or has_active_scene(current) or has_active_scene(history)) and scene_intent(text,history)!="stop" and not re.search(
             r"^(?:вне (?:сцены|роли)|в реальной жизни|в реальности|без отыгрыша)\b",text,re.I)
     terms=set(_terms(text)) | set(_terms(answer))
     keys={term_key(w) for w in terms if len(w)>=3 and w not in _GENERIC}
