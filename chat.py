@@ -24,6 +24,7 @@ from lesson_review import trial_view, evolution_view
 from persistent_vectors import status as vector_status, build_step as vector_build_step
 from experience import Experience
 from conversation_recall import Recall
+from local_retrieval import model_history
 
 FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py", "scene_checkpoints.py", "semantic_embeddings.py", "memory_graph.py", "persistent_vectors.py", "memory_ledger.py", "scene_threads.py", "lesson_review.py", "web/index.html",
          "web/chat.js", "web/style.css", "Tenmiyuka.bat", "bootstrap/launch.ps1",
@@ -103,8 +104,9 @@ class Chat:
             self.keys.save(key, remember)
         self.models = models
         saved = self.db.get_setting("cloud.model")
-        selected = next((m["id"] for m in models if m["id"] == saved), models[0]["id"])
-        return {"models": models, "selected": selected, "key": self.keys.mode()}
+        missing = bool(saved and not any(m["id"] == saved for m in models))
+        selected = ("" if missing else saved or next((m["id"] for m in models if m["billable"] is False), models[0]["id"]))
+        return {"models": models, "selected": selected, "key": self.keys.mode(), "modelMissing": missing}
 
     @staticmethod
     def request_id(body):
@@ -239,7 +241,7 @@ class Chat:
             if route == "history-search":
                 return self.recall.search_history(body.get("query", ""), secret=secret)
             query = body.get("text", "")
-            result = self.recall.preview(query, cid, body.get("offsetMinutes", 0), secret)
+            result = self.recall.preview(query, cid, body.get("offsetMinutes", 0), secret,model=body.get("model"))
             if cid:
                 point = self.checkpoints.preview(cid,text=query).get("checkpoint")
                 if point:
@@ -320,7 +322,15 @@ class Chat:
         if key in context:
             raise ChatError("В выбранных файлах обнаружен текущий ключ. Уберите их из запроса.")
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-        history = self.db.messages(cid, limit=20) if cid else []
+        visible_history = self.db.messages(cid, limit=20) if cid else []
+        history = model_history(visible_history,model)
+        if visible_history and not history:
+            # The first turn after explicit model change retains the stable
+            # persona, not the old private messages or guessed continuity.
+            messages[0]["content"] += ("\n\nЭта реплика открывает новую цепочку модели в той же личности Тэнмиюки. "
+                "Предыдущий диалог остался на ПК и в этот запрос не включён автоматически. "
+                "Если короткая отсылка не ясна, опирайся только на явно приложенный контекст или коротко уточни тему. "
+                "Не изображай воспоминание, которого в запросе нет.")
         size = 0
         start = len(history)
         while start >= 2:
@@ -338,6 +348,10 @@ class Chat:
         messages.extend({"role": m["role"], "content": m["content"]} for m in history[start:])
         prompt = f"Материалы проекта:\n{context}\n\nВопрос пользователя:\n{text}" if context else text
         messages.append({"role": "user", "content": prompt})
+        # A first explicitly sent model becomes the durable selection, too.
+        # Never silently select another model after its catalogue entry disappears.
+        if self.db.get_setting("cloud.model") != model:
+            self.db.set_setting("cloud.model", model)
         if rid is not None and not self.db.reserve_request(rid, fingerprint, self.owner):
             # Another tab/process may have won the race after the initial read.
             return self.previous_result(rid, fingerprint)

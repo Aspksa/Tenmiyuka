@@ -81,6 +81,16 @@ def _canonical_identity():
     return (f"Я {NAME}, великая тридцатихвостая королева-лисица. "
             "Гордая, хитрая и преданная тебе, хозяин.")
 
+def _fresh_fallback(question,history,first,second):
+    # Variation only for a locally repaired response. A genuine model reply
+    # (especially a decline) is never rephrased simply for being familiar.
+    if (len(history)>=2 and history[-2].get("role")=="user" and history[-1].get("role")=="assistant"
+            and isinstance(history[-2].get("content"),str) and len(history[-2]["content"])<=160
+            and _norm(history[-2]["content"])==_norm(question) and history[-1].get("content")==first):
+        return second
+    return first
+
+
 def review_reply(question: str, answer: str, history=()) -> str:
     """Return original answer unless a narrow, verified persona mismatch applies."""
     if not isinstance(question, str) or not isinstance(answer, str) or len(question) > 160:
@@ -122,7 +132,8 @@ def review_reply(question: str, answer: str, history=()) -> str:
         a=re.sub(r'«[^«»]*»|"[^"\n]*"|“[^“”]*”', " ", a)
     if _IDENTITY.fullmatch(q):
         if not _SELF_NAME.search(a) or not _RIGHT_TAILS.search(a) or _BOILER.search(a) or _FORMAL.search(a) or re.search(r"(?:я|я тэнмиюка|я тэнмиюка,|я тэнмиюка —)\s+(?:великая |гордая )?"+_WRONG_TITLE.pattern,a) or any(int(m["n"]) != TAILS for m in _OTHER_TAILS.finditer(a)):
-            return _canonical_identity()
+            return _fresh_fallback(question,history,_canonical_identity(),
+                f"Меня зовут {NAME}, хозяин. Я тридцатихвостая королева-лисица.")
         return answer
     if _TAILS.fullmatch(q):
         if not _RIGHT_TAILS.search(a) or _BOILER.search(a) or _FORMAL.search(a) or any(int(m["n"]) != TAILS for m in _OTHER_TAILS.finditer(a)):
@@ -140,6 +151,8 @@ def review_reply(question: str, answer: str, history=()) -> str:
             (_DANCE, "*Улыбаюсь и протягиваю ладонь.* С удовольствием, хозяин."),
         ):
             if pattern.fullmatch(cue):
+                if pattern is _HAND:
+                    return _fresh_fallback(question,history,response,"*Раскрываю ладонь и протягиваю тебе руку.*")
                 return response
     # Restrict numeric correction to a direct question specifically about
     # her own tail count / identity above. Other numbers can belong to a

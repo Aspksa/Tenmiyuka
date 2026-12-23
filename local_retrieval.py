@@ -194,3 +194,59 @@ def repair_pending(con):
     for row in jobs:
         index_pair(con,*row)
         con.execute("DELETE FROM history_index_repairs WHERE answer_id=?", (row[2],))
+
+# A provider model ID, not a local persona. Identical IDs can resume only a
+# contiguous run, not old turns from before an intervening model or bad pair.
+def model_history(rows, model):
+    if not isinstance(model,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,150}",model):
+        return []
+    if not isinstance(rows,(list,tuple)):
+        return []
+    i=len(rows)
+    while i>=2:
+        u,a=rows[i-2:i]
+        if (not all(isinstance(m,dict) and m.get("model")==model and
+                    isinstance(m.get("content"),str) and m["content"].strip() for m in (u,a))
+                or u.get("role")!="user" or a.get("role")!="assistant"):
+            break
+        i-=2
+    return list(rows[i:])
+
+
+# Conservative *prospective trial* matching, not general semantic similarity.
+# Compare the actual past task, not the wording of the lesson or old answer.
+# Preserve project names/numbers; ambiguous comparisons, negations, hypotheticals
+# and multi-condition requests abstain. A bare greeting is never a situation.
+_CASE_TERMS=(
+    (r"\b(?:не (?:уда[её]тся|получается) запустить|не запуска(?:ется|ются)|не стартует)\b","launch_failure"),
+    (r"\b(?:проек(?:т|та|том|те|ты)|приложени(?:е|я|ем|и)|программ(?:а|у|е|ой|ы))\b","program"),
+    (r"\b(?:журнал(?:а|ом|е)?|лог(?:а|ом|е)?)\b","log"),
+    (r"\b(?:ошибк(?:а|у|и|ой|е)|сбо[йяеи])\b","error"),
+    (r"\b(?:сверить|сверка|сверить заново|сверять)\b","reconcile"),
+    (r"\b(?:топлив[оае]|горючее|гсм)\b","fuel"),
+    (r"\b(?:расход(?:а|ом|е)?|расхождени(?:е|я|и))\b","consumption"),
+)
+_CASE_SKIP=set("как что мне нам почему снова опять сейчас пожалуйста помоги подскажи проверить делать сделать при в на для по с из о об у и я мой моя мою мои моей".split())
+
+
+def situation_key(text):
+    """Small exact signature for a current and a trial prompt, ephemeral only."""
+    if not isinstance(text,str) or not 4<=len(text)<=300 or _private(text,None) or fiction_text(text):
+        return None
+    s=" ".join(unicodedata.normalize("NFKC",text).casefold().replace("ё","е").split()).rstrip(".?!")
+    if not re.fullmatch(r"[a-zа-я0-9 .?_-]+",s) or re.search(
+            r"(?:[!?;]|\.\s|\b(?:если|например|пример|цитата|вместо|или|кроме|героиня|королева|сцена|сцене|представь)\b)",s):
+        return None
+    for pattern,label in _CASE_TERMS:
+        s=re.sub(pattern,label,s)
+    if re.search(r"\b(?:не|нет|без|бы)\b",s):
+        return None
+    tokens=tuple(t for t in re.findall(r"[a-zа-я0-9_]+(?:[.-][a-zа-я0-9_]+)*",s) if t not in _CASE_SKIP)
+    labels={label for _,label in _CASE_TERMS}
+    if not (2<=len(tokens)<=12 and len(set(tokens))>=2 and any(t in labels for t in tokens)):
+        return None
+    # A launch failure has just one subject. For other tasks preserve order:
+    # copying project A into B is not copying B into A.
+    if len(tokens)<=3 and {"launch_failure","program"}<=set(tokens):
+        return ("launch_failure","program",*(t for t in tokens if t not in {"launch_failure","program"}))
+    return tokens

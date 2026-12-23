@@ -64,6 +64,13 @@ _HINTS = {
     "dignity": "Просят уверенную манеру королевы: выбери точное слово и скажи прямо. Достоинство слышно в суждении, а не в титулах и приказах.",
     "grounded_topic": "В ближайшей реплике сам хозяин назвал незакрытый выбор. Разрешено предложить один конкретный ход по нему, но не решать за него, не выдавать догадку за общую историю и не уводить к другой теме.",
     "quiet_topic": "В доступной предыдущей реплике нет явного незакрытого выбора или хозяин сменил тему. Если предлагаешь тему, назови её новой, не выдавай за обещанное продолжение.",
+    "single_topic": "В последней реплике был ровно один прямой вопрос о теме для беседы. Короткий ответ относится к этой теме: перейди к содержанию. Он не разрешает внешнее действие или новый жест в сцене.",
+    "switch": "Собеседник явно сменил тему. Отвечай на новую часть запроса, не тащи следом сцену, прежний спор или прежнее предложение.",
+    "position_review": "Собеседник заметил возможное противоречие. Проверь доступные слова: не придумывай прежнее мнение или причины перемены, а если сравнивать не с чем, уточни спорный тезис.",
+    "opposite_positions": "В двух видимых ответах на один и тот же вопрос Тэнмиюка прямо предпочла противоположные варианты. Назови расхождение, проверь, менялась ли исходная информация. Если причины не видно, не выдумывай её и не подменяй проверку уверенностью.",
+    "missing_thesis": "Просят возражение, но в этой и ближайшей реплике нет ясно названного тезиса. Не придумывай, с чем якобы спорит хозяин; если без этого нельзя ответить, попроси сам тезис.",
+    "specific_objection": "Просят возразить конкретному высказанному тезису. Сначала передай его без искажения, затем приведи один проверяемый довод или компромисс. Не приписывай человеку иных целей и не ищи разногласие там, где оснований нет.",
+    "no_offer_loop": "Недавние ответы заканчивались одинаковым предложением продолжить. Если вопрос уже закрыт, остановись на содержательной мысли: не заменяй дежурный вопрос другим.",
     "long_voice": "Для развёрнутого ответа держи один внятный взгляд на предмет. Пусть в каждом абзаце появится новое наблюдение или довод; не начинай абзацы заново с титула, согласия или обращения.",
     "no_vocative": "В этом ответе обойдись без повторного обращения: тепло передай вниманием к словам.",
     "plain_style": "Просят говорить проще: перейди сразу к сути и не объясняй перестройку стиля.",
@@ -110,6 +117,68 @@ def _plain(text):
     if not isinstance(text, str) or len(text) > 4000:
         return ""  # Don't guess from a cut-off quote or an excerpt missing its ending.
     return " ".join(_LITERALS.sub(" ", text).casefold().replace("ё", "е").split()).strip(" .,!?:;…—–*")
+
+
+# A small recognition vocabulary, NOT a spelling corrector. Only the complete
+# unquoted utterance is eligible: code, names, document excerpts, negations,
+# unknown variants and original bytes never get rewritten. Used for routing only.
+_SPOKEN = (
+    (re.compile(r"(?:(?:ну|слушай|так)[, ]+){0,2}(?:(?:(?:а|и) )?(?:че|чо|что) (?:там )?(?:далше|дальше)(?:-то)?|и че потом)"), "что дальше"),
+    (re.compile(r"(?:(?:ну|ладно|ага)[, ]+)?(?:продалжи|продолжай-ка|продолжай дальше|давай продолжай)"), "продолжай"),
+    (re.compile(r"(?:(?:ну|слушай)[, ]+)?(?:че думаеш[ь]?|чо думаешь|как думаеш|ты как щитаешь)"), "ты как думаешь"),
+    (re.compile(r"(?:(?:слушай|плиз)[, ]+)?(?:обьясни|объясни|обясни) (?:попроще|по простому|простыми словами)"), "объясни попроще"),
+    (re.compile(r"(?:ну[, ]+)?(?:агась|ага[, ]+давай|угу[, ]+давай|да[, ]+расскажи|ну да[, ]+расскажи)"), "да"),
+    (re.compile(r"(?:погодь|погоди-ка|падажди|падожди)"), "подожди"),
+)
+_SWITCH = re.compile(r"^(?:(?:ладно|слушай|так|ну)[, ]+){0,2}(?P<switch>кстати[, ]+(?:другой вопрос|о другом)|(?:давай|теперь|а теперь) (?:о другом|про другое|по делу)|(?:щас|сейчас) (?:по делу|о другом)|другая тема|(?:у меня )?другой вопрос)(?:$|\s*[:,;.!—–-]\s*(?P<next>.+)$)")
+_TOPIC_OFFER = re.compile(r"(?:хочешь[, ]+(?:поговорим|поболтаем|расскажу)|хочешь (?:поговорить|поболтать|послушать)|(?:поговорим|поболтаем|рассказать тебе)) (?:про |о |об )?[а-я][а-я -]{1,60}\?", re.I)
+_STANCE_QUERY = re.compile(r"(?:но |подожди[, ]+)?(?:ты (?:же )?(?:раньше |только что )?(?:говорила|сказала) (?:наоборот|обратное)|ты (?:сейчас )?противоречишь (?:сама )?себе|разве ты не говорила (?:иначе|наоборот))(?:[, ]+почему)?")
+_POSITION = re.compile(r"(?:я бы выбрала|я (?:выбираю|предпочитаю)) ([а-я-]+(?: [а-я-]+){0,2}), а не ([а-я-]+(?: [а-я-]+){0,2})(?:, потому что [^?!\n.]{1,160})?[.!]?",re.I)
+_COUNTER = re.compile(r"(?:я (?:думаю|считаю)[, ]+[^.!?\n]{4,180}[.!;]\s*)?(?:возрази (?:мне )?по существу|приведи (?:один )?контраргумент|с чем (?:именно )?ты не согласна)")
+_OFFER_END = re.compile(r"(?:^|[.!?\n]\s*)(?:если хочешь[, ]+(?:я )?могу|хочешь[, ]+(?:я )?(?:расскажу|покажу|продолжу|подберу|приведу))\b[^.!?\n]{0,100}[?.!]?\s*$",re.I)
+
+
+def _user_cue(text):
+    t=_plain(text)
+    if not isinstance(text,str) or len(text)>80 or _LITERALS.search(text) or not re.fullmatch(r"[а-яёА-ЯЁ ,;!?….-]+",text):
+        return t
+    return next((value for pattern,value in _SPOKEN if pattern.fullmatch(t)),t)
+
+
+def _multiple_choices(raw):
+    if not isinstance(raw,str) or len(raw)>4000:
+        return True
+    outside=_LITERALS.sub(" ",raw)
+    return bool(re.search(r"\b(?:или|либо)\b",outside,re.I) or
+                len(re.findall(r"[?？]+",outside))>=2 or
+                len(re.findall(r"(?:^|\n|[; ]+)(?:[1-9][.)]|[-•])\s+",outside))>=2)
+
+
+def _sole_topic(raw):
+    return (isinstance(raw,str) and not _multiple_choices(raw) and not _LITERALS.search(raw)
+            and not re.search(r"\b(?:и|затем|потом|если|либо|сначала|не)\b",raw,re.I)
+            and bool(_TOPIC_OFFER.fullmatch(raw.strip().casefold().replace("ё","е"))))
+
+
+def _position_hint(pairs):
+    if len(pairs)<2:
+        return "position_review"
+    # Same complete prior question in two adjacent turns, reciprocal pair of
+    # concrete alternatives stated by this speaker. Never infer contradiction
+    # from two different contexts or two isolated, possibly quoted adjectives.
+    (q1,a1),(q2,a2)=pairs[:2]
+    items=(q1,q2,a1,a2)
+    if not all(isinstance(v,str) and 0<len(v)<=320 and not _LITERALS.search(v) for v in items):
+        return "position_review"
+    if _plain(q1)!=_plain(q2) or not _plain(q1):
+        return "position_review"
+    one,two=(_POSITION.fullmatch(v.strip().casefold().replace("ё","е")) for v in (a1,a2))
+    # A repeated "что выбрать?" alone does not establish a common subject.
+    if one and two and one[1]!=one[2] and (one[1],one[2])==(two[2],two[1]) and (
+            all(re.search(r"(?<!\w)"+re.escape(v)+r"(?!\w)", _plain(q1)) for v in (one[1],one[2]))
+            or re.search(r"\bдля (?:[а-я-]+ ){0,2}(?:обложки|заголовка|книги|чата|сцены)\b",_plain(q1))):
+        return "opposite_positions"
+    return "position_review"
 
 
 # Current-turn-only cues. These are not persistent attitudes or diagnoses.
@@ -234,6 +303,8 @@ def _mode(t):
     if re.fullmatch(r"(?:а )?(?:задай(?: мне)? (?:один |еще один )?(?:глубокий вопрос|вопрос поглубже)|"
                     r"спроси (?:меня )?о чем-нибудь важном)", t):
         return "question"
+    if _SWITCH.fullmatch(t):
+        return "switch"
     if _WORK.search(t):
         return "work"
     if re.fullmatch(r"(?:какой вопрос (?:мы )?оставили открытым|к какой теме мы хотели вернуться|что мы пока не решили)",t):
@@ -255,6 +326,10 @@ def _mode(t):
     if re.search(r"\b(?:не надо|не нужно|не просил|не просила|не хочу)\b", t):
         return ""
     social_text = re.sub(r"[,;] (?:ответь |расскажи )?(?:подробно|подробнее|развернуто|кратко|коротко)$", "", t)
+    if _STANCE_QUERY.fullmatch(social_text):
+        return "position_review"
+    if _COUNTER.fullmatch(social_text) and social_text!="возрази мне по существу":
+        return "specific_objection"
     if social := _social_mode(social_text):
         return social
     if re.search(r"\b(?:скажи (?:мне )?что-нибудь теплое|поговори со мной (?:тепло|нежно)|поддержи меня|просто побудь рядом)\b", t):
@@ -323,16 +398,18 @@ def _opener(text):
 def _follow_context(pairs):
     """Only explicit continuations bridge turns; a stop or a new subject ends the chain."""
     for user, reply in pairs:
-        answer, prior = _plain(reply), _plain(user)
+        answer, prior = _plain(reply), _user_cue(user)
         if not prior or _daily_mode(prior) in {"rest", "bye"}:
             return "", ""
-        if not answer or re.search(r"\b(?:или|либо)\b", answer):
+        if not answer or _multiple_choices(reply):
             return "unclear", ""
         if _FOLLOW.fullmatch(prior):
             continue
         mode = _mode(prior)
         if mode == "pause":
             return "", ""
+        if mode == "switch":
+            return "continue", ""
         if mode in {"check_error", "dry_wit"}:
             mode = "continue"  # Don't repeat a correction or assume an ongoing invitation.
         if mode == "listen" and not _EXPLICIT_LISTEN.search(prior):
@@ -355,12 +432,12 @@ def scene_intent(text, history=()):
     A bare yes after a choice and the model's own roleplay cannot establish a scene.
     A new unrelated topic ends the chain; stop or reality overrides even an invitation.
     """
-    t = _plain(text)
+    t = _user_cue(text)
     if not t:
         return ""
     def turn(t):
         mode = _mode(t)
-        if _BOUNDARY.search(t) or mode in {"work", "reality", "pause"} or _daily_mode(t) in {"rest", "bye"}:
+        if _BOUNDARY.search(t) or mode in {"work", "reality", "pause", "switch"} or _daily_mode(t) in {"rest", "bye"}:
             return "stop"
         return "start" if mode == "scene" else ""
     current = turn(t)
@@ -377,8 +454,8 @@ def scene_intent(text, history=()):
     if not _scene_follow(t):
         return ""
     for user, reply in _recent_pairs(history):
-        answer, prior = _plain(reply), _plain(user)
-        if not answer or not prior or re.search(r"\b(?:или|либо)\b", answer):
+        answer, prior = _plain(reply), _user_cue(user)
+        if not answer or not prior or _multiple_choices(reply) or (_sole_topic(reply) and t in {"да","давай"}):
             return ""
         # A declined gesture does not silently become accepted on «дальше».
         if re.search(r"\b(?:не хочу|не буду|не согласна|остановимся|не сейчас)\b", answer):
@@ -481,7 +558,7 @@ def _prior_delivery(pairs):
 
 def context_hint(text, history=(), *, daypart=None, resumed=False):
     """Fixed optional delivery hints for this reply, never memories or user-supplied text."""
-    t = _plain(text)
+    t = _user_cue(text)
     if not t or t in {"ну", "м", "мм", "угу", "хм", "эм"}:
         return ""
     pairs = list(_recent_pairs(history))
@@ -525,7 +602,31 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
             and _PRAISE.fullmatch(t) and _SETBACK.fullmatch(_plain(pairs[0][0]))
             and re.fullmatch(r"(?:поняла|досадно|обидно|жаль|неприятно|сочувствую|да, неприятно)", _plain(pairs[0][1]))):
         mode = "possible_irony"
+    switch=_SWITCH.fullmatch(t)
+    if switch:
+        new=switch["next"] or ""
+        # A new scene needs a fresh explicit invitation. A change of subject is
+        # never a reason to append previous locations, intimacy or the old tone.
+        mode=_daily_mode(new) or _mode(new)
+        if mode in {"scene","switch"}:mode=""
+        if not mode and "по делу" in switch["switch"]:mode="work"
+    if mode=="position_review" and not resumed:
+        mode=_position_hint(pairs)
+    if mode=="specific_objection":
+        prior=_user_cue(pairs[0][0]) if pairs and not resumed else ""
+        if not (re.match(r"^я (?:думаю|считаю)[, ]+.{4}",t) or
+                (prior and not _LITERALS.search(pairs[0][0]) and re.fullmatch(r"я (?:думаю|считаю)[, ]+[^.!?;]{4,180}",prior))):
+            mode="missing_thesis"
+    if t in {"да","давай"} and not resumed and pairs and not _LITERALS.search(text):
+        previous=pairs[0][1]
+        if _sole_topic(previous):
+            mode="single_topic"
+        elif (isinstance(previous,str) and not _LITERALS.search(previous) and
+              re.fullmatch(r"(?:как(?:ой|ая|ое|ую|ие)|котор[а-я]+|где|когда|сколько|что именно|о чем|про что) [^?!]{1,140}[?？]",previous.strip().casefold())):
+            mode="unclear"
     hints = [value for value in (mode, length) if value]
+    if switch: hints.append("switch")
+    if t=="объясни попроще": hints.append("plain_style")
     if mode == "check_error" and not resumed and pairs:
         correction = _CORRECTION.fullmatch(t)
         if (correction and correction[1] != correction[2] and isinstance(pairs[0][1], str)
@@ -595,6 +696,10 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
         # Extend only delivery-pattern counts, never subject, intent or permission.
         # An intermittent catchphrase must recur three times, not merely twice.
         prior_replies = [reply for _, reply in _recent_pairs(history, 8)] if not resumed else [p[1] for p in pairs[:2]]
+        if (mode in {"talk","chat","affection","opinion","listen","warm","good_news","bad_news"}
+                and not resumed and all(isinstance(r,str) and len(r)<=1600 and not _LITERALS.search(r)
+                    and _OFFER_END.search(r) for r in prior_replies[:2])):
+            hints.append("no_offer_loop")
         if first and (first == _opener(pairs[1][1]) or sum(_opener(r) == first for r in prior_replies) >= 3):
             hints.append("variety")
         elif "no_vocative" not in hints and (all(_VOCATIVE.search(_plain(reply)) for _, reply in pairs[:2]) or

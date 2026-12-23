@@ -192,15 +192,72 @@ def _semantic_allowed(root,query,secret):
 _NOTE_SEARCH = re.compile(r"^(?:(?:вспомни|напомни)[:, ]+(?:мне )?(?:(?:про|о|об) )?|(?:найди|поищи) в памяти[:, ]+(?:про )?)(.+)$",re.I)
 
 
-def _notes(con, text, secret,root=None):
+def _situated_lesson(con, text, model, secret):
+    """Max one exact, confirmed note; no earlier trial text is returned.
+
+    Newest reported result for that specific version/model/situation wins;
+    a later failure suppresses the older success. Generic praise, multi-note
+    trials and revoked or stale sources are not attributable.
+    """
+    from local_retrieval import situation_key
+    if not isinstance(model,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,150}",model):
+        return None
+    current=situation_key(text)
+    if not current:
+        return None
+    rows=con.execute("""SELECT n.id,n.version,n.kind,n.text,n.source_id,c.title,n.updated_utc,
+                 t.outcome,p.content,a.content,f.content
+        FROM lesson_trials t JOIN messages a ON a.id=t.answer_id AND a.role='assistant' AND a.model=?
+        JOIN messages p ON p.id=t.prompt_id AND p.role='user' AND p.model=a.model AND p.conversation_id=a.conversation_id
+        JOIN messages f ON f.id=t.feedback_id AND f.role='user' AND f.conversation_id=a.conversation_id
+        JOIN memory_notes n ON n.id=t.note_id AND n.version=t.version
+        LEFT JOIN conversations c ON c.id=n.source_id
+        WHERE t.single_ref=1 AND t.outcome IN ('reported_success','reported_failure') AND """
+        +persistent._ACTIVE+""" ORDER BY t.feedback_id DESC,t.note_id LIMIT 64""",(model,))
+    checked=set()
+    for row in rows:
+        ident,version=row[:2]
+        if (ident,version) in checked or situation_key(row[8])!=current:
+            continue
+        checked.add((ident,version))
+        if row[7]!="reported_success" or any(_private(x,secret) for x in (row[3],row[5] or "",*row[8:])):
+            continue
+        return dict(memoryId=ident,version=version,kind=row[2],text=row[3],
+                    matchType="reported_result",matchReason="В похожем вопросе с этой моделью вы отметили, что совет помог.")
+    return None
+
+
+def _notes(con, text, secret,root=None,model=None):
     wanted,threshold=words_for(text)
     if not wanted: return []
     slots=",".join("(?,?,?)" for _ in wanted)
+    personal_search=_NOTE_SEARCH.fullmatch(text.strip().rstrip(".?!"))
+    # Don't let an untested lesson crowd out an ordinary relevant fact.
+    scope=""
+    scope_args=()
+    if not personal_search:
+        # Keep the older, independently verified source: a real advice reply
+        # and the author's explicit positive report, reviewed into memory.
+        # This is not a successful *trial* or a claim that the note caused it.
+        # The no-model local API can still browse this evidence; with an exact
+        # selected model the real advice must have come from that model.
+        target=model if isinstance(model,str) else (None if model is None else "")
+        scope=""" AND (n.kind<>'lesson' OR EXISTS (
+            SELECT 1 FROM experience_candidates e JOIN messages a
+              ON a.id=e.prior_id AND a.role='assistant' AND a.conversation_id=e.cid AND a.content=e.prior_quote
+            WHERE e.memory_id=n.id AND e.note_version=n.version AND e.status='accepted' AND e.superseded=0
+              AND e.kind='feedback' AND e.detail='success' AND e.cid=n.source_id AND e.text=n.text
+              AND (? IS NULL OR a.model=?)))
+            AND NOT EXISTS (SELECT 1 FROM lesson_trials t JOIN messages a ON a.id=t.answer_id
+              JOIN messages f ON f.id=t.feedback_id AND f.conversation_id=a.conversation_id AND f.role='user'
+              WHERE t.note_id=n.id AND t.version=n.version AND t.single_ref=1 AND t.outcome='reported_failure'
+                AND (? IS NULL OR a.model=?)) """
+        scope_args=(target,target,target,target)
     rows=con.execute(f"WITH wanted(word,ord,literal) AS (VALUES {slots}) "+NOTES+"""
         JOIN memory_words w ON w.note_id=n.id JOIN wanted k ON k.word=w.word
-        WHERE """+persistent._ACTIVE+""" GROUP BY n.id HAVING count(DISTINCT k.ord)>=?
+        WHERE """+persistent._ACTIVE+scope+""" GROUP BY n.id HAVING count(DISTINCT k.ord)>=?
         ORDER BY count(DISTINCT k.ord) DESC,count(DISTINCT CASE WHEN k.literal=1 THEN k.ord END) DESC,
-        n.updated_utc DESC,n.id LIMIT 24""", (*[v for record in wanted for v in record],threshold))
+        n.updated_utc DESC,n.id LIMIT 24""", (*[v for record in wanted for v in record],*scope_args,threshold))
     found = []
     for row in rows:
         item = _entry(row)
@@ -210,7 +267,7 @@ def _notes(con, text, secret,root=None):
             found.append(item)
             if len(found)==3:
                 break
-    request=_NOTE_SEARCH.fullmatch(text.strip().rstrip(".?!"))
+    request=personal_search
     if request and len(found)<3:
         found.extend(_semantic_notes(con,request[1],secret,root,{r["memoryId"] for r in found},3-len(found)))
     return found
@@ -411,7 +468,7 @@ class Recall:
     def __init__(self, database):
         self.db = database
 
-    def preview(self, text, cid="", offsetMinutes=0, secret=None):
+    def preview(self, text, cid="", offsetMinutes=0, secret=None, *, model=None):
         _cid(cid)
         if (not isinstance(text,str) or len(text)>12000 or type(offsetMinutes) is not int
                 or not -840 <= offsetMinutes <= 840):
@@ -438,7 +495,12 @@ class Recall:
                 result["turns"],_ = _find_pairs(con,archive,cid,zone,secret,False,self.db.path.parent.parent)
                 return result
             if not cue:
-                result["memories"] = _notes(con,text,secret,self.db.path.parent.parent)
+                ordinary=_notes(con,text,secret,self.db.path.parent.parent,model)
+                explicit=bool(_NOTE_SEARCH.fullmatch(text.strip().rstrip(".?!")))
+                suggestion=None if explicit else _situated_lesson(con,text,model,secret)
+                if suggestion:
+                    ordinary=[suggestion]+[r for r in ordinary if r["memoryId"]!=suggestion["memoryId"]]
+                result["memories"]=ordinary[:3]
                 return result
             args = [cid]
             sql = _PAIR + " AND a.conversation_id<>?"

@@ -72,7 +72,7 @@ async function smoke(browser,width){
     assert.deepEqual(await dialog.locator('pre').allTextContents(),[note.text,turn.text]);
     assert.equal(await dialog.locator('img').count(),0);
     assert(await dialog.evaluate(el=>el.scrollWidth===el.clientWidth));
-    assert.deepEqual(lookups[0],{text:'Что мы решили раньше?',id:'now',offsetMinutes:eastMinutes});
+    assert.deepEqual(lookups[0],{text:'Что мы решили раньше?',id:'now',offsetMinutes:eastMinutes,model:'fake/model'});
     await dialog.getByRole('button',{name:'Отмена',exact:true}).click();
     assert.equal(await input.inputValue(),'Что мы решили раньше?');assert.equal(sends.length,0);
     await clickSend();await dialog.getByRole('button',{name:'Отправить',exact:true}).click();

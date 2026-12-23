@@ -74,6 +74,7 @@ function setup() {
   panel(true);
   $('side').scrollTop = 0;
   if (!$('keys').hidden) $('key').focus();
+  else if (connected && !selected) $('models').focus();
   else $('refresh').focus();
 }
 function controls() {
@@ -82,7 +83,7 @@ function controls() {
   $('connect').disabled = busy || blocked() || !$('key').value.trim();
   $('key').disabled = busy || blocked();
   $('remember').disabled = busy || blocked() || !state.windows;
-  $('models').disabled = busy || !ready;
+  $('models').disabled = busy || blocked() || !connected;
   $('refresh').disabled = busy || blocked() || !hasKey;
   $('streamOption').hidden = state?.streaming!==true;
   $('streamAnswer').disabled = busy || blocked() || state?.streaming!==true;
@@ -96,20 +97,20 @@ function controls() {
   $('activeModel').textContent = ready ? selected.split('/').pop() : '';
   $('attached').textContent = files().length ? 'Файлов ' + files().length : 'Файлы';
   $('setup').hidden = Boolean(ready || blocked());
-  $('setup').textContent = hasKey ? 'Настроить Cloud.ru' : 'Подключить Cloud.ru';
+  $('setup').textContent = connected && !selected ? 'Выбрать модель' : hasKey ? 'Настроить Cloud.ru' : 'Подключить Cloud.ru';
   $('hint').textContent = !state ? 'Запуск приложения…' : state.safe ? 'Резервный режим. История доступна для чтения.' :
     state.offline ? 'Офлайн-режим. Для чата перезапустите без -Offline.' :
-    ready ? 'Задайте вопрос или выберите файлы проекта.' : 'Подключите Cloud.ru, чтобы начать диалог.';
+    ready ? 'Задайте вопрос или выберите файлы проекта.' : connected ? 'Выберите модель в настройках, чтобы продолжить.' : 'Подключите Cloud.ru, чтобы начать диалог.';
   $('recoveryBar').hidden = !draft?.requestId;
   $('checkResult').disabled = $('releaseRequest').disabled = busy || !draft?.requestId;
   $('releaseRequest').hidden = state?.safe || !['unknown','not_found','deleted'].includes(recoveryState);
   const info = models.find(m => m.id === selected);
   $('billing').textContent = ready ? (info?.billable === false ? 'По данным каталога модель бесплатная.' :
-    'Cloud.ru может списать средства за генерацию ответа.') : 'Модели загрузятся после подключения.';
+    'Cloud.ru может списать средства за генерацию ответа.') : connected ? 'Модель не выбрана. Запрос не будет отправлен.' : 'Модели загрузятся после подключения.';
   $('connection').classList.toggle('ok', Boolean(ready));
   $('connection').textContent = state?.safe ? 'Только чтение' : state?.offline ? 'Офлайн' :
     loading ? 'Загрузка моделей…' : ready ? 'Подключено · моделей ' + models.length :
-    hasKey ? 'Ключ есть, каталог недоступен' : 'Нет подключения';
+    connected ? 'Каталог загружен · выберите модель' : hasKey ? 'Ключ есть, каталог недоступен' : 'Нет подключения';
 }
 function keyView() {
   const saved = state.key !== 'none';
@@ -142,11 +143,14 @@ async function run(fn, target = 'notice') {
 }
 function catalog(data) {
   models = data.models;
-  selected = data.selected;
+  selected = models.some(m=>m.id===data.selected) ? data.selected : '';
   state.key = data.key;
-  connected = Boolean(selected);
+  connected = models.length>0;
   $('models').replaceChildren(...models.map(m => new Option(m.id, m.id)));
-  if (!models.length) $('models').add(new Option('Нет доступных моделей',''));
+  if (!selected) {
+    const prompt=new Option(connected?'Выберите модель':'Нет доступных моделей','');
+    prompt.disabled=true; $('models').prepend(prompt);
+  }
   $('models').value = selected;
   keyView();
 }
@@ -168,7 +172,7 @@ $('keys').onsubmit = event => {
     permission = '';
     catalog(data);
     note();
-    if(mobile()) panel(false);
+    if(mobile() && selected) panel(false);
   }, 'cloudError');
 };
 $('replace').onclick = () => {
@@ -189,7 +193,10 @@ $('forget').onclick = () => {
 $('refresh').onclick = () => run(refresh,'cloudError');
 $('models').onchange = () => run(async () => {
   try {
-    selected = (await request('select', {model:$('models').value})).selected;
+    const pick=$('models').value;
+    if (!pick || !models.some(m=>m.id===pick)) return;
+    const chosen=(await request('select', {model:pick})).selected;
+    selected=chosen===pick ? chosen : '';
     permission = '';
   } finally { $('models').value = selected; }
 },'cloudError');
@@ -199,7 +206,7 @@ $('models').onchange = () => run(async () => {
 // stay literal. Never carry an action across an empty paragraph or code region.
 function actionRanges(text) {
   const ranges=[];
-  let opened=null, fence='', codeTicks=0;
+  let opened=null, fence='', codeTicks=0, quote='';
   const before=c=>c==='' || /[\s\[({«“„"'—–:;!?,]/u.test(c);
   const after=c=>c==='' || /[\s\])}»”’"'.!?…,;:—–]/u.test(c);
   for(const match of text.matchAll(/[^\r\n]*(?:\r\n|[\r\n]|$)/g)) {
@@ -210,11 +217,17 @@ function actionRanges(text) {
       continue;
     }
     if(!codeTicks && mark) { opened=null; fence=mark[1];continue; }
-    if(!line.trim()) {opened=null;codeTicks=0;continue;}
-    if(/^(?: {4}|\t)/.test(line)) {opened=null;continue;}
+    if(!line.trim()) {opened=null;codeTicks=0;quote='';continue;}
+    if(/^(?: {4}|\t| {0,3}>)/.test(line)) {opened=null;continue;}
     for(let i=0;i<line.length;) {
       const c=line[i];
       if(c==='\\' && !codeTicks){i+=2;continue;}
+      if(!codeTicks) {
+        if(quote) {if(c===quote) quote='';i++;continue;}
+        if(c==='«' || c==='“' || (c==='"' && before(line[i-1] || ''))) {
+          quote=c==='«'?'»':c==='“'?'”':'"';i++;continue;
+        }
+      }
       if(c==='`') {
         let j=i+1;while(line[j]===c)j++;
         const n=j-i; opened=null;
@@ -241,22 +254,46 @@ function actionRanges(text) {
 }
 // Use a book measure only for clearly signposted, long prose. Plain work
 // answers, lists, paths, code and quoted examples retain the normal chat face.
-function bookLines(text,actions) {
-  if(text.length<240 || /[`]|^ {0,3}(?:~~~|#{1,6}\s|[-+*>]\s|\d+[.)]\s|\|)|^ {4}\S|^\t|https?:\/\//m.test(text))return null;
-  const lines=[];let dialogue=0;
+function bookLines(text,actions,explicitScene=false) {
+  // Technical excerpts and quoted examples must look as typed, even when
+  // their lines happen to start with a dash. Do not infer hidden thoughts.
+  if(text.length<240 || text.length>200000 || /[`]|^ {0,3}(?:~~~|#{1,6}\s|[-+*>]\s|\d+[.)]\s|\|)|^ {4}\S|^\t|https?:\/\/|<\/?[A-Za-z][^>\n]*>/m.test(text))return null;
+  const lines=[];let voices=0,narration=false,previousEnd=0;
   for(const m of text.matchAll(/[^\r\n]+/g)){
     const line=m[0].trim();
+    if(!line)continue;
+    if(lines.length>=1024)return null; // bounded nodes, plain source fallback
+    const newParagraph=/[\r\n]\s*[\r\n]/.test(text.slice(previousEnd,m.index).replace(/\r\n/g,'\n'));
+    const thought=/^(?:(?:мысль|про себя|внутренний голос|(?:она|он) подумал[аи]?)[:：]\s*)?(«[^»]+»)/iu.exec(line);
     let kind='';
-    if(/^(?:мысль|про себя|внутренний голос)[:：]\s*«/iu.test(line) ||
-        /^«[^»]+»[,.:\s—–-]*(?:подумал(?:а)?|подумали)(?=[,.!?\s]|$)/iu.test(line))kind='bookThought';
-    else if(/^[—–]\s+\S|^«[^»]+»[,.:\s—–-]*(?:сказал[аи]?|ответил[аи]?|спросил[аи]?)(?=[,.!?\s]|$)/iu.test(line))kind='bookSpeech';
-    if(kind){dialogue++;lines.push({from:m.index,to:m.index+m[0].length,kind});}
+    if(thought && (thought[0]!==thought[1] ||
+        /^[,.!?…:\s—–-]*(?:подумал(?:а)?|подумали|мелькнуло)(?=[,.!?\s]|$)/iu.test(line.slice(thought[0].length))))kind='bookThought';
+    else if(/^[—–]\s+\S|^«[^»]+»[,.!?:\s—–-]*(?:сказал[аи]?|ответил[аи]?|спросил[аи]?)(?=[,.!?\s]|$)/iu.test(line))kind='bookSpeech';
+    if(kind)voices++;
+    else if(!/^([*_]|«|“|")/u.test(line) && /\p{L}/u.test(line))narration=true;
+    const from=m.index,to=from+m[0].length;
+    if(kind==='bookThought'){
+      // Italicise the expressly labelled thought itself, not the attribution.
+      const offset=from+m[0].indexOf(thought[1]);
+      lines.push({from:offset,to:offset+thought[1].length,kind});
+    }else if(kind || newParagraph && !/^([*_]|«|“|")/u.test(line)){
+      lines.push({from,to,kind:kind || 'bookParagraphStart'});
+    }
+    previousEnd=to;
   }
-  return dialogue>=2 || (dialogue && actions && /\n\s*\n/.test(text))?lines:null;
+  return ((voices>=2 && (narration || actions)) || (voices && actions && /\n\s*\n/.test(text)) ||
+    (explicitScene && narration && /\n\s*\n/.test(text)))?lines:null;
 }
-function renderAnswer(node,text) {
+function renderAnswer(node,text,prompt='') {
+  // Format the answer, not the user's draft. A request to quote or inspect
+  // literal text takes precedence over a passage merely resembling a novel.
+  const cue=prompt.trim().toLocaleLowerCase('ru').replace(/ё/g,'е');
+  if(/^(?:процитируй|скопируй дословно|повтори дословно|покажи дословно|проверь код|объясни код|напиши код|переведи код)(?=[:.,!\s]|$)/u.test(cue)){
+    node.textContent=text;return;
+  }
+  const explicitScene=/^(?:сцена[:：]|(?:напиши|продолжи|опиши|покажи) (?:новую |эту |нашу |следующую |длинную )?(?:сцену|главу)(?=[:.,!\s]|$))/u.test(cue);
   const ranges=actionRanges(text);
-  const lines=bookLines(text,ranges.length);
+  const lines=bookLines(text,ranges.length,explicitScene);
   if(!ranges.length && !lines){node.textContent=text;return;}
   if(lines)node.classList.add('bookProse');
   const fragment=document.createDocumentFragment();
@@ -308,7 +345,10 @@ function message(role, text, model = '', follow=true) {
     item.append(label);
   }
   const content = document.createElement('p');
-  if (role === 'assistant') renderAnswer(content,text);
+  if (role === 'assistant') {
+    const prior=$('messages').lastElementChild;
+    renderAnswer(content,text,prior?.classList.contains('user') ? prior.querySelector('p')?.textContent || '' : '');
+  }
   else content.textContent = text;
   item.append(content);
   $('messages').append(item);
@@ -521,7 +561,7 @@ $('text').onkeydown = event => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !mobile()) {
     event.preventDefault();
     if (!$('send').disabled) $('sendForm').requestSubmit();
-    else if (!connected && !blocked()) setup();
+    else if ((!connected || !selected) && !blocked()) setup();
   }
 };
 // Show the exact material, not a summary or just a link. Long turns remain
@@ -582,7 +622,7 @@ $('sendForm').onsubmit = async event => {
     if(enabled) {
       note('Подбираю контекст на этом компьютере…');
       try {
-        const data=await request('recall-preview',{text,id:body.id,offsetMinutes});
+        const data=await request('recall-preview',{text,id:body.id,offsetMinutes,model:selected});
         ({notes,turns,checkpoint}=localEvidence(data,Boolean(manual.memory?.length)));
       } catch(_) {
         note('Локальный подбор недоступен. Ничего не отправлено. Можно отключить подбор в разделе «Долгая память».');
@@ -597,7 +637,7 @@ $('sendForm').onsubmit = async event => {
     if(notes.length || turns.length || checkpoint) {
       const shown=[];
       if(memoryPreview) shown.push(['Вы выбрали вручную',memoryPreview]);
-      for(const n of notes) shown.push([n.matchType==='semantic'?'Приблизительно похожая запись':n.kind==='lesson'?'Подобранный урок':'Подобранный факт',n.text]);
+      for(const n of notes) shown.push([n.matchType==='reported_result'?'В похожем вопросе с этой моделью вы отметили, что совет помог':n.matchType==='semantic'?'Приблизительно похожая запись':n.kind==='lesson'?'Подобранный урок':'Подобранный факт',n.text]);
       for(const t of turns) shown.push([t.matchType==='semantic'?'Приблизительно похожий прошлый разговор':'Фрагмент прошлого разговора',t.text]);
       if(checkpoint)shown.push(['Контрольная точка художественной сцены',checkpoint.text]);
       const choice=await confirmRecall(summary+' Для обычных сообщений разрешение действует до перезагрузки страницы; для подобранной памяти подтверждение требуется каждый раз.',shown);
