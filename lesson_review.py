@@ -383,5 +383,12 @@ def evolution_view(db,cid="",*,secret=None):
                 group["state"]="review"
         scoped=" WHERE cid=?" if cid else ""
         scanned=con.execute("SELECT count(*) FROM reflection_turns"+scoped,(cid,) if cid else ()).fetchone()[0]
+        # Extend the same tree and same read snapshot, not another memory store.
+        from growth_profile import growth_profile
+        from growth_timeline import growth_timeline
+        from growth_checks import growth_checks
         return dict(patterns=patterns,trials=list(groups.values()),branches=counts,scanned=scanned,
-                    limited=large or selected["more"] or len(records)>96 or scanned>=512)
+                    limited=large or selected["more"] or len(records)>96 or scanned>=512,
+                    profile=growth_profile(con,cid,secret=secret),
+                    timeline=growth_timeline(con,cid,secret=secret),
+                    localChecks=growth_checks())

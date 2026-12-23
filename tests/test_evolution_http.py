@@ -50,6 +50,35 @@ class EvolutionHTTP(unittest.TestCase):
         err.exception.close()
         self.assertEqual(self.calls,[])
 
+    def test_expanded_tree_reads_without_sending_or_mutating_memory(self):
+        self.api("connect",key=test_chat.KEY)
+        with patch("cloudru.complete",side_effect=["Поняла.","Открой журнал."]) as provider:
+            cid=self.send("","Задавай один вопрос за раз.")["id"]
+            rule=next(x for x in self.api("experience-list")["entries"] if x["kind"]=="preference")
+            self.api("experience-accept",experienceId=rule["experienceId"])
+            (note,)=self.api("memory-search")["entries"]
+            ref={k:note[k] for k in ("memoryId","version")}
+            self.send(cid,"Как проверить сбой?",memory=[ref],memoryConfirmed=True)
+            before_messages=self.api("history",id=cid)["messages"]
+            before_notes=self.api("memory-search")["entries"]
+            view=self.api("memory-ledger")["evolution"]
+            self.assertTrue(view["profile"]["canon"]["protected"])
+            self.assertEqual(view["profile"]["canon"]["tails"],30)
+            self.assertTrue(view["timeline"]["pendingOutcomes"])
+            self.assertTrue(view["timeline"]["periods"])
+            self.assertTrue(view["localChecks"]["checks"])
+            self.assertFalse(view["localChecks"]["modelEvaluated"])
+            self.assertEqual(view["localChecks"]["total"],view["localChecks"]["passedCount"])
+            self.assertEqual(view,self.api("memory-ledger")["evolution"])
+            self.assertEqual(before_messages,self.api("history",id=cid)["messages"])
+            self.assertEqual(before_notes,self.api("memory-search")["entries"])
+            self.assertEqual(provider.call_count,2)
+            self.api("memory-revoke",**ref)
+            after=self.api("memory-ledger")["evolution"]
+            self.assertFalse(after["timeline"]["pendingOutcomes"])
+            self.assertFalse(after["trials"])
+            self.assertEqual(provider.call_count,2)
+
 
 class EvolutionUpgrade(unittest.TestCase):
     def test_existing_active_scene_index_is_scoped_but_no_old_baseline_invented(self):

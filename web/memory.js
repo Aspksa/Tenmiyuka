@@ -406,6 +406,111 @@
     section.addEventListener('toggle',()=>{if(!section.isConnected)return;if(section.open)evolutionOpen.add(key);else evolutionOpen.delete(key);});
     return section;
   }
+  // The detailed evidence remains inside the existing tree. No new menu,
+  // automatic memory selection, or cloud requests are introduced.
+  const validCount=x=>Number.isSafeInteger(x)&&x>=0;
+  const bounded=(x,n)=>Array.isArray(x)?x.slice(0,n):[];
+  function evidenceIds(sources){
+    const ids=[];
+    for(const source of bounded(sources,8)){
+      for(const field of ['messageId','answerId','feedbackId','promptId']){
+        const id=source?.[field];if(Number.isSafeInteger(id)&&id>0&&!ids.includes(id))ids.push(id);
+      }
+    }
+    return ids.length?'Основания: '+ids.map(x=>'№'+x).join(', '):'';
+  }
+  function growthCard(label,summary,detail,sources){
+    const card=elem('article');card.className='ledgerCard';
+    if(typeof label==='string')card.append(elem('strong',label));
+    if(typeof summary==='string'&&summary)card.append(elem('small',summary));
+    if(typeof detail==='string'&&detail)card.append(elem('p',detail));
+    const ids=evidenceIds(sources);if(ids)card.append(elem('small',ids));
+    return card;
+  }
+  function growthSection(key,label){
+    const folded=preserveGrowth(elem('details'),key);folded.className='growthDetails';folded.append(elem('summary',label));return folded;
+  }
+  function drawGrowthProfile(profile,target){
+    if(!profile||!Array.isArray(profile.facets))return;
+    const folded=growthSection('profile','Характер, понимание и связи');
+    const confidence={confirmed:'Есть подтверждённый источник',proposed:'Есть предложение, не принятое правило',none:'Пока нет подтверждения'};
+    for(const row of bounded(profile.facets,15)){
+      if(typeof row?.label!=='string'||!validCount(row.confirmed)||!validCount(row.pending))continue;
+      folded.append(growthCard(row.label,'Подтверждено: '+row.confirmed+' · предложено: '+row.pending+(confidence[row.confidence]?' · '+confidence[row.confidence]:''),row.note,row.sources));
+    }
+    for(const conflict of bounded(profile.conflicts,4)){
+      if(typeof conflict?.label!=='string')continue;
+      const card=growthCard('Проверить противоречие: '+conflict.label,
+        'Действует: '+(conflict.current?.value||'запись')+' · предложение: '+(conflict.proposed?.value||'поправка'),conflict.reason,[conflict.current,conflict.proposed]);
+      card.classList.add('ledgerWarning');folded.append(card);
+    }
+    for(const link of bounded(profile.links,6)){
+      if(typeof link?.fromLabel!=='string'||typeof link?.toLabel!=='string')continue;
+      folded.append(growthCard(link.fromLabel+' ↔ '+link.toLabel,'Связь по источнику или критерию, не причинная зависимость',link.reason,link.sources));
+    }
+    if(profile.canon?.protected===true){
+      const canon=profile.canon;
+      folded.append(growthCard('Неизменный канон',typeof canon.name==='string'?canon.name:'Тэнмиюка',
+        typeof canon.note==='string'?canon.note:'Основной облик не меняется автоматически.'));
+    }
+    if(profile.limited===true)folded.append(elem('small','Показана ограниченная выборка текущих источников.'));
+    target.append(folded);
+  }
+  function drawGrowthTimeline(data,target){
+    if(!data||!Array.isArray(data.periods))return;
+    const period=growthSection('periods','Рост за неделю и месяц');
+    period.append(elem('p','Сопоставляются равные периоды UTC и одна модель. Числа отражают объём наблюдений, не уровень интеллекта.'));
+    const counts=row=>['turns','applications','success','failure','liked','disliked'].every(k=>validCount(row?.[k]))?
+      'обменов '+row.turns+' · применений '+row.applications+' · помогло '+row.success+' · не помогло '+row.failure+' · нравится '+row.liked+' · не нравится '+row.disliked:'Нет измерения';
+    for(const row of bounded(data.periods,24)){
+      if(![7,30].includes(row?.days)||typeof row.model!=='string')continue;
+      const card=growthCard(row.days===7?'7 дней':'30 дней',row.model);
+      if(typeof row.currentFrom==='string'&&typeof row.through==='string')card.append(elem('small',row.currentFrom+' — '+row.through));
+      card.append(elem('p','Сейчас: '+counts(row.current)),elem('p','Предыдущий период: '+counts(row.previous)));
+      period.append(card);
+    }
+    if(!data.periods.length)period.append(elem('small','Пока нет подтверждённых наблюдений в выбранных периодах.'));
+    target.append(period);
+    const stability=growthSection('stability','Устойчивость и незавершённый опыт');
+    stability.append(elem('p','Без явного сообщения о результате оценка ответа не считается успехом.'));
+    const states={review:'Стоит пересмотреть',repeated:'Есть повторные подтверждения',insufficient:'Недостаточно данных'};
+    for(const row of bounded(data.durability,12)){
+      if(typeof row?.label!=='string'||!states[row.state])continue;
+      const card=growthCard(row.label,states[row.state]+(validCount(row.distinctDays)?' · дней: '+row.distinctDays:''),row.reason,row.sources);
+      if(row.state==='review')card.classList.add('ledgerWarning');stability.append(card);
+    }
+    for(const row of bounded(data.pendingOutcomes,12)){
+      if(typeof row?.label!=='string')continue;
+      stability.append(growthCard(row.label,'Результат не подтверждён',typeof row.when==='string'?row.when:'',[row]));
+    }
+    if(!data.pendingOutcomes?.length&&!data.durability?.length)stability.append(elem('small','Пока нет проверенных применений выбранных уроков.'));
+    target.append(stability);
+    const history=growthSection('timeline','Хронология развития и следующий шаг');
+    const kinds={applied:'Применён урок',reported_success:'Сообщение об успехе',reported_failure:'Сообщение о неудаче',liked:'Положительный отзыв',disliked:'Отрицательный отзыв',format_met:'Форма соблюдена',format_exceeded:'Нарушена форма'};
+    for(const row of bounded(data.history,16)){
+      if(typeof row?.label!=='string'||!kinds[row.kind])continue;
+      history.append(growthCard(kinds[row.kind]+': '+row.label,[row.when,row.model].filter(x=>typeof x==='string').join(' · '),'',[row]));
+    }
+    if(!data.history?.length)history.append(elem('small','Пока нет событий, подтверждённых источниками.'));
+    for(const row of bounded(data.nextSteps,8)){
+      if(typeof row?.label!=='string')continue;
+      history.append(growthCard('Следующий шаг',row.model,row.label,[row]));
+    }
+    if(!data.nextSteps?.length)history.append(elem('small','Нет обоснованных предложений для пересмотра.'));
+    if(Object.entries(data.limits||{}).some(([k,v])=>k.startsWith('more')&&v===true))history.append(elem('small','Показана часть локальных наблюдений; ранние записи могут не входить в сводку.'));
+    target.append(history);
+  }
+  function drawGrowthChecks(data,target){
+    if(!Array.isArray(data?.checks))return;
+    const folded=growthSection('local-checks','Контрольные диалоги');
+    folded.append(elem('p','Локальные синтетические проверки функций проекта. Они не измеряют качество живых ответов модели.'));
+    for(const check of bounded(data.checks,24)){
+      if(typeof check?.label!=='string'||typeof check.passed!=='boolean')continue;
+      const card=growthCard(check.label,check.passed?'Проверка прошла':'Не пройдена',check.detail);
+      if(!check.passed)card.classList.add('ledgerWarning');folded.append(card);
+    }
+    target.append(folded);
+  }
   function drawEvolution(data){
     for(const old of evolutionList.querySelectorAll('details[data-growth]')){if(old.open)evolutionOpen.add(old.dataset.growth);else evolutionOpen.delete(old.dataset.growth);}
     evolutionList.replaceChildren();
@@ -449,6 +554,11 @@
       }
       folded.append(elem('small','Сравнение формы и отзывов не доказывает причинность или изменение модели.'));
       evolutionList.append(folded);
+    }
+    if(data.profile || data.timeline || data.localChecks){
+      const expanded=growthSection('expanded','Подробнее о развитии');
+      drawGrowthProfile(data.profile,expanded);drawGrowthTimeline(data.timeline,expanded);drawGrowthChecks(data.localChecks,expanded);
+      evolutionList.append(expanded);
     }
     if(data.limited===true)evolutionList.append(elem('small','Показана ограниченная выборка локальных наблюдений.'));
   }

@@ -33,3 +33,6 @@ memory_ledger.py -text
 scene_threads.py -text
 lesson_review.py -text
 tools/check_dialogue.py -text
+growth_profile.py -text
+growth_timeline.py -text
+growth_checks.py -text

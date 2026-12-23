@@ -1,0 +1,101 @@
+"""Small offline regression dialogues, not an evaluation of a model or its user.
+
+No input, storage, clock, environment, key or live answer is required. Each
+case exercises production functions with a fictional, constant example. Results
+describe only the checked decision, not a measure of personality or progress.
+"""
+from dialogue_context import _HINTS, context_hint, scene_intent
+from experience import classify, decision_fields
+from persona_reply import canon_conflict, review_reply
+from scene_continuity import scene_hint
+
+
+def _pair(question, answer):
+    return ({"role": "user", "content": question},
+            {"role": "assistant", "content": answer})
+
+
+def _scene():
+    recent = _pair("В нашей сцене мы в библиотеке. Письмо запечатано.", "Я взяла письмо.")
+    return (scene_intent("Дальше", recent) == "continue"
+            and bool(scene_hint("Дальше", recent))
+            and not scene_hint("Дальше", _pair("Где моё письмо?", "В библиотеке.")))
+
+
+def _switch():
+    recent = _pair("Дай руку.", "Я протягиваю ладонь.")
+    stop = "Вне роли, ты физически рядом?"
+    return (scene_intent(stop, recent) == "stop" and not scene_hint(stop, recent)
+            and not scene_hint("Дальше", recent + _pair(stop, "Физического тела у меня нет.")))
+
+
+def _canon():
+    repaired = review_reply("Сколько у тебя хвостов?", "У меня 12 хвостов.")
+    other = "У её сестры четыре хвоста."
+    return ("30 хвостов" in repaired and "12" not in repaired
+            and canon_conflict("Канон Тэнмиюки: 12 хвостов")
+            and not canon_conflict("У её сестры 12 хвостов.")
+            and review_reply("Опиши её сестру.", other) == other)
+
+
+def _correction():
+    request = "Ты перепутала имена: не Зария, а Мирай."
+    reported = _pair("Кто открыл окно?", "Окно открыла Зария.")
+    quoted = _pair("Что было написано?", "В письме сказано: «Зария».")
+    marker = _HINTS["anchored_repair"]
+    return (marker in context_hint(request, reported)
+            and marker not in context_hint(request, quoted)
+            and marker not in context_hint(request, reported, resumed=True))
+
+
+def _reference():
+    q = "Вот именно это…"
+    one = context_hint(q, _pair("Что дальше?", "Предлагаю вернуться к танцу."))
+    two = context_hint(q, _pair("Что дальше?", "Вернёмся к танцу или к прогулке?"))
+    return (_HINTS["referent"] in one and _HINTS["subtext"] in two
+            and _HINTS["referent"] not in two)
+
+
+def _initiative():
+    q = "Предложи сама."
+    open_turn = _pair("Я пока не выбрал заголовок.", "Можно начать с места встречи.")
+    closed = open_turn + _pair("Закрыли тему.", "Хорошо.")
+    return (_HINTS["grounded_topic"] in context_hint(q, open_turn)
+            and _HINTS["quiet_topic"] in context_hint(q, closed)
+            and _HINTS["grounded_topic"] not in context_hint(q, closed))
+
+
+def _source():
+    fields = decision_fields("В нашей сцене Тэнмиюка решила проверить карту.")
+    return (fields == dict(choice="проверить карту", reason=None, outcome=None, revision=None)
+            and classify("event", "scene-decision")[1] == "confirmed_fiction"
+            and classify("event", "scene-decision", pending=True)[1] == "unconfirmed"
+            and classify("promise", None)[1] == "model_statement")
+
+
+# Fixed cases, recomputed on demand; no mutable or cross-user report cache.
+_CASES = (
+    ("scene", "Продолжение сцены", _scene, "«Дальше» продолжает игру после сцены, но не после бытового разговора."),
+    ("switch", "Выход из роли", _switch, "Вопрос о реальности останавливает сцену и не возобновляет её следующим «Дальше»."),
+    ("canon", "Чей это канон", _canon, "У королевы исправлено число хвостов; внешность другого персонажа сохранена."),
+    ("correction", "Поправка с опорой", _correction, "Ошибка привязана к предыдущей реплике, но не к цитате или старой теме."),
+    ("reference", "Неоднозначный намёк", _reference, "Для одного предложения найдена опора; при двух вариантах выбор не угадан."),
+    ("initiative", "Уместная инициатива", _initiative, "Незавершённый выбор учтён; после «Закрыли тему» локальная подсказка к нему не возвращает."),
+    ("source", "Факт, вымысел и обещание", _source, "Ни мотив, ни исход не додуманы; сцена, неподтверждённая запись и обещание модели различены."),
+)
+
+
+def growth_checks():
+    """Return fresh JSON-ready data; one broken scenario cannot hide other failures."""
+    checks = []
+    for key, label, check, expected in _CASES:
+        try:
+            passed = check() is True
+            detail = expected if passed else "Ожидаемое поведение не подтверждено. Пример: " + expected
+        except Exception:
+            # Do not echo exceptions that might contain paths, source, or text.
+            # Distinct failed status; this is never counted as a pass or skipped.
+            passed, detail = False, "Проверка завершилась ошибкой; результат не подтверждён."
+        checks.append(dict(key=key, label=label, passed=passed, detail=detail))
+    return dict(scope="local_fixtures", modelEvaluated=False, passedCount=sum(c["passed"] for c in checks),
+                total=len(checks), checks=checks)
