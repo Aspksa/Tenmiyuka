@@ -396,6 +396,8 @@ def evolution_view(db,cid="",*,secret=None):
         from growth_checks import growth_checks
         from growth_priorities import assessment
         profile=growth_profile(con,cid,secret=secret)
+        from persona import CHARACTER_COMPASS
+        profile["compass"]=[{"label":label,"text":text} for label,text in CHARACTER_COMPASS]
         timeline=growth_timeline(con,cid,secret=secret)
         checks=growth_checks()
         trials=list(groups.values())

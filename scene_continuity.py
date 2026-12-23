@@ -9,7 +9,7 @@ import re
 from collections import deque
 from dialogue_context import scene_intent
 from scene_threads import (AUDIENCES, CARE, CAUSES, DIRECTOR, MEETINGS, NEXT_MEETING, QUEEN_BEATS,
-                           agreement, line_command, meeting_hint, next_beat)
+                           EXCHANGE, EXCHANGE_SLOTS, OUTSIDE_VIEW, REPRISE, exchanges, set_exchanges, update_exchange, agreement, line_command, meeting_hint, next_beat, undercurrent)
 
 
 _MAX_PAIRS = 10
@@ -111,6 +111,7 @@ _AMBIENCE = {
     "идет дождь": ("weather","дождь"), "дождь закончился": ("weather","дождь закончился"),
     "слышен дождь": ("sound","шум дождя"), "за окном шумит дождь": ("sound","шум дождя"),
     "слышна музыка": ("sound","слышна музыка"), "музыка стихла": ("sound","музыка стихла"),
+    "за окном стих ветер": ("sound","ветер за окном стих"), "слышен звон колокола": ("sound","звон колокола"),
     "слышны шаги": ("sound","слышны шаги"), "шаги стихли": ("sound","шаги стихли"),
     "за окном дождь": ("weather","за окном дождь"), "слышно дождь": ("sound","шум дождя"),
     "за окном темно": ("light","за окном темно"), "лунный свет падает на стол": ("light","лунный свет на столе"),
@@ -173,6 +174,7 @@ def _details(clause, role):
         return ("room:"+key, value)
     who,_,action = clause.partition(" ")
     if role=="user":
+        if clause in EXCHANGE: return ("exchange",clause)
         if clause in AUDIENCES: return ("audience",AUDIENCES[clause])
         if clause in NEXT_MEETING:
             return ("next_meeting",None)
@@ -355,7 +357,9 @@ def _stage(text, history, *, seed=None):
                 # or keep a previous acceptance open. Only last explicit outcome.
                 previous=state.get("meeting:result")
                 previous_care=state.get("meeting:care")
+                open_questions=exchanges(state,unresolved=True)
                 clear()
+                set_exchanges(state,open_questions)
                 if previous: state["meeting:previous"]=previous
                 elif previous_care: state["meeting:previous"]="Тэнмиюка "+previous_care
             elif kind=="queen:invitation":
@@ -367,17 +371,23 @@ def _stage(text, history, *, seed=None):
                 if offered or withdrawn:
                     if offered: state.pop("meeting:offer")
                     state["meeting:result"]=agreement(value,kind=="accept_meeting")
+            elif kind=="exchange":
+                update_exchange(state,value)
             elif kind=="meeting:result":
                 state.pop("meeting:offer",None);state[kind]=value
             elif kind=="queen:care":
                 state["meeting:care"]=value
-            elif kind=="queen:cause":
-                state["queen:reaction"],state["queen:reason"]=value
-            elif kind=="queen:reaction":
-                state.pop("queen:reason",None);state[kind]=value
+            elif kind in ("queen:cause","queen:reaction"):
+                reaction,reason=value if kind=="queen:cause" else (value,None)
+                before=state.get("queen:reaction")
+                if before and before!=reaction: state["queen:before"]=before
+                state["queen:reaction"]=reaction
+                if reason: state["queen:reason"]=reason
+                elif before!=reaction: state.pop("queen:reason",None)
             elif kind in ("separated","place"):
                 if kind=="separated" or state.get("place")!=value:
                     old=state.get("place")
+                    state.pop("queen:visible",None)  # gaze/pause belonged to the previous shot
                     if old:
                         # Keep at most two explicitly established rooms off-camera;
                         # they are never shown as current facts until an explicit return.
@@ -385,7 +395,7 @@ def _stage(text, history, *, seed=None):
                             if key.startswith("room:") or (key.startswith("item:") and val not in _WHO):
                                 state["away|"+old+"|"+key]=val
                     for key in list(state):
-                        if not (key.startswith(("away|","wear:","condition:","ambiguous:","queen:","meeting:")) or
+                        if not (key.startswith(("away|","wear:","condition:","ambiguous:","queen:","meeting:")) or key in EXCHANGE_SLOTS or
                                 (key.startswith("item:") and state[key] in _WHO)):
                             del state[key]
                     if kind=="place":
@@ -427,7 +437,10 @@ def _stage(text, history, *, seed=None):
             # Ephemeral transfer cannot consult/smuggle older saved lines. Their
             # anchors are available only in the separately confirmed checkpoint.
             clear(); active=True; apply(_scan(body,"user"),"user"); return
-        start=_START.match(line)
+        directing=line.rstrip(" .!?") in DIRECTOR
+        if directing and not active:
+            clear(); return
+        start=None if directing else _START.match(line)
         if start:
             # «В нашей сцене» can be a continuation. A new named scene always
             # resets earlier places/positions. A bare frame states no facts.
@@ -454,7 +467,8 @@ def _stage(text, history, *, seed=None):
             reply=_assistant_line(a)
             if not reply:
                 clear(); active=False
-            else:
+            elif _line(u).rstrip(" .!?") not in REPRISE:
+                # A second telling of the same instant is not another completed action.
                 changes=_scan(reply,"assistant")
                 apply(changes,"assistant")
                 if changes: empty_beats=0
@@ -495,6 +509,12 @@ def anchor_labels(state,events):
         labels.append("Результат приглашения в этой встрече: "+state["meeting:result"]+". Это относится только к названному действию.")
     if state.get("meeting:care"):
         labels.append("Уже показанный поступок Тэнмиюки: "+state["meeting:care"]+". Реакция второй стороны из него не следует.")
+    for exchange in exchanges(state):
+        labels.append("Установлено автором в линии разговора: "+exchange+".")
+    if state.get("queen:visible"):
+        labels.append("Последний наблюдаемый жест Тэнмиюки: "+state["queen:visible"]+". Сам по себе он не объясняет её чувства.")
+    if state.get("queen:before"):
+        labels.append("До последней реакции Тэнмиюка в этой сцене: "+state["queen:before"]+".")
     if state.get("queen:reason"):
         labels.append("Названная в сцене причина последней реакции: "+state["queen:reason"]+".")
     if state.get("queen:reaction"):
@@ -516,20 +536,28 @@ def _recent_anchors(history):
     line=_line(u)
     cmd=line_command(line)
     line=cmd[3] if cmd else _START.sub("",line,count=1)
-    changes=(_scan(line,"user")+_scan(_assistant_line(a),"assistant"))
+    changes=_scan(line,"user")
+    if line.rstrip(" .!?") not in REPRISE: changes+=_scan(_assistant_line(a),"assistant")
     return [(("room:"+k.partition(":")[2]) if k.startswith("change:") else k,v) for k,v in changes]
+
+def shot_state(state,signal):
+    """External camera cannot see an inner state. Keep the durable state intact."""
+    hidden=(("queen:reaction","queen:before","queen:reason","queen:choice") if signal in OUTSIDE_VIEW
+            else () if signal=="покажи эмоциональный переход" else ("queen:before",))
+    return {k:v for k,v in state.items() if k not in hidden}
+
 
 def scene_hint(text, history=()):
     """Finite fictional anchors, or empty outside a clearly continuing scene."""
     active,state,events=_stage(text,history)
     if not active: return ""
-    labels=anchor_labels(state,events)
     signal=_line(text).rstrip(" .!?")
+    labels=anchor_labels(shot_state(state,signal),events)
     cmd=line_command(_line(text))
     if cmd and cmd[0]=="resume":
         labels.append("Возврат к выбранной сюжетной линии «"+cmd[1]+"». Используй только сведения именно этой линии. Если в доступном контексте нет ни одного её факта, не подставляй другую линию: попроси напомнить одну опорную деталь.")
     if signal in DIRECTOR: labels.append(DIRECTOR[signal])
-    contextual=meeting_hint(state,signal)
+    contextual=undercurrent(state,signal) or meeting_hint(state,signal)
     if contextual: labels.append(contextual)
     consequence=""
     if signal in ("усиль напряжение","добавь неожиданный поворот") or _READING.fullmatch(signal):

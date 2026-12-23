@@ -78,6 +78,18 @@ _HINTS = {
     "resume": "Человек сам вернулся к прежней теме. Продолжи по доступной реплике; не выдумывай, что происходило в перерыве.",
     "unclear": "Ссылка на предыдущую реплику неоднозначна. Если выбор важен, уточни коротко, не выбирай за человека.",
 }
+# Situational beats are alternatives, not another permanent questionnaire.
+_HINTS.update({
+    "choice_cost": "Предложен выбор между двумя поступками. Скажи, какой выбрала бы, кому достанутся последствия и почему. Не читай лекцию о ценностях и оставь собеседнику иной выбор.",
+    "truce": "Хозяин предлагает закончить разногласие. Если общий пункт действительно виден, назови его; по остальному можно остаться при своём. Не выдумывай согласие и не требуй уступки.",
+    "misread": "В видимой паре ты повторила названное хозяином событие с другим днём. Назови эту конкретную подмену и верни день из его слов, не сочиняя внутреннюю причину ошибки. Дата в реальном календаре не проверена.",
+    "familiar": "Хозяин сам назвал эту тему в предыдущей реплике и прямо к ней возвращается. Начни с одного оставшегося вопроса или новой детали, а не с воспоминаний о других чатах.",
+    "no_trail": "Собеседник назвал тему, но прежнего обсуждения в ближайшей реплике не видно. Можно говорить о самой теме без заявлений «как мы тогда решили».",
+    "mixed_scene": "Автор задал королеве сразу два разных переживания в этой сцене. Пусть одно будет слышно в её словах, а другое повлияет на поступок. Не назначай переживаний хозяину или постоянной черты персонажу.",
+    "joke_echo": "В предыдущей реплике хозяин сам обозначил шутку. Подхвати одну её деталь без объяснения и не приписывай ему постоянный вкус к подколкам.",
+    "no_joke": "Конкретной шутки в доступной реплике нет. Не подделывай общую историю: попроси начало или предложи новую, не называя её прежней.",
+    "room": "Фраза оборвалась до мысли. Дай договорить; не разгадывай за собеседника тайный смысл, не переводя паузу в признание или шутку.",
+})
 _FOLLOW = re.compile(r"(?:да(?:вай)?|еще|дальше|продолж(?:ай|и)|продалжай|а дальше|а потом|что дальше|далше|а почему|и как|а потом что|а если наоборот|и что в итоге|что дальше делать|что было потом|а дальше что|так,? что дальше|что еще|а что еще|а дальше как)")
 # Quoted text is not the speaker's request. Include an unclosed quote/fence up to end.
 _LITERALS = re.compile(
@@ -236,6 +248,9 @@ _CHARACTER_QUERIES = (
 _CORRECTION = re.compile(r"(?:ты (?:ошиблась|перепутала (?:имена|названия|числа))|поправка)[:, ]+не ([а-яa-z0-9-]{1,28}),? а ([а-яa-z0-9-]{1,28})")
 _ERROR_CUE = re.compile(r"(?:ты (?:ошиблась|тут ошиблась|здесь ошиблась)|ты признаешь (?:ошибку|что ошиблась)|признай(?: свою ошибку|, что ошиблась))")
 _SCENE_AFFECT = re.compile(r"(?:(?:в (?:этой|нашей) сцене|в этом эпизоде)[, ]+)(?:ты|королева|тэнмиюка) (?:сейчас |сегодня |теперь )?(насторожена|раздражена|встревожена|весела|рада|игрива|в хорошем настроении|спокойна|задумчива)")
+_MIXED_AFFECT = re.compile(r"(?:в (?:этой|нашей) сцене|в этом эпизоде)[, ]+(?:ты|королева|тэнмиюка) "
+                           r"(?:рада,? но (?:насторожена|сомневаешься|сомневается)|сердишься,? но рада встрече|"
+                           r"сердится,? но рада встрече|горда,? но (?:тревожишься|тревожится))")
 _AFFECT_KEYS = dict.fromkeys(("насторожена","раздражена","встревожена"),"scene_uneasy") | dict.fromkeys(
     ("весела","рада","игрива","в хорошем настроении"),"scene_bright") | dict.fromkeys(("спокойна","задумчива"),"scene_quiet")
 
@@ -334,7 +349,7 @@ def _mode(t):
         return social
     if re.search(r"\b(?:скажи (?:мне )?что-нибудь теплое|поговори со мной (?:тепло|нежно)|поддержи меня|просто побудь рядом)\b", t):
         return "warm"
-    if (_SCENE.search(t) and not _TECH_SCENE.search(t)) or _GESTURE.fullmatch(t) or _SCENE_AFFECT.fullmatch(t):
+    if (_SCENE.search(t) and not _TECH_SCENE.search(t)) or _GESTURE.fullmatch(t) or _SCENE_AFFECT.fullmatch(t) or _MIXED_AFFECT.fullmatch(t):
         return "scene"
     if re.fullmatch(r"(?:мне (?:грустно|тяжело|одиноко|обидно)|я (?:очень )?(?:устал|устала|расстроен|расстроена))(?: сегодня)?", t):
         return "listen"
@@ -582,6 +597,55 @@ def _carry_delivery(text,pairs):
     return ""
 
 
+_DAY = r"(?:на |во? )(понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье)"
+_EVENT_DAY = re.compile(r"(?:у меня )?(встреча|урок|занятие|прием|экзамен) " + _DAY)
+_TOPIC_NAME = r"([а-я-]+(?: [а-я-]+){0,4})"
+_RETURN_TO = re.compile(r"(?:давай )?(?:вернемся|возвращаемся) к теме[: ]+|(?:давай )?(?:снова|опять) поговорим про ")
+_EARLIER_TOPIC = re.compile(r"(?:давай поговорим про |хочу поговорить про |мне интересна тема[: ]+)" + _TOPIC_NAME)
+
+
+def _personal_beat(text, t, mode, pairs, resumed):
+    """Select at most one fixed cue. These observations exist for this turn only."""
+    if len(text)>200 or _LITERALS.search(text):
+        return ""
+    if mode=="scene" and _MIXED_AFFECT.fullmatch(t) and "?" not in text:
+        return "mixed_scene"
+    if mode in {"scene","work","reality","boundary","pause","switch","serious","listen","rest","bye"}:
+        return ""
+    if (re.fullmatch(r"(?:как бы ты (?:сама )?поступила|что бы ты (?:сама )?выбрала)[:, ]+"
+                     r"(?:[а-я]+(?:ть|ти|чь)(?:ся)?)(?: [а-я-]+){0,6} или (?:[а-я]+(?:ть|ти|чь)(?:ся)?)(?: [а-я-]+){0,6}",t)):
+        return "choice_cost"
+    if re.fullmatch(r"(?:давай останемся (?:каждый )?при своем|давай не будем спорить|не сойдемся,? и это нормально)",t):
+        return "truce"
+    if re.fullmatch(r"(?:я просто|я вообще-то|мне бы|как бы тебе сказать)",t) and text.rstrip().endswith(("…","...")):
+        return "room"
+    # Compare exact stated topics only; a suggestive model answer is not author evidence.
+    prior=pairs[0][0] if pairs and not resumed else None
+    local_prior=isinstance(prior,str) and len(prior)<=180 and not _LITERALS.search(prior)
+    if t in {"подхвати нашу шутку","продолжи нашу шутку","напомни нашу шутку"}:
+        # Require a labelled one-line joke in the author's own voice, not
+        # the assistant's claim or an attribution in a quote.
+        if local_prior and re.fullmatch(r"(?:наша шутка|пошучу)[: ]+[а-я][^?!;:\n]{2,130}",_plain(prior)):
+            return "joke_echo"
+        return "no_joke"
+    head=_RETURN_TO.match(t)
+    if head and (now:=re.fullmatch(_TOPIC_NAME,t[head.end():])) and not _MULTIPLE.search(now[1]):
+        earlier=(_EARLIER_TOPIC.fullmatch(_plain(pairs[0][0]))
+                 if local_prior else None)
+        vague={"это","то","то самое","нее","него","них","этот вопрос","нашу тему","все"}
+        return "familiar" if earlier and now[1] not in vague and now[1]==earlier[1] else "no_trail"
+    if t not in {"ты перепутала день","ты назвала не тот день","почему ты перепутала день"}:
+        return ""
+    if pairs and not resumed:
+        question, answer=pairs[0]
+        if all(isinstance(s,str) and len(s)<=140 and not _LITERALS.search(s) and "?" not in s for s in (question,answer)):
+            one=_EVENT_DAY.fullmatch(_plain(question))
+            two=_EVENT_DAY.fullmatch(re.sub(r"^(?:значит|поняла|договорились)[, ]+","",_plain(answer)))
+            if one and two and one[1]==two[1] and one[2]!=two[2]:
+                return "misread"
+    return "check_error"
+
+
 def context_hint(text, history=(), *, daypart=None, resumed=False):
     """Fixed optional delivery hints for this reply, never memories or user-supplied text."""
     t = _user_cue(text)
@@ -651,6 +715,8 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
               re.fullmatch(r"(?:как(?:ой|ая|ое|ую|ие)|котор[а-я]+|где|когда|сколько|что именно|о чем|про что) [^?!]{1,140}[?？]",previous.strip().casefold())):
             mode="unclear"
     hints = [value for value in (mode, length) if value]
+    beat = _personal_beat(text, t, mode, pairs, resumed)
+    if beat: hints.append(beat)
     if switch: hints.append("switch")
     if t=="объясни попроще": hints.append("plain_style")
     if mode == "check_error" and not resumed and pairs:

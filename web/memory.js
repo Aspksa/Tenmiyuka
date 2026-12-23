@@ -115,10 +115,11 @@
     quote.setAttribute('aria-label',caption);
     return quote;
   }
+  const soulFacetLabels={biography:'Биография',childhood:'Детство', 'coming-of-age':'Взросление',formative:'Становление характера',dream:'Мечта',aspiration:'Стремление',tradition:'Традиция', 'favorite-place':'Любимое место','favorite-music':'Любимая музыка','favorite-book':'Любимая книга','favorite-activity':'Любимое занятие',symbol:'Символ',association:'Ассоциация',reflection:'Размышление',milestone:'Важная веха',belief:'Убеждение',lesson:'Урок героини','revealed-trait':'Новая грань характера',decision:'Решение','decision-outcome':'Последствие'};
   function suggestion(e) {
     const row = elem('article'); row.className = 'experienceCard';
     const specifics={topic:'Открытая тема',joke:'Своя шутка',expression:'Наше выражение',moment:'Важный момент',scene:'Событие художественной сцены','scene-decision':'Решение королевы','scene-outcome':'Последствие решения',character:'Художественный вкус Тэнмиюки',knowledge:'Знание из разговора','style-error':'Замеченная ошибка общения','tone-reaction':'Реакция на тон','topic-reaction':'Реакция на тему','emotion-context':'Эмоция в прошлом разговоре','topic-interest':'Интерес к теме','observed-habit':'Новая привычка из опыта',success:'Что помогло',failure:'Что не помогло'};
-    const facets={trait:'Черта характера',value:'Принцип',habit:'Привычка',preference:'Вкус',interest:'Интерес'};
+    const facets={trait:'Черта характера',value:'Принцип',habit:'Привычка',preference:'Вкус',interest:'Интерес',...soulFacetLabels};
     const name=e.detail==='character' && facets[e.characterFacet]?(e.replacement?'Изменение · ':'')+facets[e.characterFacet]:e.replacement?(e.detail==='character'?'Изменился вкус героини':'Изменилось предпочтение'):specifics[e.detail] || kinds[e.kind] || 'Предложение';
     const source = state?.chats?.find(c => c.id === e.sourceId)?.title || 'Сохранённый диалог';
     const sourceLine=elem('small','Диалог: '+source);
@@ -371,7 +372,7 @@
   const groupLabels={event:'Событие',knowledge:'Знание',lesson:'Урок',character:'Художественная личность'};
   const proofLabels={author_confirmed:'Подтверждённая запись',author_report:'Со слов пользователя',model_statement:'Реплика персонажа, не внешний факт',confirmed_fiction:'Подтверждённый вымысел',metadata_only:'Только история версии'};
   const actionLabels={baseline:'Состояние при обновлении',created:'Добавлено',changed:'Изменено',revoked:'Удалено'};
-  const characterFacets={trait:'Характер',value:'Принципы',habit:'Привычки',preference:'Вкусы',interest:'Интересы'};
+  const characterFacets={trait:'Характер',value:'Принципы',habit:'Привычки',preference:'Вкусы',interest:'Интересы',...soulFacetLabels};
   function ledgerCard(e){
     const card=elem('article');card.className='ledgerCard';
     const group=(e.decisionKind==='scene-decision'?'Решение королевы':e.decisionKind==='scene-outcome'?'Последствие решения':null) || characterFacets[e.characterFacet] || groupLabels[e.category] || 'Запись памяти',action=actionLabels[e.action] || 'Изменение';
@@ -552,6 +553,53 @@
     if(profile.limited===true)folded.append(elem('small','Показана ограниченная выборка текущих источников.'));
     target.append(folded);
   }
+  function drawBiography(profile,target){
+    const bio=profile?.biography,compass=profile?.compass;
+    if(!Array.isArray(bio?.entries)&&!Array.isArray(compass))return;
+    const folded=growthSection('soul','Душа · внутренний мир');
+    folded.append(elem('p','Художественная личность Тэнмиюки. Основу образа, принятый канон и предложения не смешиваем с фактами о реальном мире.'));
+    if(Array.isArray(compass)&&compass.length){
+      const base=elem('div');base.className='ledgerCard';base.append(elem('strong','Опора характера'),elem('small','Заданные принципы образа, не воспоминания.'));
+      for(const row of bounded(compass,10))if(typeof row?.label==='string'&&typeof row.text==='string'){
+        base.append(elem('small',row.label),elem('p',row.text));
+      }
+      folded.append(base);
+    }
+    const sections=[['Жизнь и становление',['biography','childhood','coming-of-age','formative','milestone']],
+      ['Мечты и убеждения',['dream','aspiration','belief','revealed-trait']],
+      ['То, что ей дорого',['tradition','favorite-place','favorite-music','favorite-book','favorite-activity','symbol','association']],
+      ['Размышления и решения',['reflection','lesson','decision','decision-outcome']]];
+    const entries=bounded(bio?.entries,64).filter(x=>x?.status==='confirmed'&&typeof x.text==='string'&&typeof x.facet==='string'&&Object.hasOwn(soulFacetLabels,x.facet)&&Number.isSafeInteger(x.messageId)&&x.messageId>0&&Number.isSafeInteger(x.version)&&x.version>0);
+    const stages={'childhood':'Детство','youth':'Юность','before-coronation':'Перед коронацией','after-coronation':'После коронации'};
+    for(const [name,keys] of sections){
+      const rows=entries.filter(x=>keys.includes(x.facet));
+      if(!rows.length)continue;
+      const group=elem('div');group.className='soulGroup';group.append(elem('strong',name));
+      if(name==='Жизнь и становление'){
+        group.append(elem('small','Вехи по названному автором этапу жизни; без выдуманных дат.'));
+        const rank=x=>Object.hasOwn(stages,x.lifeStage)?Object.keys(stages).indexOf(x.lifeStage):4;
+        rows.sort((a,b)=>rank(a)-rank(b)||a.messageId-b.messageId);
+      }
+      for(const row of rows){
+        const stamp=typeof row.observedAt==='string'?new Date(row.observedAt):null;
+        const when=stamp&&Number.isFinite(stamp.valueOf())?'Запись '+stamp.toLocaleDateString('ru-RU')+' · ':'';
+        const stage=Object.hasOwn(stages,row.lifeStage)?stages[row.lifeStage]+' · ':'';
+        const card=growthCard(soulFacetLabels[row.facet],stage+when+'Принято · версия '+row.version,row.text,[row]);
+        if(['decision','decision-outcome'].includes(row.facet)&&typeof row.decision?.choice==='string'){
+          const dl=elem('dl');dl.className='decisionFields';
+          for(const [key,label] of [['choice','Поступок'],['reason','Причина'],['outcome','Последствие'],['revision','Пересмотр']]){
+            if(typeof row.decision[key]==='string'&&row.decision[key])dl.append(elem('dt',label),elem('dd',row.decision[key]));
+          }
+          card.append(dl);
+        }
+        group.append(card);
+      }
+      folded.append(group);
+    }
+    if(!entries.length)folded.append(elem('small','Подтверждённая биография пока пуста. События и черты героини появятся здесь после принятия их из обычной переписки.'));
+    if(bio?.limited===true)folded.append(elem('small','Показана ограниченная выборка текущего канона.'));
+    target.append(folded);
+  }
   function drawGrowthTimeline(data,target,assessment){
     if(!data||!Array.isArray(data.periods))return;
     const period=growthSection('periods','Рост за неделю и месяц');
@@ -662,7 +710,7 @@
     }
     if(data.profile || data.timeline || data.localChecks){
       const expanded=growthSection('expanded','Подробнее о развитии');
-      drawGrowthProfile(data.profile,expanded);drawGrowthTimeline(data.timeline,expanded,data.assessment);drawGrowthChecks(data.localChecks,expanded);
+      drawGrowthProfile(data.profile,expanded);drawBiography(data.profile,expanded);drawGrowthTimeline(data.timeline,expanded,data.assessment);drawGrowthChecks(data.localChecks,expanded);
       evolutionList.append(expanded);
     }
     if(data.limited===true)evolutionList.append(elem('small','Показана ограниченная выборка локальных наблюдений.'));

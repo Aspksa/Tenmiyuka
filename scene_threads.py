@@ -38,6 +38,12 @@ QUEEN_BEATS = {
     "рассердилась": ("reaction", "рассердилась"),
     "смутилась": ("reaction", "смутилась"),
     "успокоилась": ("reaction", "успокоилась"),
+    "растерялась": ("reaction", "растерялась"),
+    "почувствовала облегчение": ("reaction", "почувствовала облегчение"),
+    "отвела взгляд": ("visible", "отвела взгляд"),
+    "задержала взгляд на печати": ("visible", "задержала взгляд на печати"),
+    "выдержала паузу": ("visible", "выдержала паузу"),
+    "ответила не сразу": ("visible", "ответила не сразу"),
     "решила выслушать гостя": ("choice", "решила выслушать гостя"),
     "решила сказать правду": ("choice", "решила сказать правду"),
     "решила оставить дверь закрытой": ("choice", "решила оставить дверь закрытой"),
@@ -96,4 +102,72 @@ def meeting_hint(state,signal):
         return "Уже показана надломленная печать: предложи королеве выбор, проверять ли письмо. Ни подмена, ни личность виновного не установлены."
     if signal=="покажи сближение через поступок" and state.get("meeting:care"):
         return "Один знак внимания уже показан. Не повторяй его и не объявляй отношения взаимными: дай место ответной реплике, паузе или отказу."
+    return ""
+
+
+# Only these literal author statements can open/resolve a dialogue anchor.
+# Two finite labels, ordered newest first; former single-label checkpoints are valid.
+EXCHANGE = {}
+for _topic in ("о письме","о ключе","о карте","о встрече","об обещании","о причине ухода"):
+    EXCHANGE["вопрос "+_topic+" остался без ответа"]=(_topic,False)
+    EXCHANGE["ответ на вопрос "+_topic+" прозвучал"]=(_topic,True)
+EXCHANGE_SLOTS=("exchange","exchange:other")
+
+
+def exchanges(state, *, unresolved=False):
+    return [v for k in EXCHANGE_SLOTS if (v:=state.get(k)) in EXCHANGE and
+            (not unresolved or not EXCHANGE[v][1])]
+
+
+def set_exchanges(state,labels):
+    for slot in EXCHANGE_SLOTS:
+        state.pop(slot,None)
+    state.update(zip(EXCHANGE_SLOTS,labels))
+
+
+def update_exchange(state,value):
+    topic,answered=EXCHANGE[value]
+    previous=exchanges(state)
+    others=[v for v in previous if EXCHANGE[v][0]!=topic]
+    if len(others)==len(EXCHANGE_SLOTS):
+        closed=next((v for v in reversed(others) if EXCHANGE[v][1]),None)
+        if closed: others.remove(closed)
+        elif answered: return  # Unrelated answer never displaces an open question.
+        else: others.pop()     # A third explicit opening retains the two newest.
+    set_exchanges(state,[value]+others)
+
+
+OUTSIDE_VIEW = {"покажи сцену со стороны", "покажи этот же момент со стороны"}
+QUEEN_VIEW = {"покажи сцену глазами королевы", "повтори этот момент глазами королевы"}
+REPRISE = {"покажи этот же момент со стороны", "повтори этот момент глазами королевы"}
+for cue in OUTSIDE_VIEW:
+    DIRECTOR[cue] = ("Внешняя точка зрения: доступны реплики и наблюдаемые действия; ни у кого не раскрывай внутренний монолог.")
+for cue in QUEEN_VIEW:
+    DIRECTOR[cue] = ("Точка зрения вымышленной королевы: отдели одно её предположение от того, что она видит. "
+                     "Не сообщай, что думает или чувствует собеседник.")
+DIRECTOR["покажи эмоциональный переход"] = "Останься в роли и времени сцены; не превращай разовый отклик в черту характера."
+DIRECTOR["дай паузе прозвучать"] = "Пауза может остаться без объяснения и без ответной реакции второго персонажа."
+
+
+def undercurrent(state, signal):
+    """One optional beat derived from an established anchor; never a new fact."""
+    if signal in REPRISE:
+        return "Это второй ракурс прежнего момента. Не повторяй поступок как новое событие и не продвигай время."
+    if signal=="покажи эмоциональный переход" and state.get("queen:before") and state.get("queen:reaction"):
+        return ("Покажи разницу между двумя уже названными реакциями в реплике королевы. "
+                + ("Для последней реакции автор назвал причину; не добавляй другую." if state.get("queen:reason") else
+                   "Причина перемены не установлена: не выдавай догадку за причину."))
+    visible=state.get("queen:visible")
+    if signal in OUTSIDE_VIEW | {"крупный план","дай паузе прозвучать"} and visible:
+        return "Последний внешний жест уже показан. Дай увидеть, что изменилось после него, не повторяя жест и не толкуя молчание за собеседника."
+    known=exchanges(state)
+    if signal in QUEEN_VIEW | {"покажи мысли королевы","покажи подтекст диалога","добавь неожиданный поворот"} and known:
+        opened=exchanges(state,unresolved=True)
+        if len(opened)>1:
+            return "Открыты два разных вопроса. Не смешивай их: реплика может вернуться к одному из них; молчание не доказывает ни вины, ни согласия."
+        if opened:
+            return ("Вопрос "+EXCHANGE[opened[0]][0]+" остался открытым. Королева может вернуться к нему иначе; "
+                    "молчание не доказывает ни вины, ни согласия.")
+        return ("Ответ на вопрос "+EXCHANGE[known[0]][0]+" уже прозвучал, но его содержание не установлено этой отметкой. "
+                "Не выдумывай цитату или вывод из неё.")
     return ""

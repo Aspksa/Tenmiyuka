@@ -14,6 +14,7 @@ from cloudru import ChatError
 from scene_continuity import has_active_scene
 from dialogue_context import scene_intent
 from memory import _terms
+from queen_biography import descriptor as _biography_facet
 
 EXPERIENCE_MIGRATION = (
     """CREATE TABLE experience_candidates (
@@ -208,6 +209,7 @@ _FACET_ENDORSE = _ENDORSE | {"пусть это станет чертой тэн
 
 
 def _facet_descriptor(n,prior=None):
+    if authored:=_biography_facet(n):return authored
     if (match:=_FACET_AUTHORED.fullmatch(n)):
         return _FACET_CLAUSES[match["clause"]]
     if n in _FACET_ENDORSE and prior and (match:=_FACET_PROPOSAL.fullmatch(_norm(prior))):
@@ -693,7 +695,7 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
     # Explicit author direction or a narrow, source-checked endorsement. Do not
     # infer a permanent attitude from improvised character dialogue.
     previous_taste=None
-    authored=_CHARACTER.fullmatch(n) or _HOBBY.fullmatch(n) or _FACET_AUTHORED.fullmatch(n)
+    authored=_CHARACTER.fullmatch(n) or _HOBBY.fullmatch(n) or _FACET_AUTHORED.fullmatch(n) or _biography_facet(n)
     if n in _FACET_ENDORSE and previous_assistant:
         pid,prior=previous_assistant
         if not _unsafe(prior,secret,check_fiction=False) and len(prior)<=240 and (

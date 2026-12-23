@@ -274,3 +274,8 @@ dialog{background:#1b191a;border:1px solid #4b3b2b;border-radius:18px;box-shadow
   @keyframes growthValueReveal{from{opacity:.55}to{opacity:1}}
   #memoryLedger .growthCountChanged .growthBar,#memoryLedger .growthCountChanged strong{animation:growthValueReveal 220ms ease-out 1}
 }
+/* The soul is a local character album inside the existing tree, not a new page. */
+#memoryLedger .soulGroup{padding:.75rem 0 .45rem;border-top:1px solid var(--line);min-width:0}
+#memoryLedger .soulGroup>strong{display:block;color:#e3c28d;font-weight:600;line-height:1.55;font-size:.84rem}
+#memoryLedger .soulGroup>small{display:block;color:var(--muted);font-size:.72rem;line-height:1.5}
+#memoryLedger .soulGroup .ledgerCard:last-child{border-bottom:0}

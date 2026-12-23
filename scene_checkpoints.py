@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from cloudru import ChatError
 import scene_continuity as stage
-from scene_threads import AUDIENCES, CARE, CAUSES, DIRECTOR, MEETING_RESULTS, MEETINGS, NAMES, NEXT_MEETING, line_command
+from scene_threads import AUDIENCES, CARE, CAUSES, DIRECTOR, EXCHANGE, EXCHANGE_SLOTS, MEETING_RESULTS, MEETINGS, NAMES, NEXT_MEETING, line_command
 
 CHECKPOINT_MIGRATION = (
     """CREATE TABLE scene_checkpoints (
@@ -73,6 +73,9 @@ def _vocabulary():
                     "queen:reason":{reason for _,reason in CAUSES.values()}})
     for slot,value in stage.QUEEN_BEATS.values():
         allowed.setdefault("queen:"+slot,set()).add(value)
+    for slot in EXCHANGE_SLOTS:
+        allowed[slot]=set(EXCHANGE)
+    allowed["queen:before"]=set(allowed["queen:reaction"])
     for slot, item in stage._GARMENTS.values():
         for actor in stage._WHO:
             allowed["wear:"+actor+":"+slot] = {item} | {item+" (цвет: "+color+")" for color in stage._COLOR_LABEL.values()}
@@ -150,7 +153,7 @@ def record_checkpoint(conn,cid,user_id,answer_id,text,answer,*,secret=None):
         return
     line=stage._line(text)
     cmd=line_command(line) if not (stage._RESET.search(line) or stage._ALT.search(line) or stage._BANNED_CLAUSE.search(line)) else None
-    if line.startswith("новая сцена") or (not cmd and stage._START.match(line) and not line.startswith(("в нашей сцене","в этой сцене","в сцене"))):
+    if line.startswith("новая сцена") or (not cmd and line.rstrip(" .!?") not in DIRECTOR and stage._START.match(line) and not line.startswith(("в нашей сцене","в этой сцене","в сцене"))):
         seed=None
     if row and seed is None:
         # Cascades to named timelines too (including after a gap/corruption).
@@ -292,9 +295,11 @@ class SceneCheckpoints:
                 # A cut advances time. A preview at the boundary can carry the
                 # last established outcome, not stale props, outfits or consent.
                 active, state, events=stage._stage(text, (), seed=anchors)
-                if not active or not state.get("meeting:previous"):
+                if not active or not (state.get("meeting:previous") or state.get("exchange")):
                     return {"checkpoint":None}
                 anchors=(state,events)
+            if text is not None:
+                anchors=(stage.shot_state(anchors[0],signal.rstrip(" .!?")),anchors[1])
             labels=stage.anchor_labels(*anchors)
             if branch:
                 labels.insert(0,f"Только сюжетная линия «{branch[0]}» (источники в диапазоне №{branch[2]}–{branch[3]}). Не смешивай её с другими линиями.")

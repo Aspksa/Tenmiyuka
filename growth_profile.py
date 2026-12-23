@@ -12,6 +12,7 @@ from lesson_review import _LABELS
 from local_retrieval import _private
 from persistent_vectors import _ACTIVE
 from persona import NAME, TAILS, TITLE
+from queen_biography import LABELS as BIOGRAPHY_FACETS, biography
 
 _SCAN=96
 _FACETS={
@@ -164,6 +165,6 @@ def growth_profile(con,cid="",secret=None):
         if len(links)>=6:limited=True;continue
         links.append({"from":a["skill"],"to":b["skill"],"fromLabel":a["skillLabel"],"toLabel":b["skillLabel"],
                       "reason":reason,"sources":[a,b]})
-    return dict(facets=list(facets.values()),conflicts=conflicts,links=links,limited=limited,
+    return dict(biography=biography(con,cid,secret),facets=list(facets.values()),conflicts=conflicts,links=links,limited=limited,
                 canon=dict(protected=True,name=NAME,title=TITLE,tails=TAILS,source="persona.py",
                     note="Это заданный образ. Наблюдения из переписки его не меняют."))
