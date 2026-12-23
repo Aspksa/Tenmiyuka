@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PROTECTED = (
     "bootstrap/runtime.ps1", "bootstrap/launch.ps1", "bootstrap/rescue.ps1",
-    "bootstrap/deps.py", "main.py", "web/index.html",
+    "bootstrap/deps.py", "main.py", "storage.py", "web/index.html",
     "requirements.lock", "package.json", "package-lock.json",
 )
 
@@ -53,6 +53,7 @@ setlocal EnableExtensions DisableDelayedExpansion
 title Tenmiyuka
 chcp 65001 >nul
 set "TENMIYUKA_CHECK_ONLY=0"
+set "TENMIYUKA_BACKUP_DB=0"
 set "TENMIYUKA_FORCE_PORTABLE=0"
 set "TENMIYUKA_OFFLINE=0"
 set "TENMIYUKA_SAFE_MODE=0"
@@ -61,6 +62,7 @@ set "TENMIYUKA_RECOVERY_SHA=RECOVERY_HASH"
 set "TENMIYUKA_BOOT_ROOT=%~dp0"
 :args
 if "%~1"=="" goto start
+if /i "%~1"=="-BackupDB" set "TENMIYUKA_BACKUP_DB=1"
 if /i "%~1"=="-CheckOnly" set "TENMIYUKA_CHECK_ONLY=1"
 if /i "%~1"=="-ForcePortable" set "TENMIYUKA_FORCE_PORTABLE=1"
 if /i "%~1"=="-Offline" set "TENMIYUKA_OFFLINE=1"
@@ -69,6 +71,7 @@ if /i "%~1"=="-NoBrowser" set "TENMIYUKA_NO_BROWSER=1"
 shift /1
 goto args
 :start
+if "%TENMIYUKA_BACKUP_DB%"=="1" set "TENMIYUKA_SAFE_MODE=1"
 set "PUSHED=0"
 pushd "%TENMIYUKA_BOOT_ROOT%" >nul 2>nul
 if errorlevel 1 goto launch

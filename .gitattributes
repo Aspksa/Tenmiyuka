@@ -9,3 +9,4 @@ package-lock.json -text
 *.py text eol=lf
 bootstrap/deps.py -text
 main.py -text
+storage.py -text

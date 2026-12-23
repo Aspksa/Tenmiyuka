@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import socket
 import threading
+import tempfile
 import unittest
 from unittest.mock import patch
 import urllib.request
@@ -15,6 +16,16 @@ SPEC.loader.exec_module(app)
 
 
 class ServerTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        db = app.Database(Path(folder.name))
+        db.initialize()
+        db.set_setting("test", "private-value")
+        change = patch.object(app, "DB", db)
+        change.start()
+        self.addCleanup(change.stop)
+
     def test_runtime(self):
         app.check_runtime()
 
@@ -36,6 +47,8 @@ class ServerTests(unittest.TestCase):
                 with opener.open(url + "health", timeout=5) as response:
                     health = json.load(response)
                 self.assertEqual(health["status"], "ready")
+                self.assertEqual(health["database"]["status"], "ready")
+                self.assertNotIn("private-value", json.dumps(health))
                 self.assertEqual(health["instance"], server.instance)
                 with opener.open(url, timeout=5) as response:
                     self.assertIn(b"Tenmiyuka", response.read())
@@ -48,4 +61,6 @@ class ServerTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    # The Windows workflow runs this file directly. Include database tests too.
+    from test_storage import DatabaseTests
     unittest.main()

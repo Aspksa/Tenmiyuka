@@ -11,7 +11,7 @@ function Run-Check([string]$Project,[string[]]$Flags) {
 }
 try {
     [void][IO.Directory]::CreateDirectory($first)
-    foreach ($name in @('Tenmiyuka.bat','main.py','requirements.lock','package.json','package-lock.json')) {
+    foreach ($name in @('Tenmiyuka.bat','main.py','storage.py','requirements.lock','package.json','package-lock.json')) {
         [IO.File]::Copy((Join-Path $root $name),(Join-Path $first $name))
     }
     foreach ($directory in @('bootstrap','web')) {
@@ -28,6 +28,10 @@ try {
     Push-Location $testRoot
     try {
         Run-Check $first @('-ForcePortable','-CheckOnly')
+        $databaseHash=(Get-FileHash -LiteralPath (Join-Path $first 'data\tenmiyuka.sqlite3')).Hash
+        Run-Check $first @('-ForcePortable','-Offline','-BackupDB')
+        $copies=@(Get-ChildItem -LiteralPath (Join-Path $first 'data\backups') -Filter '*.sqlite3')
+        if ($copies.Count -ne 1) { throw 'SQLite backup was not created.' }
         Move-Item -LiteralPath $first -Destination $second
         $expected=(Get-FileHash -LiteralPath (Join-Path $second 'main.py')).Hash
         [IO.File]::WriteAllText((Join-Path $second 'main.py'),'broken')
@@ -57,6 +61,7 @@ try {
             Run-Check $deepProject @('-ForcePortable','-Offline','-CheckOnly')
             Run-Check $deepProject @('-ForcePortable','-Offline','-CheckOnly','-SafeMode')
         } finally { Move-Item -LiteralPath $deepProject -Destination $second }
+        if ((Get-FileHash -LiteralPath (Join-Path $second 'data\tenmiyuka.sqlite3')).Hash -ne $databaseHash) { throw 'Database changed during checks or relocation.' }
         if (-not (Test-Path -LiteralPath (Join-Path $second 'logs\launch.log'))) { throw 'Log missing.' }
     } finally { Pop-Location }
 } finally {

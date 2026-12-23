@@ -25,9 +25,11 @@ p { color: #a4a19a; line-height: 1.55; }
 <div><dt>Python</dt><dd id="python">—</dd></div>
 <div><dt>Node.js</dt><dd id="node">—</dd></div>
 <div><dt>SQLite</dt><dd id="sqlite">—</dd></div>
+<div><dt>База данных</dt><dd id="database">—</dd></div>
+<div><dt>Запусков</dt><dd id="launches">—</dd></div>
 <div><dt>Порт</dt><dd id="port">—</dd></div>
 </dl>
-<p>Стартовая инфраструктура готова к разработке ИИ.</p>
+<p>Файл базы данных хранится в папке проекта<br><code>data/tenmiyuka.sqlite3</code></p>
 </main>
 <script>
 const update = async () => {
@@ -40,7 +42,13 @@ const update = async () => {
     for (const key of ['python', 'sqlite', 'port']) document.getElementById(key).textContent = data[key];
     document.getElementById('mode').textContent = data.mode === 'safe' ? 'Резервный' : 'Основной';
     document.getElementById('node').textContent = data.node ? 'Готов' : 'Не задействован';
+    const db = data.database;
+    const label = {ready: 'Подключена', readonly: 'Только чтение', unavailable: 'Недоступна'};
+    document.getElementById('database').textContent = label[db.status] || 'Недоступна';
+    document.getElementById('launches').textContent = db.launches ?? '—';
   } catch {
+    document.getElementById('database').textContent = 'Нет связи';
+    document.getElementById('launches').textContent = '—';
     document.getElementById('status').textContent = 'Сервер недоступен';
     document.getElementById('status').style.color = '#dcad88';
   }

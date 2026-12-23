@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import hashlib
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,11 +22,27 @@ ROOT = Path(os.environ.get("TENMIYUKA_ROOT", Path(__file__).resolve().parent))
 SAFE_MODE = os.environ.get("TENMIYUKA_SAFE_MODE") == "1"
 HOST = "127.0.0.1"
 
+# Isolated and embeddable Python omit the script directory from sys.path.
+sys.path.append(str(Path(__file__).absolute().parent))
+from storage import Database, StorageError
+
+DB = Database(ROOT)
+DB_ERRORS = (sqlite3.Error, OSError, StorageError)
+
+
+def database_health():
+    try:
+        info = DB.status()
+        return {"status": "readonly" if SAFE_MODE else "ready",
+                "schema": info["schema"], "launches": info["launches"]}
+    except DB_ERRORS:
+        return {"status": "unavailable"}
+
 
 def check_runtime() -> None:
     if sys.version_info < (3, 13):
         raise RuntimeError("Python 3.13 or newer required.")
-    with sqlite3.connect(":memory:") as connection:
+    with closing(sqlite3.connect(":memory:")) as connection:
         if connection.execute("SELECT 1").fetchone() != (1,):
             raise RuntimeError("SQLite check failed.")
     if hashlib.sha256(b"Tenmiyuka").digest_size != 32:
@@ -47,7 +64,7 @@ def create_server(preferred: int = 0) -> ThreadingHTTPServer:
                     "mode": "safe" if SAFE_MODE else "normal",
                     "python": sys.version.split()[0], "sqlite": sqlite3.sqlite_version,
                     "node": bool(os.environ.get("TENMIYUKA_NODE")) and not SAFE_MODE,
-                    "port": port,
+                    "port": port, "database": database_health(),
                 }).encode("utf-8")
                 mime = "application/json; charset=utf-8"
             elif self.path == "/":
@@ -119,6 +136,8 @@ def serve(no_browser: bool) -> int:
             "pid": os.getpid(), "url": url, "port": server.server_port,
             "instance": server.instance, "mode": "safe" if SAFE_MODE else "normal",
         }), "utf-8")
+        if not SAFE_MODE:
+            DB.record_launch()
         temporary.replace(state)
         print(f"Tenmiyuka ready: {url}", flush=True)
         print("Press Ctrl+C to stop.", flush=True)
@@ -141,8 +160,22 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Tenmiyuka runtime")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--backup-db", action="store_true")
     args = parser.parse_args()
+    if args.backup_db or os.environ.get("TENMIYUKA_BACKUP_DB") == "1":
+        print(f"SQLite backup: {DB.backup()}", flush=True)
+        return 0
     check_runtime()
+    try:
+        if SAFE_MODE:
+            DB.inspect()
+        else:
+            DB.initialize()
+        print(f"SQLite database checked: {DB.path}", flush=True)
+    except DB_ERRORS as exc:
+        print(f"Database unavailable: {exc}", file=sys.stderr, flush=True)
+        if not SAFE_MODE or args.check:
+            return 1
     # Only the normal launcher may provide isolated, locked app dependencies.
     lock = ROOT / "requirements.lock"
     has_requirements = lock.is_file() and any(
@@ -164,6 +197,6 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, sqlite3.Error) as exc:
         print(f"Startup failed: {exc}", file=sys.stderr, flush=True)
         raise SystemExit(1)
