@@ -42,12 +42,17 @@ class ChatTests(unittest.TestCase):
             change.start()
             self.addCleanup(change.stop)
         self.calls = []
-        def fake(key, payload=None):
+        def fake(key, payload=None, *, stream_emit=None):
             if key != KEY:
                 raise cloudru.ChatError("Неверный ключ", 502)
             if payload is None:
                 return CATALOG
             self.calls.append(payload)
+            if stream_emit is not None:
+                self.assertIs(payload.get("stream"), True)
+                stream_emit("Тестовый ")
+                stream_emit("ответ")
+                return "Тестовый ответ"
             return {"choices": [{"message": {"content": "Тестовый ответ"}}]}
         mock = patch.object(cloudru, "request", side_effect=fake)
         mock.start()
