@@ -14,3 +14,6 @@ chat.py -text
 cloudru.py -text
 web/style.css -text
 web/chat.js -text
+memory.py -text
+chat_drafts.py -text
+web/memory.js -text
