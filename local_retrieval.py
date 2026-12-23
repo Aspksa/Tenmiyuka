@@ -3,7 +3,7 @@
 Not embeddings, not an LLM. Hashes avoid a second copy of raw words, not
 encryption. Existing messages and confirmed notes remain in the local database.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import re
 import unicodedata
@@ -220,6 +220,32 @@ def date_filter(query):
     try: day=datetime.strptime(first,"%Y-%m-%d").date()
     except ValueError: return False,""
     return day,rest.strip()
+
+
+def archive_window(query,today):
+    """Inclusive user-local calendar dates. Malformed ranges must not become a broad search."""
+    s=" ".join(query.casefold().split())
+    oldest=s.startswith("сначала ранние: ")
+    if oldest:s=s.removeprefix("сначала ранние: ")
+    range_match=re.fullmatch(r"с (\d{4}-\d{2}-\d{2}) по (\d{4}-\d{2}-\d{2})(?: (.*))?",s)
+    try:
+        if range_match:
+            first,last=(datetime.strptime(v,"%Y-%m-%d").date() for v in range_match.groups()[:2])
+            if first>last:return False,"",oldest
+            return (first,last),(range_match[3] or ""),oldest
+        if re.match(r"^с \d{4}-",s):return False,"",oldest
+        m=re.fullmatch(r"(сегодня|вчера|за прошлую неделю|за прошлый месяц)(?: (.*))?",s)
+        if m:
+            marker=m[1]
+            if marker in {"вчера","сегодня"}:first=last=today-timedelta(days=int(marker=="вчера"))
+            elif marker=="за прошлую неделю":
+                last=today-timedelta(days=today.weekday()+1);first=last-timedelta(days=6)
+            else:
+                last=today.replace(day=1)-timedelta(days=1);first=last.replace(day=1)
+            return (first,last),(m[2] or ""),oldest
+        day,subject=date_filter(s)
+        return ((day,day) if day else day),subject,oldest
+    except (ValueError,OverflowError):return False,"",oldest
 
 
 def mark_index_pending(con,uid,aid):

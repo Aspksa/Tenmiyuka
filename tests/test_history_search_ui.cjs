@@ -8,7 +8,7 @@ const quote='Фрагмент прошлого диалога · 2026-12-01\nП�
 const found={conversationId:second,userId:2,assistantId:3,text:quote,localDate:'2026-12-01',matchType:'concept'};
 const draft=id=>({id,rev:0,text:'',requestId:'',sentText:''});
 async function test(browser,width){
-  const context=await browser.newContext({viewport:{width,height:820}});
+  const context=await browser.newContext({viewport:{width,height:820},timezoneId:'Asia/Vladivostok'});
   try{
     const page=await context.newPage(), requests=[], errors=[];page.on('pageerror',err=>errors.push(String(err)));
     await page.route('**/*',async r=>{
@@ -25,8 +25,9 @@ async function test(browser,width){
         case '/api/draft-get':return r.fulfill({json:{draft:draft(b.id)}});
         case '/api/history':return r.fulfill({json:{messages:b.id===second?[{role:'user',content:'Вождение на автодроме.',messageId:2},{role:'assistant',content:'Удачи!',messageId:3}]:[{role:'user',content:'Привет'},{role:'assistant',content:'Привет!'}]}});
         case '/api/history-search':
+          assert.equal(b.offsetMinutes,600);
           if(b.query==='медленный'){await new Promise(r=>setTimeout(r,550));return r.fulfill({json:{turns:[{...found,text:'СТАРЫЙ РЕЗУЛЬТАТ'}],more:false}}).catch(()=>{});}
-          return r.fulfill({json:{turns:b.query==='вождение'?[found]:[],more:false}});
+          return r.fulfill({json:{turns:b.query==='вождение'?[found]:[],more:false,status:b.query==='вождение'?'found':'not-found'}});
         default:throw Error(u.pathname);
       }
     });
@@ -42,7 +43,7 @@ async function test(browser,width){
     assert.equal(await page.evaluate(()=>document.activeElement?.dataset.messageId),'2');
     assert(requests.some(([url,b])=>url==='/api/history'&&b.id===second&&b.includeIds===true));
     await page.locator('#historyButton').click();await page.locator('#historySearch').fill('нет такого');
-    await page.waitForFunction(()=>document.querySelector('#historySearchStatus').textContent.includes('Совпадений нет'));
+    await page.waitForFunction(()=>document.querySelector('#historySearchStatus').textContent.includes('Это не доказывает'));
     await page.locator('#historySearch').fill('');assert.equal(await page.locator('#threads .row').count(),2);
     await page.locator('#closeHistory').click();
     assert.equal(requests.filter(([url])=>url==='/api/send').length,0);assert.deepEqual(errors,[]);

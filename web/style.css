@@ -702,3 +702,18 @@ body>header::after{
   #messages .sceneFoldStart .sceneFoldToggle{border-color:ButtonText;color:ButtonText}
   #messages .sceneFoldStart .sceneFoldToggle:focus-visible{outline-color:Highlight}
 }
+
+/* Source evidence under the existing graph and growth disclosure. */
+#memoryGraph .growthSource{display:inline-flex;max-inline-size:100%;min-block-size:32px;padding:4px 7px;white-space:normal;overflow-wrap:anywhere;color:var(--gold);font-size:.77rem;line-height:1.4;text-align:start}
+#memoryGraph .graphDetail li .growthSource{display:flex;margin-block:3px}
+#memoryGraph .graphEvidence{min-inline-size:0;overflow-wrap:anywhere}
+#memoryGraph .graphEvidence details{border-top:1px solid var(--line);padding-block:7px}
+#memoryGraph .graphEvidence .ledgerCard{padding:9px 0;border-bottom:1px solid var(--line);min-inline-size:0}
+#memoryGraph .graphEvidence .ledgerCard :is(strong,small){display:block;font-size:.81rem;line-height:1.55}
+#memoryGraph .graphEvidence .ledgerCard p{white-space:pre-wrap;overflow-wrap:anywhere;margin:5px 0;color:var(--text);font-size:.84rem}
+#memoryGraph .graphEvidence .ledgerWarning strong{color:var(--gold)}
+#memoryLedger .labComparison{border-inline-start:1px solid #80613d77;padding-inline-start:9px;margin-block:7px;min-inline-size:0}
+#memoryLedger .labComparison .soulSources{margin-block:2px}
+#messages .messageDetails>.reasoningReceipt{display:block;color:#dbbf93;font-size:.75rem;line-height:1.5;overflow-wrap:anywhere}
+@media (max-width:780px){#memoryGraph .growthSource{min-block-size:44px}}
+@media (forced-colors:active){#memoryLedger .labComparison{border-color:GrayText}#messages .messageDetails>.reasoningReceipt{color:CanvasText}}

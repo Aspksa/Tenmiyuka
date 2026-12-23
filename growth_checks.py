@@ -73,6 +73,42 @@ def _source():
             and classify("promise", None)[1] == "model_statement")
 
 
+# Local reasoning checks use production code and fictional inputs only.
+def _compare():
+    from decision_reasoning import check
+    a=check("Сравни А и Б. А: 800,50 ₽, 3 дня. Б: 1000 ₽, 1 день. Приоритет: цена.")
+    b=check("Сравни А и Б. А: 800 ₽. Предположение: Б: 600 ₽. Приоритет: цена.")
+    return (a.kind=="compare" and "199,50 ₽" in a.hint and "выбор: А" in a.hint and
+            "По сроку выигрывает Б" in a.hint and b.kind=="uncertain" and "выигрывает" not in b.hint)
+
+
+def _update():
+    from decision_reasoning import check
+    q="Сравни А и Б. А: 800 ₽, 3 дня. Б: 1000 ₽, 1 день. Приоритет: цена."
+    h=_pair(q,"Синтетический ответ.")+_pair("Поправка: А — 1200 ₽","Синтетический ответ.")
+    x=check("Поправка: Б — 1300 ₽",h)
+    return (x.kind=="update" and "100 ₽" in x.hint and "выбор: А" in x.hint and
+            check("Поправка: Б — 1300 ₽",h+_pair("Закрыли тему.","Поняла.")) is None)
+
+
+def _consequence():
+    from decision_reasoning import check
+    rule="Если дверь закрыта, то лампа горит. "
+    yes=check(rule+"Факт: дверь закрыта. Следует ли, что лампа горит?")
+    reverse=check(rule+"Факт: лампа горит. Следует ли, что дверь закрыта?")
+    conflict=check(rule+"Факт: дверь закрыта. Факт: лампа не горит. Следует ли, что лампа горит?")
+    return yes.kind=="verify" and reverse.kind=="uncertain" and conflict.kind=="uncertain"
+
+
+def _plan_and_transfer():
+    from decision_reasoning import check
+    plan=check("Цель: написать главу. Уже сделано: есть завязка. Не хватает: название. Разбей на шаги.")
+    q="Тогда: расход высокий. Сейчас: расход низкий. Подойдет ли прошлый урок?"
+    return (plan.kind=="plan" and "выполненную часть" in plan.hint and
+            check(q).kind=="uncertain" and check(q,memory_attached=True).kind=="verify" and
+            "различаются" in check(q,memory_attached=True).hint)
+
+
 # Fixed cases, recomputed on demand; no mutable or cross-user report cache.
 _CASES = (
     ("scene", "Продолжение сцены", _scene, "«Дальше» продолжает игру после сцены, но не после бытового разговора."),
@@ -81,6 +117,10 @@ _CASES = (
     ("correction", "Поправка с опорой", _correction, "Ошибка привязана к предыдущей реплике, но не к цитате или старой теме."),
     ("reference", "Неоднозначный намёк", _reference, "Для одного предложения найдена опора; при двух вариантах выбор не угадан."),
     ("initiative", "Уместная инициатива", _initiative, "Незавершённый выбор учтён; после «Закрыли тему» локальная подсказка к нему не возвращает."),
+    ("compare", "Точное сравнение и предположение", _compare, "Проверяются цена и срок; предположение не объявляется фактом."),
+    ("update", "Пересчёт после двух поправок", _update, "Новые условия заменяют прежние в той же задаче; смена темы прекращает пересчёт."),
+    ("consequence", "Условие, следствие и противоречие", _consequence, "Прямой вывод проверен; обратный вывод и несовместимые посылки не выдаются за доказанные."),
+    ("plan-transfer", "План и применимость опыта", _plan_and_transfer, "Выполненный шаг не повторён; без приложенного урока нет основания для вывода о его применимости."),
     ("source", "Факт, вымысел и обещание", _source, "Ни мотив, ни исход не додуманы; сцена, неподтверждённая запись и обещание модели различены."),
 )
 

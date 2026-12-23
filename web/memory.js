@@ -300,29 +300,48 @@
   const graphNotice=elem('p');graphNotice.setAttribute('role','status');
   const graphCanvas=elem('div');graphCanvas.className='graphCanvas';
   const graphDetail=elem('div');graphDetail.className='graphDetail';
-  graph.append(graphCaption,elem('p','Связи показывают общий источник или похожую тему, а не доказанный факт.'),graphCanvas,graphDetail,graphNotice);
+  const graphEvidence=elem('div');graphEvidence.className='graphEvidence';
+  graph.append(graphCaption,elem('p','Связи показывают общий источник, тему или явную последовательность подтверждённых записей. Это не доказательство причинности само по себе.'),graphCanvas,graphDetail,graphEvidence,graphNotice);
   panel.insertBefore(graph,form);
   let graphGeneration=0, graphSelected=null;
   const svgEl=(name,attrs={})=>{const el=document.createElementNS('http://www.w3.org/2000/svg',name);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));return el;};
   function graphDraw(data){
-    graphCanvas.replaceChildren();graphDetail.replaceChildren();
+    graphCanvas.replaceChildren();graphDetail.replaceChildren();graphEvidence.replaceChildren();
     if(!Array.isArray(data.nodes) || !Array.isArray(data.edges) || data.nodes.length>20 || data.edges.length>100)throw Error('Некорректная карта памяти.');
     const nodes=data.nodes.filter(n=>typeof n?.memoryId==='string' && typeof n.text==='string' && Number.isInteger(n.version));
     if(!nodes.length){graphNotice.textContent='Подтверждённых записей пока нет.';graphSelected=null;return;}
     const ids=new Map(nodes.map((n,i)=>[n.memoryId,{n,i}]));
+    const relationKinds={
+      'decision-outcome':'Решение → последствие','outcome-position':'Последствие → позиция','event-tradition':'Эпизод → традиция',
+      'shared-source':'Общий источник','topic':'Общая тема','same-dialogue':'Один диалог','exact-copy':'Точное совпадение'
+    };
+    const linksOf=(n)=>({conversationId:n.sourceId,messageId:n.messageId});
+    const validLink=r=>typeof r?.conversationId==='string'&&Number.isSafeInteger(r?.messageId)&&r.messageId>0;
+    const stamp=value=>{const d=typeof value==='string'?new Date(value):null;return d&&Number.isFinite(d.getTime())?d.toLocaleString('ru-RU',{dateStyle:'medium',timeStyle:'short'}):'';};
     const edges=data.edges.filter(e=>ids.has(e.source) && ids.has(e.target) && e.source!==e.target && typeof e.reason==='string');
     const canvas=svgEl('svg',{viewBox:'0 0 320 284',role:'group','aria-label':'Связи подтверждённых записей'});
+    const defs=svgEl('defs'),arrow=svgEl('marker',{id:'memoryProofArrow',viewBox:'0 0 8 8',refX:7,refY:4,markerWidth:5,markerHeight:5,orient:'auto'});arrow.append(svgEl('path',{d:'M0 0 L8 4 L0 8 Z',fill:'#e1ba7f'}));defs.append(arrow);canvas.append(defs);
     // Fixed stable orbit: relation lines are evidence of association, not motion.
     const cx=160,cy=137,r=nodes.length<=2?72:105;
     const coords=nodes.map((n,i)=>{const a=-Math.PI/2+2*Math.PI*i/nodes.length;return nodes.length===1?[cx,cy]:[cx+r*Math.cos(a),cy+r*Math.sin(a)];});
     canvas.append(svgEl('circle',{cx,cy,r,fill:'none',stroke:'#9d7c4734','stroke-dasharray':'3 6'}));
-    for(const edge of edges){const [x1,y1]=coords[ids.get(edge.source).i],[x2,y2]=coords[ids.get(edge.target).i];const l=svgEl('line',{x1,y1,x2,y2,stroke:'#b48c55','stroke-width':1.2,opacity:.55});const title=svgEl('title');title.textContent=edge.reason;l.append(title);canvas.append(l);}
+    for(const edge of edges){const [x1,y1]=coords[ids.get(edge.source).i],[x2,y2]=coords[ids.get(edge.target).i];
+      const typed=['decision-outcome','outcome-position','event-tradition'].includes(edge.kind),exact=edge.kind==='exact-copy';
+      const length=Math.hypot(x2-x1,y2-y1),inset=typed&&length>16?14/length:0;
+      const l=svgEl('line',{x1,y1,x2:x2-(x2-x1)*inset,y2:y2-(y2-y1)*inset,stroke:typed?'#e1ba7f':exact?'#a6c4b1':'#b48c55','stroke-width':typed?2:1.2,opacity:typed ? .9 : .55});
+      if(typed)l.setAttribute('marker-end','url(#memoryProofArrow)');if(exact)l.setAttribute('stroke-dasharray','2 3');l.dataset.relation=Object.hasOwn(relationKinds,edge.kind)?edge.kind:'association';
+      const title=svgEl('title');title.textContent=edge.reason;l.append(title);canvas.append(l);}
     const elements=new Map();
     function select(n){
       graphSelected=n.memoryId;for(const [id,g] of elements){g.classList.toggle('chosen',id===n.memoryId);g.setAttribute('aria-pressed',String(id===n.memoryId));}
       graphDetail.replaceChildren(elem('strong',title(n.kind)+(n.importance==='important'?' · важное':'')),elem('p',n.text),elem('small',n.sourceTitle?'Источник: '+n.sourceTitle:'Личная запись'));
+      if(n.status==='current'||n.status==='closed'){graphDetail.append(elem('small',(n.scope==='fiction'?'Художественная история · ':'')+(n.status==='closed'?'Закрытая запись':'Действующая версия')+' · версия '+n.version+(stamp(n.updatedAt)?' · '+stamp(n.updatedAt):'')));}
+      if(n.previousVersion?.status==='historical'&&Number.isInteger(n.previousVersion.version)&&n.previousVersion.version<n.version)graphDetail.append(elem('small','Прежняя версия '+n.previousVersion.version+' · история'+(stamp(n.previousVersion.when)?' · '+stamp(n.previousVersion.when):'')+'; не используется как действующая.'));
+      if(validCount(n.sourceCount)&&n.sourceCount>1)graphDetail.append(elem('small','Дословных совпадений в проверенной выборке: '+n.sourceCount));
+      const seenSources=new Set();for(const ref of [linksOf(n),...bounded(n.sources,8)]){if(!validLink(ref))continue;const key=ref.conversationId+':'+ref.messageId;if(seenSources.has(key))continue;seenSources.add(key);graphDetail.append(sourceControl('К сообщению №'+ref.messageId,ref));}
+      if(n.moreSources===true)graphDetail.append(elem('small','Показана часть точных источников.'));
       const links=edges.filter(e=>e.source===n.memoryId||e.target===n.memoryId);
-      if(links.length){const list=elem('ul');for(const e of links){const other=ids.get(e.source===n.memoryId?e.target:e.source).n;const li=elem('li',e.reason+' · '+other.text);list.append(li);}graphDetail.append(list);}
+      if(links.length){const list=elem('ul');for(const e of links){const other=ids.get(e.source===n.memoryId?e.target:e.source).n;const li=elem('li',e.reason+' · '+other.text);if(validLink(linksOf(other)))li.append(sourceControl('К сообщению №'+other.messageId,linksOf(other)));list.append(li);}graphDetail.append(list);}
       else graphDetail.append(elem('small','Прямых связей с показанными записями нет.'));
     }
     nodes.forEach((n,i)=>{
@@ -335,6 +354,18 @@
       elements.set(n.memoryId,g);canvas.append(g);
     });
     graphCanvas.append(canvas);
+    if(edges.some(e=>['decision-outcome','outcome-position','event-tradition','exact-copy'].includes(e.kind)))graphCanvas.append(elem('small','Стрелка: явно связанная запись · пунктир: точное совпадение'));
+    // These are view-only, source-backed groups. No checkbox, merging, deletion
+    // or attachment is performed from the knowledge graph.
+    const conflicts=bounded(data.conflicts,8).filter(c=>typeof c?.current==='string'&&typeof c.proposed==='string'&&validLink({conversationId:c.sourceId,messageId:c.messageId}));
+    const duplicates=bounded(data.duplicates,8).filter(d=>validCount(d?.count)&&d.count>=2&&Array.isArray(d.memoryIds)&&d.memoryIds.length>=2);
+    if(conflicts.length||duplicates.length){
+      const details=elem('details'),caption=elem('summary','Уточнения и совпадения');details.append(caption,elem('p','Предложения не меняют действующие записи. Совпадающие записи не объединяются автоматически.'));
+      for(const row of conflicts){const card=elem('article');card.className='ledgerCard ledgerWarning';card.append(elem('strong','Возможное противоречие'),elem('small','Действует'),elem('p',row.current),elem('small','Предложено · не принято'),elem('p',row.proposed),sourceControl('К поправке №'+row.messageId,{conversationId:row.sourceId,messageId:row.messageId}));details.append(card);}
+      for(const group of duplicates){const card=elem('article');card.className='ledgerCard';card.append(elem('strong','Точное совпадение · '+group.count+' записи'));
+        for(const ident of new Set(group.memoryIds.slice(0,12))){const n=ids.get(ident)?.n;if(!n)continue;const line=elem('small','Версия '+n.version+(n.sourceTitle?' · '+n.sourceTitle:''));card.append(line);if(validLink(linksOf(n)))card.append(sourceControl('К сообщению №'+n.messageId,linksOf(n)));}details.append(card);}
+      graphEvidence.append(details);
+    }
     graphNotice.textContent=nodes.length+' записей · '+edges.length+' связей'+(data.more?' · показана часть карты':'');
     if(graphSelected && ids.has(graphSelected))select(ids.get(graphSelected).n);else graphSelected=null;
   }
@@ -343,9 +374,9 @@
     if(!state || !panel.open || !graph.open)return;
     graphNotice.textContent='Читаю карту на этом компьютере…';
     try{const data=await request('memory-graph');if(ticket!==graphGeneration || !panel.open || !graph.open)return;graphDraw(data);}
-    catch(e){if(ticket===graphGeneration){graphCanvas.replaceChildren();graphDetail.replaceChildren();graphNotice.textContent=e.message || 'Карта недоступна.';}}
+    catch(e){if(ticket===graphGeneration){graphCanvas.replaceChildren();graphDetail.replaceChildren();graphEvidence.replaceChildren();graphNotice.textContent=e.message || 'Карта недоступна.';}}
   }
-  graph.addEventListener('toggle',()=>{if(!graph.open){++graphGeneration;graphCanvas.replaceChildren();graphDetail.replaceChildren();graphSelected=null;}else void refreshGraph();});
+  graph.addEventListener('toggle',()=>{if(!graph.open){++graphGeneration;graphCanvas.replaceChildren();graphDetail.replaceChildren();graphEvidence.replaceChildren();graphSelected=null;}else void refreshGraph();});
   const checkpointBox=elem('details'),checkpointLabel=elem('summary','Текущая сцена');checkpointBox.id='sceneCheckpoint';
   const checkpointText=elem('p');checkpointText.className='checkpointText';
   const sceneLines=elem('p');sceneLines.className='sceneLines';
@@ -723,6 +754,30 @@
     if(Object.entries(data.limits||{}).some(([k,v])=>k.startsWith('more')&&v===true))history.append(elem('small','Показана часть локальных наблюдений; ранние записи могут не входить в сводку.'));
     target.append(history);
   }
+  function drawLessonLab(data,target){
+    if(!data||!Array.isArray(data.comparisons)||!Array.isArray(data.controls))return;
+    const folded=growthSection('lesson-lab','Сопоставимый опыт · до и после');
+    folded.append(elem('p','Сопоставляются одно и то же конкретное задание, модель и диалог. Это наблюдение о результате, не оценка интеллекта или доказательство переобучения.'));
+    const statuses={positive_shift:'Наблюдается улучшение',negative_shift:'Наблюдается ухудшение',mixed:'Смешанные результаты',unchanged:'Разницы не видно',insufficient:'Недостаточно данных'};
+    const metrics={reported_outcome:'Сообщение о результате',question_limit:'Ограничение числа вопросов'};
+    const counts=(s,metric)=>['positive','negative','unknown'].every(k=>validCount(s?.[k]))?((metric==='question_limit'?'выполнено ':'помогло ')+s.positive+' · '+(metric==='question_limit'?'нарушено ':'не помогло ')+s.negative+' · неизвестно '+s.unknown):'Нет сопоставимых данных';
+    const showRefs=(node,refs)=>{const container=elem('div');container.className='soulSources';const seen=new Set();for(const ref of bounded(refs,6)){if(typeof ref?.conversationId!=='string'||!Number.isSafeInteger(ref.messageId)||ref.messageId<=0)continue;const key=ref.conversationId+':'+ref.messageId;if(seen.has(key))continue;seen.add(key);container.append(sourceControl('Источник №'+ref.messageId,ref));}if(container.childElementCount)node.append(container);};
+    for(const row of bounded(data.comparisons,12)){
+      if(typeof row?.label!=='string'||typeof row.model!=='string'||!Object.hasOwn(statuses,row.status)||!Object.hasOwn(metrics,row.metric))continue;
+      const card=growthCard(row.label,statuses[row.status]+' · '+metrics[row.metric],row.model+(Number.isInteger(row.version)?' · версия '+row.version:''));
+      if(row.status==='negative_shift'||row.status==='mixed')card.classList.add('ledgerWarning');
+      const before=elem('div');before.className='labComparison';before.append(elem('strong','До'),elem('small',counts(row.before,row.metric)));showRefs(before,row.sources?.before);
+      const after=elem('div');after.className='labComparison';after.append(elem('strong','После'),elem('small',counts(row.after,row.metric)));showRefs(after,row.sources?.after);
+      card.append(before,after);
+      for(const issue of bounded(row.issues,4)){if(typeof issue?.label!=='string')continue;const warning=elem('p',issue.label);warning.className='ledgerWarning';card.append(warning);showRefs(card,issue.sources);}
+      folded.append(card);
+    }
+    if(!data.comparisons.length)folded.append(elem('small','Пока нет одинаковых заданий с проверяемыми результатами.'));
+    if(data.controls.length){const control=elem('details');control.append(elem('summary','Дополнительные контрольные диалоги'),elem('p','Локальные синтетические сценарии; живые ответы модели здесь не проверяются.'));
+      for(const item of bounded(data.controls,24)){if(typeof item?.label!=='string'||typeof item.passed!=='boolean')continue;const card=growthCard(item.label,item.passed?'Проверка прошла':'Не пройдена',item.detail);if(!item.passed)card.classList.add('ledgerWarning');control.append(card);}folded.append(control);}
+    if(data.limited===true)folded.append(elem('small','Показана ограниченная выборка наблюдений.'));
+    target.append(folded);
+  }
   function drawGrowthChecks(data,target){
     if(!Array.isArray(data?.checks))return;
     const folded=growthSection('local-checks','Контрольные диалоги');
@@ -783,7 +838,7 @@
       evolutionList.append(folded);
     }
     if(data.trials.length){
-      const folded=preserveGrowth(elem('details'),'trials');folded.className='growthDetails';folded.append(elem('summary','Сравнение до и после'));
+      const folded=preserveGrowth(elem('details'),'trials');folded.className='growthDetails';folded.append(elem('summary','Сравнение до и после'),elem('p','Сводные наблюдения по версии и модели могут относиться к разным задачам. Сопоставимые задания вынесены в отдельную проверку опыта.'));
       const stats=(row)=>Number.isSafeInteger(row?.checked)?'проверено '+row.checked+' · выполнено '+(row.met||0)+' · превышено '+(row.exceeded||0):'Нет измерения';
       const feedback=(r)=>'Отзывы: понравилось '+(r?.liked||0)+' · не понравилось '+(r?.disliked||0)+'; результаты: помогло '+(r?.success||0)+' · не помогло '+(r?.failure||0);
       for(const row of data.trials.slice(0,16)){
@@ -796,9 +851,9 @@
       folded.append(elem('small','Сравнение формы и отзывов не доказывает причинность или изменение модели.'));
       evolutionList.append(folded);
     }
-    if(data.profile || data.timeline || data.localChecks){
+    if(data.profile || data.timeline || data.localChecks || data.lessonLab){
       const expanded=growthSection('expanded','Подробнее о развитии');
-      drawGrowthProfile(data.profile,expanded);drawBiography(data.profile,expanded);drawGrowthTimeline(data.timeline,expanded,data.assessment);drawGrowthChecks(data.localChecks,expanded);
+      drawGrowthProfile(data.profile,expanded);drawBiography(data.profile,expanded);drawGrowthTimeline(data.timeline,expanded,data.assessment);drawLessonLab(data.lessonLab,expanded);drawGrowthChecks(data.localChecks,expanded);
       evolutionList.append(expanded);
     }
     if(data.limited===true)evolutionList.append(elem('small','Показана ограниченная выборка локальных наблюдений.'));
@@ -925,7 +980,7 @@
     reset: () => {
       picked.clear(); count(); resetForm(); filter.value = ''; notice.textContent = '';nextOffset=null;moreMemory.hidden=true;
       rememberGrowthFocus();lastDismissed=null; undo.hidden=true; proposalNotice.textContent=''; proposalItems.replaceChildren();
-      shelfNotice.textContent=''; openItems.replaceChildren(); closedItems.replaceChildren();graphSelected=null;graphCanvas.replaceChildren();graphDetail.replaceChildren();checkpointText.textContent='';sceneLines.textContent='';ledgerList.replaceChildren();trialsList.replaceChildren();evolutionList.replaceChildren();ledgerNotice.textContent='';
+      shelfNotice.textContent=''; openItems.replaceChildren(); closedItems.replaceChildren();graphSelected=null;graphCanvas.replaceChildren();graphDetail.replaceChildren();graphEvidence.replaceChildren();checkpointText.textContent='';sceneLines.textContent='';ledgerList.replaceChildren();trialsList.replaceChildren();evolutionList.replaceChildren();ledgerNotice.textContent='';
       items.querySelectorAll('input:checked').forEach(el => {el.checked=false;}); void refreshAll();
     }, refresh:refreshAll, openTree:()=>{panel.open=true;ledgerBox.open=true;void refreshLedger();ledgerCaption.scrollIntoView({block:'start'});ledgerCaption.focus({preventScroll:true});}
   };

@@ -32,7 +32,7 @@ async function check(browser,width){
         const first=history.length+1;
         history.push({role:'user',content:b.text,model:'test',messageId:first},{role:'assistant',content:story,model:'test',messageId:first+1},
            {role:'user',content:'Соседняя вкладка',model:'test',messageId:first+2},{role:'assistant',content:'Другой ответ',model:'test',messageId:first+3});
-        lastResult={id:'now',answer:story,turnSignals:{assistantId:mode==='wrong'?first+3:first+1,memoryCount:1,recallCount:0,checkpoint:false,habitCandidate:true}};
+        lastResult={id:'now',answer:story,turn:{assistant:{role:'assistant',messageId:first+1,content:story}},turnSignals:{assistantId:mode==='wrong'?first+3:first+1,memoryCount:1,recallCount:0,checkpoint:false,habitCandidate:true,reasoning:{kind:'compare'}}};
         if(mode==='drop')return r.abort('failed');
         result=lastResult;break;
       }
@@ -53,6 +53,7 @@ async function check(browser,width){
   assert.equal(await article.locator('.contextReceipt').textContent(),'В запросе: 1 запись памяти');
   assert.equal(await article.locator('.habitReceipt').textContent(),'Предложена новая привычка');
   assert.equal(await page.locator('article[data-message-id="4"] .turnReceipts').count(),0);
+  assert.equal(await article.locator('.reasoningReceipt').isVisible(),false);await article.locator('.messageActions summary').click();assert.equal(await article.locator('.reasoningReceipt').textContent(),'Локальная подготовка: сопоставление заданных критериев');assert(await article.locator('.reasoningReceipt').isVisible());await page.keyboard.press('Escape');
   const animation=await article.locator('.habitReceipt').evaluate(el=>getComputedStyle(el,'::before').animationName);
   assert.equal(animation,width===390?'none':'confirmedHabitPulse');
   assert.deepEqual(await p.locator('.bookCut').allTextContents(),['⁂','Спустя час.']);assert.equal(await p.locator('.bookThought').textContent(),'«Печать не тронута»');
@@ -61,9 +62,9 @@ async function check(browser,width){
   await page.keyboard.press('Control+c');assert.equal(nativeClipboardText(await page.evaluate(()=>navigator.clipboard.readText())),story);
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.equal(await page.evaluate(()=>signalLabels({visualize:true,memory:[{}]}, {assistantId:2,memoryCount:1,recallCount:0,checkpoint:false,habitCandidate:false})),null);
-  await page.reload();await input.waitFor();assert.equal(await receipts.count(),0);
-  mode='wrong';await send();assert.equal(await receipts.count(),0);
-  mode='drop';await send();assert.equal(await receipts.count(),0);
+  await page.reload();await input.waitFor();assert.equal(await receipts.count(),0);assert.equal(await page.locator('.reasoningReceipt').count(),0);
+  mode='wrong';await send();assert.equal(await receipts.count(),0);assert.equal(await page.locator('.reasoningReceipt').count(),0);
+  mode='drop';await send();assert.equal(await receipts.count(),0);assert.equal(await page.locator('.reasoningReceipt').count(),0);
   assert.equal(sendCount,3);assert.equal(calls.filter(k=>k==='/api/request-status').length,1);assert.deepEqual(errors,[]);
  }finally{await context.close();}
 }

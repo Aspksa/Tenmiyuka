@@ -2,8 +2,8 @@
 const {chromium}=require('playwright');const fs=require('node:fs/promises'),path=require('node:path'),assert=require('node:assert/strict');
 const site='http://127.0.0.1:62144',web=path.join(__dirname,'..','web'),cid='a'.repeat(32);
 const checkpoint={conversationId:cid,firstMessageId:1,lastMessageId:2025,version:21,digest:'d'.repeat(64),text:'Контрольная точка художественной сцены.\nМесто: сад.\nКлюч у Тэнмиюки. <img src=bad>'};
-const one={memoryId:'b'.repeat(32),version:1,kind:'fact',text:'Завод и машина <img src=bad>',sourceTitle:'Дневник',importance:'important'};
-const two={memoryId:'c'.repeat(32),version:2,kind:'lesson',text:'Обсудили ремонт автомобиля',sourceTitle:'Дневник',importance:'ordinary'};
+const one={memoryId:'b'.repeat(32),version:1,kind:'fact',text:'Завод и машина <img src=bad>',sourceTitle:'Дневник',importance:'important',status:'current',updatedAt:'2026-12-23T01:00:00Z',sourceId:cid,messageId:1,sourceCount:2};
+const two={memoryId:'c'.repeat(32),version:2,kind:'lesson',text:'Обсудили ремонт автомобиля',sourceTitle:'Дневник',importance:'ordinary',status:'closed',updatedAt:'2026-12-22T01:00:00Z',sourceId:cid,messageId:2,sourceCount:1};
 async function test(browser,width){
  const context=await browser.newContext({viewport:{width,height:820}});let sent=[], stored={id:cid,rev:0,text:'',requestId:'',sentText:''};
  try{
@@ -21,7 +21,7 @@ async function test(browser,width){
     case '/api/draft-save':stored={...b,rev:stored.rev+1};result={draft:stored};break;
     case '/api/memory-search':result={entries:[one,two]};break;
     case '/api/experience-list':result={entries:[],more:false};break;
-    case '/api/memory-graph':result={nodes:[one,two],edges:[{source:one.memoryId,target:two.memoryId,reason:'Общий источник'}],more:false};break;
+    case '/api/memory-graph':result={nodes:[one,two],edges:[{source:one.memoryId,target:two.memoryId,reason:'Явное решение и его последствие',kind:'decision-outcome'}],conflicts:[{memoryId:one.memoryId,version:1,experienceId:'d'.repeat(32),current:'Действующая запись',proposed:'Авторская поправка <img src=bad>',sourceId:cid,messageId:3}],duplicates:[{memoryIds:[one.memoryId,two.memoryId],count:2}],more:false};break;
     case '/api/scene-checkpoint':assert.equal(b.id,cid);result={checkpoint};break;
     case '/api/recall-preview':result={memories:[],turns:[],...(b.text==='Продолжи сцену'?{checkpoint}:{})};break;
     case '/api/send':sent.push(b);replies.push({role:'user',content:b.text},{role:'assistant',content:'Продолжение сцены.'});result={id:cid,answer:'Продолжение сцены.',chats:[{id:cid,title:'Дневник'}]};break;
@@ -36,7 +36,11 @@ async function test(browser,width){
  await page.locator('#memoryGraph > summary').click();await page.locator('.memoryGraphNode').first().waitFor();
  assert.equal(await page.locator('.memoryGraphNode').count(),2);assert.equal(await page.locator('#memoryGraph line').count(),1);
  await page.locator('.memoryGraphNode').first().focus();await page.keyboard.press('Enter');
- assert((await page.locator('.graphDetail').textContent()).includes(one.text));assert.equal(await page.locator('.graphDetail img').count(),0);assert.deepEqual(await page.evaluate(()=>window.TenMemory.payload()),{});
+ assert((await page.locator('.graphDetail').textContent()).includes(one.text));assert.equal(await page.locator('#memoryGraph line').getAttribute('data-relation'),'decision-outcome');
+ assert(await page.locator('.graphDetail').getByText('Дословных совпадений в проверенной выборке: 2',{exact:true}).isVisible());assert(await page.locator('.graphDetail').getByRole('button',{name:'К сообщению №1',exact:true}).isVisible());
+ await page.getByText('Уточнения и совпадения',{exact:true}).click();assert(await page.getByText('Авторская поправка <img src=bad>',{exact:true}).isVisible());assert(await page.getByText('Точное совпадение · 2 записи',{exact:true}).isVisible());assert.equal(await page.locator('.graphEvidence img').count(),0);
+ assert(await page.getByRole('button',{name:'К поправке №3'}).isVisible());
+ assert.equal(await page.locator('.graphDetail img').count(),0);assert.deepEqual(await page.evaluate(()=>window.TenMemory.payload()),{});
  await page.locator('#sceneCheckpoint > summary').click();await page.getByText(checkpoint.text,{exact:true}).waitFor();assert.equal(await page.locator('.checkpointText img').count(),0);
  if(width<=780)await page.locator('#closeSide').click();
  await page.locator('#text').fill('Продолжи сцену');await page.locator('#send').click();await page.locator('#recallDialog').waitFor();

@@ -736,6 +736,7 @@ function decorateMessageActions(item,stored){
   }
   const metadata=box.querySelector('.messageDetails');metadata.replaceChildren();
   if(stored.role==='assistant'&&stored.model){const label=document.createElement('span');label.className='messageModel';label.textContent='Модель: '+stored.model;metadata.append(label);}
+  if(stored.reasoning){const reason=document.createElement('span');reason.className='reasoningReceipt';reason.textContent='Локальная подготовка: '+stored.reasoning;reason.title='Проверена форма или явно заданные данные запроса, не внутренние мысли и не достоверность внешних фактов.';metadata.append(reason);}
   const date=localDate(stored.createdAt);if(date){const time=document.createElement('time');time.dateTime=date.toISOString();time.textContent=dayFormat.format(date)+' · '+timeFormat.format(date);metadata.append(time);}
   metadata.hidden=!metadata.childElementCount;
   box.querySelector('.messageCopy').disabled=Boolean(item.querySelector('p')?.hidden);
@@ -952,7 +953,8 @@ window.TenChat={openSource:(cid,mid)=>run(async()=>{if(typeof cid!=='string'||!N
 // These are local receipts, never a guess about model reasoning or learning.
 // Only a fresh, successful send can attach them to one verified assistant turn.
 // Never infer use from checking a box, a preview, polling or reopened history.
-function signalLabels(sent,signals){
+const reasoningLabels=Object.freeze({compare:'сопоставление заданных критериев',verify:'сверка структуры сообщённых сведений',update:'уточнение исходных данных',plan:'структурирование задачи',uncertain:'не хватает основания'});
+function signalLabels(sent,signals,turn=null){
   if(!sent || sent.visualize!==true || !Number.isSafeInteger(signals?.assistantId) || signals.assistantId<=0)return null;
   const counts=[];
   const confirmed=(items,yes,n)=>yes===true && Array.isArray(items) &&
@@ -962,13 +964,17 @@ function signalLabels(sent,signals){
   if(confirmed(sent.recall,sent.recallConfirmed,signals.recallCount))counts.push(phrase(signals.recallCount,'фрагмент переписки','фрагмента переписки','фрагментов переписки'));
   if(sent.checkpointConfirmed===true && sent.checkpoint && signals.checkpoint===true)counts.push('память сцены');
   const habit=signals.habitCandidate===true;
-  return counts.length || habit ? {id:signals.assistantId,memory:counts.length?'В запросе: '+counts.join(' · '):'',habit} : null;
+  const kind=signals.reasoning?.kind;
+  const reasoning=typeof kind==='string'&&Object.hasOwn(reasoningLabels,kind)&&turn?.assistant?.messageId===signals.assistantId&&turn.assistant.role==='assistant'?reasoningLabels[kind]:'';
+  return counts.length || habit || reasoning ? {id:signals.assistantId,memory:counts.length?'В запросе: '+counts.join(' · '):'',habit,reasoning} : null;
 }
 function showTurnSignals(cid,labels,answer){
   if(!labels || current!==cid)return;
   // id is a verified positive safe integer and must identify an assistant.
   const row=$('messages').querySelector('article.assistant[data-message-id="'+labels.id+'"]');
-  if(!row || renderedRows.get(row)?.text!==answer || row.querySelector('.turnReceipts'))return;
+  const stored=row?renderedRows.get(row):null;
+  if(!row || stored?.text!==answer || row.querySelector('.turnReceipts')||stored.reasoning)return;
+  if(labels.reasoning){stored.reasoning=labels.reasoning;decorateMessageActions(row,stored);}
   const follow=nearBottom(), foot=document.createElement('small');foot.className='turnReceipts';
   if(labels.memory){
     const used=document.createElement('span');used.className='contextReceipt';used.textContent=labels.memory;
@@ -979,11 +985,11 @@ function showTurnSignals(cid,labels,answer){
     proposed.textContent='Предложена новая привычка';proposed.title='Кандидат на проверке, ещё не принят';
     foot.append(proposed);
   }
-  row.append(foot);
+  if(foot.childElementCount)row.append(foot);
   if(follow)toLatest();else latestState();
 }
 async function applyResult(result, sent=null) {
-  const labels=signalLabels(sent,result.turnSignals);
+  const labels=signalLabels(sent,result.turnSignals,result.turn);
   // Save the old slot first. If another tab changed it, never overwrite its
   // newer text. The answer remains in history even on a local write failure.
   const prior = {...draft};
@@ -1179,13 +1185,13 @@ function historySearchState(value='') { $('historySearchStatus').textContent=val
 function queueHistorySearch(){
   const ticket=++historySearchTicket;
   clearTimeout(historySearchTimer);
-  const query=$('historySearch').value.trim();
+  const query=$('historySearch').value.trim(),offsetMinutes=-new Date().getTimezoneOffset();
   if(!query){historySearchState();historyList();return;}
   $('threads').replaceChildren();historySearchState('Ищу на этом компьютере…');
   historySearchTimer=setTimeout(async()=>{
-    const valid=()=>ticket===historySearchTicket && $('history').open && $('historySearch').value.trim()===query;
+    const valid=()=>ticket===historySearchTicket && $('history').open && $('historySearch').value.trim()===query && -new Date().getTimezoneOffset()===offsetMinutes;
     try{
-      const data=await request('history-search',{query});
+      const data=await request('history-search',{query,offsetMinutes});
       if(!valid())return;
       if(!Array.isArray(data.turns) || data.turns.length>10)throw Error('Некорректный результат поиска.');
       const nodes=data.turns.map(turn=>{
@@ -1199,7 +1205,7 @@ function queueHistorySearch(){
         return result;
       });
       $('threads').replaceChildren(...nodes);
-      historySearchState(nodes.length ? 'Найдено: '+nodes.length+(data.more?' (уточните запрос для остальных)':'')+' · нажмите на фрагмент для перехода.' : 'Совпадений нет. Попробуйте уточнить тему.');
+      historySearchState(nodes.length ? 'Найдено: '+nodes.length+(data.more?' (уточните запрос для остальных)':'')+' · нажмите на фрагмент для перехода.' : data.status==='not-found'?'Совпадений нет в доступном архиве. Это не доказывает, что события не было.':'Совпадений нет. Попробуйте уточнить тему.');
     } catch(err){ if(valid()){ $('threads').replaceChildren();historySearchState(err.message || 'Поиск недоступен.'); } }
   },240);
 }

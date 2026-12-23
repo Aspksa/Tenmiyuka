@@ -14,6 +14,7 @@ from cloudru import ChatError, KeyStore
 from memory import Memory
 from chat_drafts import draft_route
 import queen_letters
+import decision_reasoning
 from persona import SYSTEM_PROMPT
 from persona_reply import review_reply
 from dialogue_context import context_hint
@@ -26,9 +27,9 @@ from lesson_review import trial_view, evolution_view
 from persistent_vectors import status as vector_status, build_step as vector_build_step
 from experience import Experience
 from conversation_recall import Recall
-from local_retrieval import model_history, _private
+from local_retrieval import model_history, parse_archive, _private
 
-FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py", "scene_checkpoints.py", "semantic_embeddings.py", "memory_graph.py", "persistent_vectors.py", "memory_ledger.py", "scene_threads.py", "lesson_review.py", "growth_profile.py", "growth_timeline.py", "growth_checks.py", "growth_priorities.py", "queen_biography.py", "queen_letters.py", "soul_development.py", "web/index.html",
+FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py", "scene_checkpoints.py", "semantic_embeddings.py", "memory_graph.py", "persistent_vectors.py", "memory_ledger.py", "scene_threads.py", "lesson_review.py", "growth_profile.py", "growth_timeline.py", "growth_checks.py", "growth_lab.py", "growth_priorities.py", "queen_biography.py", "queen_letters.py", "decision_reasoning.py", "soul_development.py", "web/index.html",
          "web/chat.js", "web/style.css", "Tenmiyuka.bat", "bootstrap/launch.ps1",
          "bootstrap/rescue.ps1", "bootstrap/runtime.ps1", "bootstrap/guard.ps1",
          "bootstrap/deps.py", "tools/build_recovery.py", "package.json", "package-lock.json",
@@ -209,7 +210,7 @@ class Chat:
                     record["text"] = "".join(self.progress_parts)
         return record
 
-    def _fresh_turn_signals(self, rid, cid, *, memory_count, recall_count, checkpoint, secret):
+    def _fresh_turn_signals(self, rid, cid, *, memory_count, recall_count, checkpoint, secret, reasoning=None):
         """Transient decoration for this *committed* send, never a replay.
 
         Counts describe context actually included in the request, not what the
@@ -239,10 +240,12 @@ class Chat:
                     if len(proposed)==1:
                         eid,value,quote=proposed[0]
                         if text.strip()==quote and not _private(value,secret) and _basis(con,eid,cid,value,secret):habit=eid
-                if not (memory_count or recall_count or checkpoint or habit):return None
+                checked=reasoning if reasoning in decision_reasoning.KINDS and not _private(text,secret) and not _private(title,secret) else None
+                if not (memory_count or recall_count or checkpoint or habit or checked):return None
                 result={"assistantId":aid,"memoryCount":memory_count,"recallCount":recall_count,
                         "checkpoint":bool(checkpoint),"habitCandidate":habit is not None}
                 if habit:result["habitId"]=habit
+                if checked:result["reasoning"]={"kind":checked}
                 return result
         except (sqlite3.Error,TypeError,ValueError,OSError):
             # The response is already committed. Do not retry the model because
@@ -392,7 +395,7 @@ class Chat:
                 except (ChatError, OSError):
                     pass
             if route == "history-search":
-                return self.recall.search_history(body.get("query", ""), secret=secret)
+                return self.recall.search_history(body.get("query", ""), secret=secret,offsetMinutes=body.get("offsetMinutes",0))
             query = body.get("text", "")
             result = self.recall.preview(query, cid, body.get("offsetMinutes", 0), secret,model=body.get("model"))
             if cid:
@@ -510,6 +513,12 @@ class Chat:
         hint = context_hint(text, history, daypart=daypart, resumed=resumed)
         if hint:
             messages[0]["content"] += "\n\n" + hint
+        if not (memory_context or previous_context or checkpoint or attached_letter) and parse_archive(text):
+            messages[0]["content"]+=("\n\nОтдельный подтверждённый фрагмент из архива или локальной памяти к этому запросу не приложен. "
+                                     "Опирайся на видимую переписку и явно переданные материалы; не выдавай догадку за воспоминание. "
+                                     "Не заявляй, что всё было обыскано или в архиве ничего нет.")
+        verified=decision_reasoning.check(text,history,memory_attached=bool(memory_context))
+        if verified:messages[0]["content"] += "\n\n"+verified.hint
         if literary:=queen_letters.letter_hint(text,source_kind=attached_letter["source"]["kind"] if attached_letter else None):
             messages[0]["content"] += "\n\n" + literary
         scene = scene_hint(text, history)
@@ -558,6 +567,6 @@ class Chat:
             signals=self._fresh_turn_signals(rid,cid,
                 memory_count=len(body.get("memory",[])) if memory_context else 0,
                 recall_count=len(body.get("recall",[])) if previous_context else 0,
-                checkpoint=bool(checkpoint),secret=key)
+                checkpoint=bool(checkpoint),secret=key,reasoning=verified.kind if verified else None)
             if signals is not None:result["turnSignals"]=signals
         return result

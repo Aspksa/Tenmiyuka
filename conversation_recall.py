@@ -14,7 +14,7 @@ import persistent_vectors as persistent
 
 from cloudru import ChatError
 from memory import _ID, _SELECT as NOTES, _entry, _terms
-from local_retrieval import _private, words_for, aggregate, term_key, fiction_text, texts_fictional, parse_archive, date_filter
+from local_retrieval import _private, words_for, aggregate, term_key, fiction_text, texts_fictional, parse_archive, archive_window
 
 
 def _now():
@@ -440,11 +440,11 @@ def _local_turn(row,fictional,secret,words,chunk=None):
 
 
 def _find_pairs(con,query,cid,zone,secret,local,root=None):
-    day,subject=date_filter(query)
-    if day is False:
+    window,subject,oldest=archive_window(query,_now().astimezone(zone).date())
+    if window is False:
         return [],False
     wanted,threshold=words_for(subject)
-    if not wanted and (not day or subject.strip()):
+    if not wanted and (not window or subject.strip()):
         return [],False
     args=[]
     if wanted:
@@ -460,13 +460,13 @@ def _find_pairs(con,query,cid,zone,secret,local,root=None):
     if not local and cid:
         sql+=" AND h.cid<>? "
         args.append(cid)
-    if day:
+    if window:
         try:
-            start=datetime.combine(day,datetime.min.time(),tzinfo=zone).astimezone(timezone.utc)
-            end=start+timedelta(days=1)
+            start=datetime.combine(window[0],datetime.min.time(),tzinfo=zone).astimezone(timezone.utc)
+            end=datetime.combine(window[1]+timedelta(days=1),datetime.min.time(),tzinfo=zone).astimezone(timezone.utc)
         except OverflowError:
             return [],False
-        sql+=" AND a.created_utc>=? AND a.created_utc<? "
+        sql+=" AND julianday(a.created_utc)>=julianday(?) AND julianday(a.created_utc)<julianday(?) "
         args.extend([start.isoformat(timespec="milliseconds"),end.isoformat(timespec="milliseconds")])
     if not local:
         # Undifferentiated archive lookups never proactively attach roleplay to real life.
@@ -477,7 +477,9 @@ def _find_pairs(con,query,cid,zone,secret,local,root=None):
         args.append(threshold)
     # Search all matching *postings*, never every raw chat. Re-read bounded candidates
     # only; cap the number of unindexed/excluded/sensitive documents inspected.
-    keys=con.execute(pre+sql+" ORDER BY hits DESC,direct DESC,a.created_utc DESC,h.answer_id DESC LIMIT 48",args)
+    chrono="ASC" if oldest else "DESC"
+    order=(f"julianday(a.created_utc) {chrono},h.answer_id {chrono}" if oldest else "hits DESC,direct DESC,a.created_utc DESC,h.answer_id DESC")
+    keys=con.execute(pre+sql+" ORDER BY "+order+" LIMIT 48",args)
     result=[]
     maximum=10 if local else 1
     for aid,fictional,hits,direct in keys:
@@ -489,7 +491,7 @@ def _find_pairs(con,query,cid,zone,secret,local,root=None):
         turn["matchType"]="date" if not wanted else ("lexical" if direct==hits else "related")
         turn["sourceType"]="scene" if fictional else "conversation"
         result.append(turn)
-    if day is None and len(result)<maximum and _semantic_allowed(root,subject,secret):
+    if window is None and not oldest and len(result)<maximum and _semantic_allowed(root,subject,secret):
         exclude={r["assistantId"] for r in result}
         fictional=int(wants_fiction(subject))
         stored=persistent.search(con,root,"pair",subject,[fictional],exclude_cid=cid if not local else "",short=not local)
@@ -594,13 +596,14 @@ class Recall:
                 result["turns"].append(match)
         return result
 
-    def search_history(self,query,secret=None):
+    def search_history(self,query,secret=None,*,offsetMinutes=0):
         if not isinstance(query,str) or len(query)>400: raise ChatError("Запрос истории слишком длинный.")
-        if not query.strip() or _private(query,secret): return {"turns":[],"more":False}
+        if type(offsetMinutes) is not int or not -840<=offsetMinutes<=840:raise ChatError("Проверьте часовой пояс.")
+        if not query.strip() or _private(query,secret): return {"turns":[],"more":False,"status":"not-searched"}
         with self.db._connect() as con:
             con.execute("BEGIN")
-            turns,more=_find_pairs(con,query.strip(),"",timezone.utc,secret,True,self.db.path.parent.parent)
-        return {"turns":turns,"more":more}
+            turns,more=_find_pairs(con,query.strip(),"",timezone(timedelta(minutes=offsetMinutes)),secret,True,self.db.path.parent.parent)
+        return {"turns":turns,"more":more,"status":"found" if turns else "not-found"}
 
     def context(self, refs, cid="", confirmed=False, secret=None):
         _cid(cid)

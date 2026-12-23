@@ -400,8 +400,9 @@ def evolution_view(db,cid="",*,secret=None):
         profile["compass"]=[{"label":label,"text":text} for label,text in CHARACTER_COMPASS]
         timeline=growth_timeline(con,cid,secret=secret)
         checks=growth_checks()
+        from growth_lab import lesson_lab
         trials=list(groups.values())
         return dict(patterns=patterns,trials=trials,branches=counts,scanned=scanned,
                     limited=large or selected["more"] or len(records)>96 or scanned>=512,
-                    profile=profile,timeline=timeline,localChecks=checks,
+                    profile=profile,timeline=timeline,localChecks=checks,lessonLab=lesson_lab(con,selected,secret),
                     assessment=assessment(profile,timeline,checks,patterns,trials))
