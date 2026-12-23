@@ -511,7 +511,15 @@ function mailIcon(name){
   const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),use=document.createElementNS(ns,'use');
   svg.setAttribute('aria-hidden','true');use.setAttribute('href','#'+name);svg.append(use);return svg;
 }
+let letterBadgeReady=false;
+function mailMotion(node,name){
+  if(!node||matchMedia('(prefers-reduced-motion:reduce)').matches)return;
+  node.classList.add(name);setTimeout(()=>node.classList.remove(name),620);
+}
+function signalLetterArrival(item){mailMotion(item?.querySelector('.letterCover'),'letterArrives');}
 function updateLetterBadge(count){
+  if(letterBadgeReady&&Number.isSafeInteger(count)&&count>letterUnread)mailMotion($('lettersButton'),'mailArrives');
+  if(Number.isSafeInteger(count)&&count>=0)letterBadgeReady=true;
   if(Number.isSafeInteger(count)&&count>=0)letterUnread=count;
   const badge=$('lettersCount');badge.hidden=!(letterUnread>0);
   badge.textContent=letterUnread>99?'99+':String(letterUnread);
@@ -565,12 +573,17 @@ function decorateSignature(body,stored){
   body.classList.add('letterSignatureDecorated');
 }
 
-function letterTitle(meta){return meta.kind==='official'?'Официальное письмо':'Личное письмо';}
+const isLocalMail=m=>Boolean(m?.origin==='local-template'&&Number.isSafeInteger(m.localLetterId)&&m.localLetterId>0&&
+  ['morning','evening'].includes(m.slot)&&['personal','reflection'].includes(m.kind)&&typeof m.read==='boolean'&&typeof m.favorite==='boolean');
+function mailPalette(m){return m.kind==='reflection'?'silver':m.kind==='official'||m.slot==='morning'?'gold':'burgundy';}
+function letterTitle(meta){if(isLocalMail(meta))return meta.kind==='reflection'?'Вечернее размышление':meta.slot==='morning'?'Утреннее письмо':'Вечернее письмо';
+  return meta.kind==='official'?'Официальное письмо':'Личное письмо';}
 function drawLetter(item,stored){
   const cover=item.querySelector('.letterCover'),body=item.querySelector('p');
   if(!cover||!body||!validLetter(stored.queenLetter))return;
   const meta=stored.queenLetter,expanded=stored.letterExpanded===true;
   body.hidden=!expanded;cover.classList.toggle('letterUnread',!meta.read);cover.dataset.kind=meta.kind;body.dataset.kind=meta.kind;
+  cover.dataset.ink=body.dataset.ink=mailPalette(meta);cover.classList.toggle('isUnsealed',expanded);
   cover.querySelector('.letterKind').textContent=letterTitle(meta)+' · Тэнмиюка';
   cover.querySelector('.letterHeading').textContent=letterSubject(meta);
   cover.querySelector('.letterSub').textContent=[letterDate(meta),expanded?'Открыто':meta.read?'Прочитано · Открыть':'Новое · Открыть'].filter(Boolean).join(' · ');
@@ -579,6 +592,7 @@ function drawLetter(item,stored){
     if(meta.replyTo)source.textContent='В ответ на письмо №'+meta.replyTo;
   }
   const open=cover.querySelector('.letterOpen');open.setAttribute('aria-expanded',String(expanded));
+  if(body.id)open.setAttribute('aria-controls',body.id);
   open.setAttribute('aria-label',expanded?'Свернуть письмо':'Открыть письмо от Тэнмиюки');
   const star=cover.querySelector('.letterFavorite');star.hidden=!expanded;
   star.setAttribute('aria-pressed',String(meta.favorite));star.setAttribute('aria-label',meta.favorite?'Убрать письмо из избранного':'Добавить письмо в избранное');
@@ -590,7 +604,7 @@ async function setLetterState(item,id,mid,changes,allowBusy=false){
   if(state.safe)return changes.read===true; // safe-mode preview does not mark read or favorite
   letterWriting=true;controls();note('','readerStatus');
   try{
-    const data=await request('queen-letter',{id,messageId:mid,...changes});
+    const data=await request('queen-letter',{id,messageId:mid,...changes,...(state?.queenScheduledLetters===true?{includeScheduled:true}:{})});
     if(data?.conversationId!==id||data.messageId!==mid||!validLetter(data))throw Error('Письмо больше недоступно.');
     updateLetterBadge(data.unreadCount);
     if(item.isConnected&&current===id){stored.queenLetter=letterMeta(data,stored.queenLetter);drawLetter(item,stored);return true;}
@@ -611,10 +625,10 @@ async function openLetter(item,id,mid,allowBusy=false){
 function decorateLetter(item,row,id,stored){
   const cover=item.querySelector('.letterCover'),body=item.querySelector('p'),caption=item.querySelector('.documentCaption');
   const valid=state?.queenLetters===true&&row?.role==='assistant'&&validLetter(row.queenLetter)&&Number.isSafeInteger(row.messageId)&&row.messageId>0&&id;
-  if(!valid){if(cover){cover.remove();item.querySelector('.letterActions')?.remove();body.hidden=false;body.classList.remove('royalLetterBody','letterSignatureDecorated','letterReveal');body.replaceChildren();renderAnswer(body,stored.text,sceneDisplay.get(item)||{});if(caption)caption.hidden=false;}delete stored.queenLetter;delete stored.letterExpanded;return;}
+  if(!valid){if(cover){body.removeAttribute('id');delete body.dataset.ink;delete body.dataset.kind;cover.remove();item.querySelector('.letterActions')?.remove();body.hidden=false;body.classList.remove('royalLetterBody','letterSignatureDecorated','letterReveal');body.replaceChildren();renderAnswer(body,stored.text,sceneDisplay.get(item)||{});if(caption)caption.hidden=false;}delete stored.queenLetter;delete stored.letterExpanded;return;}
   if(!stored.queenLetter||stored.queenLetter.kind!==row.queenLetter.kind)stored.letterExpanded=row.queenLetter.read;
   stored.queenLetter=letterMeta(row.queenLetter);
-  body.classList.add('royalLetterBody');decorateSignature(body,stored);if(caption)caption.hidden=true;
+  body.id='royal-letter-'+id+'-'+row.messageId;body.classList.add('royalLetterBody');decorateSignature(body,stored);if(caption)caption.hidden=true;
   if(!cover){
     const box=document.createElement('div');box.className='letterCover';
     const open=document.createElement('button');open.type='button';open.className='letterOpen';
@@ -1002,7 +1016,7 @@ async function applyResult(result, sent=null) {
     $('text').value = textBefore;
     throw error;
   }
-  const freshState=await request('state');state.chats=freshState.chats;updateLetterBadge(freshState.queenLettersUnread);
+  const freshState=await request('state',{includeScheduled:true});state.chats=freshState.chats;updateLetterBadge(freshState.queenLettersUnread);
   const priorRows=visibleHistory(),turn=result.turn;
   const validRow=(r,role)=>r?.role===role&&Number.isSafeInteger(r.messageId)&&r.messageId>0&&typeof r.content==='string'&&typeof r.model==='string';
   const previous=priorRows.length?priorRows.at(-1).messageId:null;
@@ -1016,6 +1030,7 @@ async function applyResult(result, sent=null) {
   }else await openThread(result.id,null,true,Boolean(labels));
   if(sent&&turn?.assistant?.messageId&&!matchMedia('(prefers-reduced-motion:reduce)').matches){
     const row=[...$('messages').children].find(el=>el.dataset.messageId===String(turn.assistant.messageId));
+    if(row&&validLetter(turn.assistant.queenLetter)&&!turn.assistant.queenLetter.read)signalLetterArrival(row);
     if(row&&!validLetter(turn.assistant.queenLetter)){row.classList.add('freshAnswer');const finish=e=>{if(e.target===row){row.classList.remove('freshAnswer');row.removeEventListener('animationend',finish);}};row.addEventListener('animationend',finish);}
     if(row&&sceneDisplay.get(row)?.boundary&&row.querySelector('.sceneDivider')){
       row.classList.add('sceneArrival');row.addEventListener('animationend',()=>row.classList.remove('sceneArrival'),{once:true});
@@ -1087,7 +1102,7 @@ function historyList() {
         $('history').close();
         runLocal(async () => {
           state.chats = (await request('delete', {id:thread.id})).chats;
-          if(state.queenLetters===true)updateLetterBadge((await request('state')).queenLettersUnread);
+          if(state.queenLetters===true)updateLetterBadge((await request('state',{includeScheduled:true})).queenLettersUnread);
           if (current === thread.id) { draft = saved = null; await openThread(''); }
         });
       };
@@ -1095,6 +1110,80 @@ function historyList() {
     }
     list.append(row);
   }
+}
+// Local post stays outside the history log, text composer, and cloud context.
+// Native modal preserves the underlying chat/reader position and supports Escape.
+function refreshLocalRow(entry){
+  const row=$('lettersList').querySelector('[data-local-letter-id="'+entry.localLetterId+'"]');
+  if(!row)return;
+  if(($('lettersFilter').value==='unread'&&entry.read)||($('lettersFilter').value==='favorites'&&!entry.favorite)){
+    row.remove();if(!$('lettersList').children.length&&!lettersCursor)$('lettersListStatus').textContent=
+      $('lettersFilter').value==='favorites'?'Пока нет избранных писем.':'Все письма прочитаны.';
+  }else decorateMailRow(row,entry);
+}
+async function openScheduledLetter(mid){
+  if(state?.queenScheduledLetters!==true||!Number.isSafeInteger(mid)||mid<=0||document.querySelector('#localLetterDialog[open]'))return false;
+  const previous=document.activeElement,dialog=document.createElement('dialog');dialog.id='localLetterDialog';
+  dialog.setAttribute('aria-labelledby','localLetterHeading');
+  const top=document.createElement('div');top.className='localPostHead';
+  const seal=document.createElement('span');seal.className='letterSeal';seal.setAttribute('aria-hidden','true');seal.append(mailIcon('fox'));
+  const words=document.createElement('div'),kicker=document.createElement('small');kicker.className='localPostKicker';kicker.textContent='Королевская почта';
+  const heading=document.createElement('h2');heading.id='localLetterHeading';heading.textContent='Открываю письмо…';heading.tabIndex=-1;
+  const close=document.createElement('button');close.type='button';close.className='icon localClose';close.setAttribute('aria-label','Закрыть письмо');close.append(mailIcon('close'));
+  close.onclick=()=>dialog.close();words.append(kicker,heading);top.append(seal,words,close);
+  const meta=document.createElement('p');meta.className='localPostMeta';
+  const sheet=document.createElement('p');sheet.className='royalLetterBody';sheet.hidden=true;
+  const foot=document.createElement('div');foot.className='localPostFoot';
+  const star=document.createElement('button');star.type='button';star.className='letterFavorite';star.hidden=true;
+  const status=document.createElement('span');status.className='localPostStatus';status.setAttribute('role','status');
+  foot.append(star,status);dialog.append(top,meta,sheet,foot);document.querySelector('.chat').append(dialog);
+  dialog.addEventListener('close',()=>{dialog.remove();
+    (previous?.isConnected&&!previous.disabled&&!previous.closest('[hidden]')?previous:$('lettersDialog').open?$('lettersFilter'):$('lettersButton')).focus({preventScroll:true});},{once:true});
+  dialog.showModal();heading.focus({preventScroll:true});
+  let entry=null;
+  function paint(e){
+    entry=e;dialog.dataset.ink=mailPalette(e);kicker.textContent=letterTitle(e)+' · Тэнмиюка';
+    heading.textContent=letterSubject(e);meta.textContent=[letterDate(e),'По расписанию · локальный шаблон, без Cloud.ru'].filter(Boolean).join(' · ');
+    const label=e.favorite?'Убрать письмо из избранного':'Добавить письмо в избранное';
+    star.replaceChildren(mailIcon('letterStar'),document.createTextNode(e.favorite?'В избранном':'В избранное'));
+    star.setAttribute('aria-label',label);star.setAttribute('aria-pressed',String(e.favorite));star.title=label;star.hidden=false;
+    refreshLocalRow(e);
+  }
+  async function change(values){
+    if(!entry||state?.safe)return;
+    star.disabled=true;status.textContent='';
+    try{const data=await request('queen-letter',{localLetterId:mid,...values});
+      if(!isLocalMail(data)||data.localLetterId!==mid)throw Error('Письмо больше недоступно.');
+      updateLetterBadge(data.unreadCount);if(dialog.open)paint(data);else refreshLocalRow(data);
+    }catch(e){if(dialog.open)status.textContent=e.message||'Не удалось сохранить изменение.';}
+    finally{star.disabled=Boolean(state?.safe);}
+  }
+  star.onclick=()=>{if(!star.disabled&&entry)void change({favorite:!entry.favorite});};
+  try{
+    const data=await request('queen-post-open',{localLetterId:mid});
+    if(!dialog.open)return false;
+    if(!isLocalMail(data?.entry)||data.entry.localLetterId!==mid||typeof data.text!=='string'||!data.text.trim())
+      throw Error('Исходное письмо больше недоступно.');
+    paint(data.entry);sheet.textContent=data.text;decorateSignature(sheet,{text:data.text});sheet.hidden=false;
+    mailMotion(sheet,'letterReveal');star.disabled=Boolean(state?.safe);
+    if(!entry.read&&!state?.safe)await change({read:true});
+    const toast=$('notice').querySelector('button[aria-label="Открыть новое письмо по расписанию"]');
+    if(toast&&toast===previous)note();
+    return true;
+  }catch(e){heading.textContent='Письмо недоступно';status.textContent=e.message||'Не удалось открыть локальное письмо.';return false;}
+}
+function decorateMailRow(button,entry){
+  button.dataset.ink=mailPalette(entry);button.classList.toggle('mailUnread',!entry.read);
+  const icon=document.createElement('span');icon.className='mailRowSeal';icon.append(mailIcon('fox'));
+  const words=document.createElement('span');words.className='mailRowText';
+  const heading=document.createElement('strong');heading.textContent=letterSubject(entry);
+  const detail=document.createElement('small');detail.textContent=[letterTitle(entry),isLocalMail(entry)?'По расписанию':null,
+    letterDate(entry)||(!isLocalMail(entry)?'Сообщение №'+entry.messageId:null)].filter(Boolean).join(' · ');
+  const flags=document.createElement('span');flags.className='mailRowFlags';
+  if(entry.favorite){const favorite=document.createElement('span');favorite.className='mailFavoriteMark';favorite.setAttribute('role','img');
+    favorite.setAttribute('aria-label','Избранное');favorite.title='Избранное';favorite.append(mailIcon('letterStar'));flags.append(favorite);}
+  const badge=document.createElement('small');badge.className='mailRowState';badge.textContent=entry.read?'Прочитано':'Новое';
+  words.append(heading,detail);flags.append(badge);button.replaceChildren(icon,words,flags);
 }
 let lettersTicket=0,lettersCursor=null;
 function resetLetters(){
@@ -1108,22 +1197,17 @@ async function loadLetters(more=false){
   $('lettersMore').hidden=true;$('lettersListStatus').textContent='Открываю письма…';
   const valid=()=>ticket===lettersTicket&&$('lettersDialog').open&&filter===$('lettersFilter').value;
   try{
-    const data=await request('queen-letters',{favorites,...(unread?{unread:true}:{}),limit:24,...(before?{beforeId:before}:{})});
+    const data=await request('queen-letters',{favorites,...(state?.queenScheduledLetters===true?{includeScheduled:true}:{}),...(unread?{unread:true}:{}),limit:24,...(before?{beforeId:before}:{})});
     if(!valid())return;
     if(!Array.isArray(data?.entries)||data.entries.length>24)throw Error('Письма недоступны.');
     updateLetterBadge(data.unreadCount);
     for(const entry of data.entries){
-      if(!validLetter(entry)||typeof entry.conversationId!=='string'||!Number.isSafeInteger(entry.messageId)||entry.messageId<=0||typeof entry.title!=='string')continue;
-      const button=document.createElement('button');button.type='button';button.className='mailRow';button.classList.toggle('mailUnread',!entry.read);button.disabled=sendInFlight;
-      const seal=document.createElement('span');seal.className='mailRowSeal';seal.append(mailIcon('envelopeIcon'));
-      const words=document.createElement('span');words.className='mailRowText';
-      const heading=document.createElement('strong');heading.textContent=letterSubject(entry)+(entry.favorite?' · Избранное':'');
-      const detail=document.createElement('small');
-      const created=typeof entry.createdAt==='string'?new Date(entry.createdAt):null;
-      detail.textContent=[letterTitle(entry),created&&Number.isFinite(created.valueOf())?created.toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):'Сообщение №'+entry.messageId].join(' · ');
-      const badge=document.createElement('small');badge.className='mailRowState';badge.textContent=entry.read?'Прочитано':'Новое';
-      words.append(heading,detail);button.append(seal,words,badge);
+      const local=state?.queenScheduledLetters===true&&isLocalMail(entry);
+      if(!local&&(!validLetter(entry)||typeof entry.conversationId!=='string'||!Number.isSafeInteger(entry.messageId)||entry.messageId<=0||typeof entry.title!=='string'))continue;
+      const button=document.createElement('button');button.type='button';button.className='mailRow';button.disabled=sendInFlight&&!local;
+      decorateMailRow(button,entry);if(local)button.dataset.localLetterId=String(entry.localLetterId);
       button.onclick=()=>{
+        if(local){void openScheduledLetter(entry.localLetterId);return;}
         $('lettersDialog').close();
         void run(async()=>{
           await openThread(entry.conversationId,entry.messageId);
@@ -1212,7 +1296,7 @@ function queueHistorySearch(){
 $('historySearch').oninput=queueHistorySearch;
 $('history').addEventListener('close',()=>{++historySearchTicket;clearTimeout(historySearchTimer);$('threads').replaceChildren();resetMarks();});
 $('historyButton').onclick = () => runLocal(async () => {
-  const freshState=await request('state');state.chats=freshState.chats;updateLetterBadge(freshState.queenLettersUnread);
+  const freshState=await request('state',{includeScheduled:true});state.chats=freshState.chats;updateLetterBadge(freshState.queenLettersUnread);
   $('historySearch').value='';historySearchState();historyList();resetMarks();
   $('history').showModal();
 });
@@ -1410,6 +1494,55 @@ $('attach').onclick = () => {
 $('choices').onchange = controls;
 document.addEventListener('keydown', e => { if (e.key !== 'Escape'||document.querySelector('dialog[open]'))return;const menu=$('messages').querySelector('details.messageActions[open]');if(menu){menu.open=false;menu.querySelector('summary')?.focus({preventScroll:true});return;}if(readingMode&&!busy&&!localBusy){$('readerToggle').click();return;}if(panelOpen&&mobile())panel(false); });
 matchMedia('(max-width:780px)').addEventListener('change', () => panel(!readingMode&&!mobile()));
+// Local post only. Polling reads durable status; it cannot start a model call.
+let postLatest=null,postPollBusy=false,postSettingsBusy=false;
+function localScheduleView(data){
+  if(typeof data?.morning!=='boolean'||typeof data?.evening!=='boolean')return;
+  $('queenMorning').checked=data.morning;$('queenEvening').checked=data.evening;
+  const disabled=state?.safe===true||postSettingsBusy;
+  $('queenMorning').disabled=$('queenEvening').disabled=disabled;
+}
+async function checkScheduledPost(first=false){
+  if(state?.queenScheduledLetters!==true||postPollBusy||postSettingsBusy||(!first&&(busy||localBusy||letterWriting||document.visibilityState==='hidden')))return;
+  postPollBusy=true;
+  const observedUnread=letterUnread;
+  try{
+    const data=await request('queen-schedule-status');
+    if(busy||localBusy||letterWriting||postSettingsBusy)return;
+    const latest=Number.isSafeInteger(data?.latest?.localLetterId)&&data.latest.localLetterId>0?data.latest.localLetterId:null;
+    const changed=!first&&latest!==null&&(postLatest===null||latest>postLatest)&&data.latest.read===false;
+    postLatest=latest;
+    // A concurrent archive action may already have updated the badge.
+    if(observedUnread===letterUnread)updateLetterBadge(data.unreadCount);
+    localScheduleView(data);
+    if(changed&&!document.querySelector('dialog[open]')&&($('notice').hidden||$('notice').textContent==='Ответ сохранён в истории.')){
+      note('Получено письмо от Тэнмиюки.');
+      const open=document.createElement('button');open.type='button';open.className='letterNoticeOpen';open.textContent='Открыть';
+      open.setAttribute('aria-label','Открыть новое письмо по расписанию');
+      open.onclick=()=>{if(!busy&&!localBusy&&!letterWriting)void openScheduledLetter(latest);};
+      $('notice').append(open);
+    }
+  }catch{ /* Durable archive remains available; retry next poll. */ }
+  finally{postPollBusy=false;}
+}
+async function editLetterSchedule(){
+  if(state?.safe||state?.queenScheduledLetters!==true||postSettingsBusy)return;
+  postSettingsBusy=true;
+  $('queenMorning').disabled=$('queenEvening').disabled=true;
+  const status=$('queenScheduleStatus');
+  try{
+    const data=await request('queen-post-settings',{morning:$('queenMorning').checked,evening:$('queenEvening').checked});
+    if(typeof data?.morning!=='boolean'||typeof data?.evening!=='boolean')throw Error('Не удалось сохранить расписание.');
+    postSettingsBusy=false;localScheduleView(data);
+    status.textContent='Расписание сохранено. По времени компьютера, без Cloud.ru.';
+  }catch(e){
+    status.textContent=e.message||'Не удалось сохранить расписание.';
+    postSettingsBusy=false;
+    try{localScheduleView(await request('queen-post-settings'));}catch{}
+  }finally{postSettingsBusy=false;}
+}
+$('queenMorning').onchange=$('queenEvening').onchange=()=>void editLetterSchedule();
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')void checkScheduledPost();});
 async function health() {
   const result = await (await fetch('/health',{cache:'no-store'})).json();
   if (token && token !== result.instance) { location.reload(); return; }
@@ -1430,7 +1563,7 @@ async function start() {
     $('server').textContent = 'Сервер недоступен';
     $('server').classList.remove('ok');
   }), 10000);
-  state = await request('state');updateLetterBadge(state.queenLettersUnread);
+  state = await request('state',{includeScheduled:true});updateLetterBadge(state.queenLettersUnread);
   for (const name of state.files) {
     const label = document.createElement('label');
     label.className = 'check';
@@ -1452,5 +1585,10 @@ async function start() {
   if(current===id)restorePosition(pos);positionReady=true;schedulePosition();
   controls();
   if (state.key !== 'none' && !blocked()) await run(refresh, 'cloudError');
+  if(state.queenScheduledLetters===true){
+    $('queenSchedule').hidden=false;
+    await checkScheduledPost(true);
+    setInterval(()=>void checkScheduledPost(),15000);
+  }
 }
 start().catch(() => note('Не удалось открыть локальную базу. Проверьте диагностику и перезапустите приложение.'));

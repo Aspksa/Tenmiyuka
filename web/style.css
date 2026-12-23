@@ -722,3 +722,87 @@ body>header::after{
 #memoryLedger .modelComparisonRow{border-inline-start:1px solid #80613d77;padding-inline-start:9px;margin-block:8px;min-inline-size:0;overflow-wrap:anywhere}
 #memoryLedger .modelComparisonRow>.soulSources{margin-block:3px}
 @media (forced-colors:active){#memoryLedger .modelComparisonRow{border-color:GrayText}}
+
+/* The mail uses one imprint and three inks. Colour is never the only label. */
+[data-ink="gold"]{--wax-light:#ac864f;--wax-mid:#78603a;--wax-deep:#493721;--foil:#f4d59c;--mail-edge:#897144;--mail-tint:#332c20}
+[data-ink="burgundy"]{--wax-light:#a65259;--wax-mid:#752e3b;--wax-deep:#451e29;--foil:#f4cbaa;--mail-edge:#865a58;--mail-tint:#35232a}
+[data-ink="silver"]{--wax-light:#a3aabc;--wax-mid:#687083;--wax-deep:#3e4454;--foil:#ecedf6;--mail-edge:#737987;--mail-tint:#282b35}
+
+#messages .letterCover[data-ink]{
+  isolation:isolate;border-color:var(--mail-edge);background:linear-gradient(112deg,var(--mail-tint),#201d1c 76%);
+  border-radius:11px 15px 13px 10px;box-shadow:0 3px 10px #0002,inset 0 1px #ffffff08;
+}
+#messages .letterCover[data-ink]::after{
+  content:"";pointer-events:none;position:absolute;z-index:-1;top:0;right:0;width:38%;height:100%;
+  background:linear-gradient(151deg,transparent 48%,var(--mail-edge) 49%,transparent 50%);opacity:.28;
+}
+#messages .letterCover.isUnsealed::after{opacity:.12}
+#messages .letterCover.isUnsealed{margin-block-end:3px}
+#messages .letterCover.isUnsealed .letterSeal{opacity:.86}
+#messages .letterCover[data-ink] .letterSeal,#localLetterDialog[data-ink] .letterSeal{
+  color:var(--foil);border:1px solid var(--wax-deep);border-radius:48% 52% 46% 54% / 50% 46% 54% 50%;
+  background:radial-gradient(ellipse at 30% 20%,var(--wax-light),var(--wax-mid) 56%,var(--wax-deep));
+  box-shadow:inset 1px 2px 2px #fff3,inset -2px -3px 3px #0005,1px 2px 5px #0005;
+}
+.letterCover[data-ink] .letterSeal::before,#localLetterDialog[data-ink] .letterSeal::before{
+  content:"";position:absolute;inset:5px;border:1px solid var(--foil);opacity:.46;border-radius:50%;
+  box-shadow:inset 0 1px 1px #0005,0 1px 1px #0006;pointer-events:none;
+}
+.letterCover[data-ink] .letterSeal svg,#localLetterDialog .letterSeal svg{filter:drop-shadow(0 1px 1px #180e0c);stroke-width:2.1}
+#messages .letterOpen:focus-visible,#messages .letterFavorite:focus-visible{outline-offset:-3px}
+#messages article.assistant .royalLetterBody[data-ink]{border-inline-start-color:var(--mail-edge);background:linear-gradient(110deg,var(--mail-tint),transparent 82%)}
+#messages .royalLetterBody[data-ink] .royalSignature{color:var(--foil)}
+#lettersList .mailRow[data-ink]{text-align:start;border-color:#494035;background:#211e1c;min-height:64px}
+#lettersList .mailRow[data-ink].mailUnread{border-inline-start:2px solid var(--mail-edge)}
+#lettersList .mailRow[data-ink]:hover{background:var(--mail-tint)}
+#lettersList .mailRowSeal{color:var(--foil);background:var(--mail-tint);border-color:var(--mail-edge)}
+#lettersList .mailRowSeal svg{width:21px;height:21px;stroke-width:2}
+.mailRowFlags{display:flex;flex-direction:column;align-items:flex-end;justify-content:center;gap:3px;flex-shrink:0}
+.mailFavoriteMark{color:#ebc785;display:inline-flex}.mailFavoriteMark svg{width:13px;height:13px;fill:#c89e5e3a}
+.mailRowState{font-variant-numeric:tabular-nums}.mailRowText strong{line-height:1.35}
+#lettersListStatus:empty{display:none}
+#localLetterDialog{width:min(94vw,580px);max-height:min(86dvh,760px);overflow:auto;overscroll-behavior:contain;
+  padding:clamp(16px,3vw,30px);border:1px solid var(--mail-edge,#776147);border-radius:17px;
+  background:linear-gradient(132deg,var(--mail-tint,#29241f),#1a191a 72%);color:#ede6dc}
+#localLetterDialog::backdrop{background:#07070ac4}
+.localPostHead{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:13px}
+.localPostHead .letterSeal{width:48px;height:48px}
+.localPostHead h2{display:block;color:#f5eee4;overflow-wrap:anywhere;font:500 clamp(1.13rem,2vw,1.42rem)/1.32 Georgia,"Times New Roman",serif;margin:3px 0}
+.localPostKicker,.localPostMeta,.localPostStatus{font:400 .78rem/1.48 "Segoe UI",system-ui,sans-serif;color:#c1b6ab;overflow-wrap:anywhere}
+.localPostKicker{color:var(--foil,#dfc79c);font-variant-caps:all-small-caps;letter-spacing:.065em;font-size:.88rem}
+.localPostMeta{margin:12px 0 0;padding-block-end:13px;border-block-end:1px solid #6b625851}
+#localLetterDialog .royalLetterBody{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;padding:clamp(17px,3vw,28px) 2px;color:#f0e9de;
+  font:400 clamp(1.1rem,1rem + .35vw,1.24rem)/1.77 Georgia,"Times New Roman",serif}
+#localLetterDialog .royalSignature{color:var(--foil,#dfc79c);font:italic 1.08em/1.5 Georgia,serif}
+.localPostFoot{border-top:1px solid #6b625851;padding-top:9px;display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.localPostFoot .letterFavorite{padding-inline:7px;min-height:40px;color:var(--foil,#dfc79c);font-size:.85rem}
+.localPostFoot .letterFavorite[aria-pressed=true] svg{fill:currentColor}
+.localPostHead .localClose{align-self:start;min-width:40px;min-height:40px}
+#queenSchedule{border-block-start:1px solid #564731;margin-block:12px 4px;padding-block-start:7px}
+#queenSchedule summary{cursor:pointer;color:#d4be9e;line-height:1.6;font-size:.84rem;padding-block:4px}
+.queenScheduleSlots{display:flex;flex-wrap:wrap;gap:4px 18px;align-items:center;margin-block:5px}
+.queenScheduleSlots label{display:flex;align-items:center;gap:7px;font-size:.85rem;color:#ddd2c1;min-height:36px}
+.queenScheduleSlots input{accent-color:var(--gold);margin:0;width:auto}
+#queenScheduleStatus{font-size:.79rem;line-height:1.48;color:#b9ae9d;overflow-wrap:anywhere}
+@media (prefers-reduced-motion:no-preference){
+  #messages .letterCover.letterArrives{animation:deliverEnvelope .43s cubic-bezier(.2,.72,.26,1) both}
+  #lettersButton.mailArrives>svg{animation:deliverSeal .5s ease-out both}
+  #messages .letterReveal,#localLetterDialog .letterReveal{animation:unfoldPaper .34s cubic-bezier(.19,.62,.22,1) both;transform-origin:center top}
+  @keyframes deliverEnvelope{from{transform:translateY(6px);opacity:.56}to{transform:none;opacity:1}}
+  @keyframes deliverSeal{0%,100%{transform:none}40%{transform:translateY(-2px) rotate(-8deg)}}
+  @keyframes unfoldPaper{from{opacity:.5;transform:translateY(-3px) scaleY(.985)}to{opacity:1;transform:none}}
+}
+@media (max-width:480px){
+  .localPostHead{gap:9px}.localPostHead .letterSeal{width:40px;height:40px}
+  .localPostHead .localClose,#messages .letterFavorite{min-width:44px;min-height:44px}
+  #localLetterDialog{padding:15px 13px}.localPostFoot .letterFavorite{min-height:44px}
+  #lettersList .mailRow{gap:8px}.mailRowFlags{max-width:68px}
+}
+@media (forced-colors:active){
+  #messages .letterCover[data-ink],#localLetterDialog[data-ink],#lettersList .mailRow[data-ink]{background:Canvas;border:1px solid ButtonText}
+  #messages .letterCover[data-ink]::after{display:none}
+  #messages .letterCover[data-ink] .letterSeal,#localLetterDialog[data-ink] .letterSeal,#lettersList .mailRowSeal{background:Canvas;color:CanvasText;border:1px solid CanvasText;box-shadow:none}
+  .letterCover[data-ink] .letterSeal::before,#localLetterDialog[data-ink] .letterSeal::before{border-color:CanvasText;box-shadow:none}
+  #messages .royalLetterBody[data-ink],#localLetterDialog .royalLetterBody{background:Canvas;color:CanvasText}
+  #localLetterDialog .royalSignature,.mailFavoriteMark{color:CanvasText}
+}

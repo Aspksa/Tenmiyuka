@@ -26,6 +26,7 @@ HOST = "127.0.0.1"
 sys.path.append(str(Path(__file__).absolute().parent))
 from storage import Database, StorageError
 from chat import Chat, ChatError
+import queen_letters
 
 DB = Database(ROOT)
 DB_ERRORS = (sqlite3.Error, OSError, StorageError)
@@ -131,6 +132,26 @@ def create_server(preferred: int = 0) -> ThreadingHTTPServer:
     class LocalServer(ThreadingHTTPServer):
         allow_reuse_address = False
         allow_reuse_port = False
+
+        def serve_forever(self,poll_interval=0.5):
+            if chat.safe:
+                return super().serve_forever(poll_interval)
+            # One quiet local worker. Never blocks accepting browser requests;
+            # never asks the chat provider, uses keys, or writes from --check.
+            stopped=threading.Event()
+            def deliver():
+                while not stopped.is_set():
+                    try:
+                        queen_letters.tick(chat.db)
+                    except DB_ERRORS as exc:
+                        print("Local royal post deferred: "+type(exc).__name__,file=sys.stderr)
+                    if stopped.wait(15):return
+            worker=threading.Thread(target=deliver,name="local-royal-post",daemon=True)
+            worker.start()
+            try:return super().serve_forever(poll_interval)
+            finally:
+                stopped.set()
+                worker.join(timeout=6)
 
     try:
         server = LocalServer((HOST, preferred), Handler)

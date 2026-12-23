@@ -108,6 +108,7 @@ MIGRATIONS = (
             BEGIN DELETE FROM chat_positions WHERE message_id=OLD.id; END""",
     ),
     COMPARISON_MIGRATION,
+    queen_letters.POST_MIGRATION,
 )
 VERSION = len(MIGRATIONS)
 
@@ -161,6 +162,9 @@ class Database:
         db.execute("SELECT answer_id,cid FROM scene_bookmarks LIMIT 0")
         db.execute("SELECT answer_id,user_id,cid,kind,seen,favorite FROM queen_letters LIMIT 0")
         db.execute("SELECT answer_id,source_id FROM queen_letter_replies LIMIT 0")
+        db.execute("SELECT id,morning,evening,slot_watermark FROM queen_post_schedule LIMIT 0")
+        db.execute("SELECT id,local_day,slot,subject,body,seen,favorite,created_utc FROM queen_post LIMIT 0")
+        db.execute("SELECT seq,answer_id,post_id FROM queen_mail_order LIMIT 0")
         db.execute("SELECT cid,message_id,offset_px FROM chat_positions LIMIT 0")
         db.execute("SELECT request_id,fingerprint,owner,status,answer_id,rejection_code FROM chat_requests LIMIT 0")
         db.execute("SELECT id,version,kind,text,source_id,updated_utc FROM memory_notes LIMIT 0")

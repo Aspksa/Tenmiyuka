@@ -274,12 +274,12 @@ class Chat:
             raise ChatError("Неверный диалог.")
         if route == "state":
             files,unavailable=self.file_catalog()
-            with self.db._connect() as con: letters_unread=queen_letters.unread(con,self._bookmark_secret())
+            with self.db._connect() as con: letters_unread=queen_letters.unread(con,self._bookmark_secret(),scheduled=body.get("includeScheduled") is True)
             return {"key": self.keys.mode(), "windows": os.name == "nt", "streaming": True, "checkpoints": True, "ledger": True, "vectorIndex": True,
                     "semantic": semantic_status(self.root),
                     "storageId": self.db.get_setting("storage.identity"),
                     "chatPositions":True,"historyDates":True,"lastReadChat":self.db.recent_chat_position(),
-                    "queenLetters":True,"queenCorrespondence":True,"queenLettersUnread":letters_unread,
+                    "queenLetters":True,"queenCorrespondence":True,"queenScheduledLetters":True,"queenPostSchedule":True,"queenLettersUnread":letters_unread,
                     "sceneBookmarks":True,"sceneReader":self.db.get_setting("scene.reader.enabled") is True,
                     "safe": self.safe, "offline": self.offline,
                     "chats": self.db.conversations(), "files":files,"unavailableFiles":unavailable,"historyPaging":True}
@@ -297,7 +297,7 @@ class Chat:
                 raise ChatError("Некорректная привязка позиции к сообщению.")
             try:return {"position":self.db.save_chat_position(cid,mid,offset)}
             except KeyError:raise ChatError("Диалог или сообщение больше недоступны.",404) from None
-        if route in {"queen-letters","queen-letter","queen-letter-preview"}:
+        if route in {"queen-letters","queen-letter","queen-letter-preview","queen-schedule-status","queen-post-open","queen-post-settings"}:
             return queen_letters.route(self.db,route,body,self.safe,self._bookmark_secret())
         if route in {"scene-bookmarks","scene-bookmark","scene-reader"}:
             def positive(v):return type(v) is int and 1<=v<=2**63-1
