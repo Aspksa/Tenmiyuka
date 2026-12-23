@@ -117,10 +117,10 @@
     quote.setAttribute('aria-label',caption);
     return quote;
   }
-  const soulFacetLabels={biography:'Биография',childhood:'Детство', 'coming-of-age':'Взросление',formative:'Становление характера',dream:'Мечта',aspiration:'Стремление',tradition:'Традиция', 'favorite-place':'Любимое место','favorite-music':'Любимая музыка','favorite-book':'Любимая книга','favorite-activity':'Любимое занятие',symbol:'Символ',association:'Ассоциация',reflection:'Размышление',milestone:'Важная веха',belief:'Убеждение',lesson:'Урок героини','revealed-trait':'Новая грань характера',decision:'Решение','decision-outcome':'Последствие'};
+  const soulFacetLabels={biography:'Биография',childhood:'Детство', 'coming-of-age':'Взросление',formative:'Становление характера',dream:'Мечта',aspiration:'Стремление',tradition:'Традиция', 'favorite-place':'Любимое место','favorite-music':'Любимая музыка','favorite-book':'Любимая книга','favorite-activity':'Любимое занятие',symbol:'Символ',association:'Ассоциация',reflection:'Размышление',milestone:'Важная веха',belief:'Убеждение',lesson:'Урок героини','revealed-trait':'Новая грань характера',decision:'Решение','decision-outcome':'Последствие', 'honor-code':'Кодекс чести','power-cost':'Цена могущества','past-mystery':'Тайна прошлого','tail-symbolism':'Символика хвостов','inner-conflict':'Внутреннее противоречие','cherished-memory':'Дорогое воспоминание'};
   function suggestion(e) {
     const row = elem('article'); row.className = 'experienceCard';
-    const specifics={topic:'Открытая тема',joke:'Своя шутка',expression:'Наше выражение',moment:'Важный момент',scene:'Событие художественной сцены','scene-decision':'Решение королевы','scene-outcome':'Последствие решения',character:'Художественный вкус Тэнмиюки',knowledge:'Знание из разговора','style-error':'Замеченная ошибка общения','tone-reaction':'Реакция на тон','topic-reaction':'Реакция на тему','emotion-context':'Эмоция в прошлом разговоре','topic-interest':'Интерес к теме','observed-habit':'Новая привычка из опыта',success:'Что помогло',failure:'Что не помогло'};
+    const specifics={topic:'Открытая тема',joke:'Своя шутка',expression:'Наше выражение',moment:'Важный момент',scene:'Событие художественной сцены','scene-tradition':'Традиция из общей сцены','scene-decision':'Решение королевы','scene-outcome':'Последствие решения',character:'Художественный вкус Тэнмиюки',knowledge:'Знание из разговора','style-error':'Замеченная ошибка общения','tone-reaction':'Реакция на тон','topic-reaction':'Реакция на тему','emotion-context':'Эмоция в прошлом разговоре','topic-interest':'Интерес к теме','observed-habit':'Новая привычка из опыта',success:'Что помогло',failure:'Что не помогло'};
     const facets={trait:'Черта характера',value:'Принцип',habit:'Привычка',preference:'Вкус',interest:'Интерес',...soulFacetLabels};
     const name=e.detail==='character' && facets[e.characterFacet]?(e.replacement?'Изменение · ':'')+facets[e.characterFacet]:e.replacement?(e.detail==='character'?'Изменился вкус героини':'Изменилось предпочтение'):specifics[e.detail] || kinds[e.kind] || 'Предложение';
     const source = state?.chats?.find(c => c.id === e.sourceId)?.title || 'Сохранённый диалог';
@@ -145,6 +145,8 @@
       for(const src of e.habitSources.slice(0,4)){if(Number.isSafeInteger(src?.messageId) && typeof src.quote==='string'){row.append(elem('small','Поправка №'+src.messageId+(Number.isSafeInteger(src.priorMessageId)?' · ответ №'+src.priorMessageId:'')),sourceQuote(src.quote,'Поправка к прежнему ответу'));}}
       row.append(elem('small','После принятия — локальная запись. Отправка в модель требует отдельного согласия.'));
     }
+    if(e.detail==='scene-tradition'&&Number.isSafeInteger(e.traditionSource?.messageId)&&e.traditionSource.messageId>0)
+      row.append(sourceControl('Подтверждённая сцена · сообщение №'+e.traditionSource.messageId,e.traditionSource));
     if(Number.isInteger(e.evidenceCount) && e.evidenceCount>1)row.append(elem('small','Отдельных подтверждающих реплик: '+e.evidenceCount));
     if(typeof e.warning==='string' && e.warning)row.append(elem('small',e.warning));
     if(e.detail==='character' && typeof e.reason==='string' && e.reason.trim())row.append(elem('small','Названная причина: '+e.reason));
@@ -561,6 +563,55 @@
     if(profile.limited===true)folded.append(elem('small','Показана ограниченная выборка текущих источников.'));
     target.append(folded);
   }
+  function drawPersonalDevelopment(data,target){
+    if(!data)return;
+    const groups=[
+      ['diary','Летопись перемен'],['habits','Привычки из подтверждённых поправок'],
+      ['comparisons','Прежнее и новое решение'],['arcs','Долгий путь королевы'],
+      ['traditions','Традиции из совместных сцен']
+    ];
+    for(const [key,title] of groups){
+      const rows=bounded(data[key],12).filter(r=>typeof r?.label==='string'&&
+        bounded(r.sources,8).some(ref=>typeof ref?.conversationId==='string'&&Number.isSafeInteger(ref?.messageId)&&ref.messageId>0));
+      if(!rows.length)continue;
+      const group=elem('div');group.className='soulGroup';group.dataset.development=key;
+      group.append(elem('strong',title),elem('small','Только подтверждённые записи с основаниями.'));
+      for(const row of rows){
+        const card=growthCard(row.label,'',typeof row.detail==='string'?row.detail:'');
+        if(typeof row.before==='string'&&typeof row.after==='string'){
+          const compare=elem('dl');compare.className='decisionFields';
+          for(const [label,value] of [['Было',row.before],['Стало',row.after]])compare.append(elem('dt',label),elem('dd',value));
+          card.append(compare);
+        }
+        if(Array.isArray(row.stages)){
+          const stages=elem('ol');stages.className='soulArcStages';
+          for(const stage of bounded(row.stages,8)){
+            if(typeof stage?.label!=='string'||typeof stage.text!=='string')continue;
+            const item=elem('li');item.append(elem('strong',stage.label),elem('p',stage.text));
+            if(Number.isSafeInteger(stage.source?.messageId)&&stage.source.messageId>0)
+              item.append(sourceControl('К сообщению №'+stage.source.messageId,stage.source));
+            stages.append(item);
+          }
+          if(stages.childElementCount)card.append(stages);
+        }
+        const refs=elem('div');refs.className='soulSources';const seen=new Set();
+        for(const ref of bounded(row.sources,8)){
+          if(typeof ref?.conversationId!=='string'||!Number.isSafeInteger(ref.messageId)||ref.messageId<=0)continue;
+          const id=ref.conversationId+':'+ref.messageId;if(seen.has(id))continue;seen.add(id);
+          refs.append(sourceControl('Источник №'+ref.messageId,ref));
+        }
+        if(refs.childElementCount)card.append(refs);
+        group.append(card);
+      }
+      target.append(group);
+    }
+    for(const row of bounded(data.canonWarnings,4)){
+      if(typeof row?.label!=='string'||typeof row.detail!=='string'||!row.sources?.length)continue;
+      const card=growthCard(row.label,'Предложение не принято',row.detail,row.sources);
+      card.classList.add('ledgerWarning');target.append(card);
+    }
+    if(data.limited===true)target.append(elem('small','Показана часть подтверждённых перемен и их оснований.'));
+  }
   function drawBiography(profile,target){
     const bio=profile?.biography,compass=profile?.compass;
     if(!Array.isArray(bio?.entries)&&!Array.isArray(compass))return;
@@ -573,9 +624,9 @@
       }
       folded.append(base);
     }
-    const sections=[['Жизнь и становление',['biography','childhood','coming-of-age','formative','milestone']],
+    const sections=[['Кодекс и внутренний мир',['honor-code','power-cost','tail-symbolism','inner-conflict']],['Нераскрытые и раскрытые тайны',['past-mystery']],['Жизнь и становление',['biography','childhood','coming-of-age','formative','milestone']],
       ['Мечты и убеждения',['dream','aspiration','belief','revealed-trait']],
-      ['То, что ей дорого',['tradition','favorite-place','favorite-music','favorite-book','favorite-activity','symbol','association']],
+      ['То, что ей дорого',['tradition','favorite-place','favorite-music','favorite-book','favorite-activity','symbol','association','cherished-memory']],
       ['Размышления и решения',['reflection','lesson','decision','decision-outcome']]];
     const entries=bounded(bio?.entries,64).filter(x=>x?.status==='confirmed'&&typeof x.text==='string'&&typeof x.facet==='string'&&Object.hasOwn(soulFacetLabels,x.facet)&&Number.isSafeInteger(x.messageId)&&x.messageId>0&&Number.isSafeInteger(x.version)&&x.version>0);
     const stages={'childhood':'Детство','youth':'Юность','before-coronation':'Перед коронацией','after-coronation':'После коронации'};
@@ -593,6 +644,16 @@
         const when=stamp&&Number.isFinite(stamp.valueOf())?'Запись '+stamp.toLocaleDateString('ru-RU')+' · ':'';
         const stage=Object.hasOwn(stages,row.lifeStage)?stages[row.lifeStage]+' · ':'';
         const card=growthCard(soulFacetLabels[row.facet],stage+when+'Принято · версия '+row.version,row.text,[row]);
+        if(row.facet==='past-mystery'&&typeof row.mystery?.thread==='string'){
+          const phases={question:'Вопрос открыт',clue:'Подтверждённая подсказка',revelation:'Раскрыто автором'};
+          if(Object.hasOwn(phases,row.mystery.stage)){
+            const mark=elem('small',row.mystery.thread+' · '+phases[row.mystery.stage]);
+            mark.className='soulMysteryPhase';card.append(mark);
+          }
+        }
+
+        if(row.facet==='cherished-memory'&&Number.isSafeInteger(row.sceneSource?.messageId)&&row.sceneSource.messageId>0)
+          card.append(sourceControl('Ранее принятая сцена · сообщение №'+row.sceneSource.messageId,row.sceneSource));
         if(['decision','decision-outcome'].includes(row.facet)&&typeof row.decision?.choice==='string'){
           const dl=elem('dl');dl.className='decisionFields';
           for(const [key,label] of [['choice','Поступок'],['reason','Причина'],['outcome','Последствие'],['revision','Пересмотр']]){
@@ -606,6 +667,7 @@
     }
     if(!entries.length)folded.append(elem('small','Подтверждённая биография пока пуста. События и черты героини появятся здесь после принятия их из обычной переписки.'));
     if(bio?.limited===true)folded.append(elem('small','Показана ограниченная выборка текущего канона.'));
+    drawPersonalDevelopment(profile?.development,folded);
     target.append(folded);
   }
   function drawGrowthTimeline(data,target,assessment){

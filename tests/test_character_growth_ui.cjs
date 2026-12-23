@@ -11,7 +11,20 @@ const source={conversationId:cid,messageId:17,experienceId:habit.experienceId,st
 evolution.profile={facets:[{key:'communication',label:'Речь и общение',confirmed:1,pending:1,confidence:'confirmed',sources:[source],note:'Основания без домыслов <img src=bad>'}],conflicts:[{slot:'length',label:'Длина ответа',current:{...source,value:'Коротко'},proposed:{...source,messageId:21,value:'Подробно'},reason:'Сравнить явные пожелания'}],links:[{from:'one',to:'two',fromLabel:'Общение',toLabel:'Опыт',reason:'Одно основание',sources:[source]}],canon:{protected:true,name:'Тэнмиюка',tails:30,note:'Тридцать хвостов, основной канон защищён'}};
 const confirmedBio={facet:'childhood',label:'Детство',text:'В детстве Тэнмиюка читала у окна <img src=bad>',status:'confirmed',conversationId:cid,messageId:13,memoryId:trait,version:2,observedAt:'2026-12-23T04:00:00Z',lifeStage:'childhood'};
 evolution.profile.compass=[{label:'Честность',text:'Сохраняет правду даже в споре.'}];
-evolution.profile.biography={entries:[confirmedBio,{...confirmedBio,facet:'dream',text:'Непринятая мечта',status:'pending'}],limited:false};
+const mystery={...confirmedBio,facet:'past-mystery',text:'Кто оставил письмо в башне?',messageId:14,mystery:{thread:'Письмо в башне',stage:'question'}};
+const symbolic={...confirmedBio,facet:'tail-symbolism',text:'Тридцать хвостов — символ долга.',messageId:15};
+evolution.profile.biography={entries:[confirmedBio,mystery,symbolic,{...confirmedBio,facet:'dream',text:'Непринятая мечта',status:'pending'}],limited:false};
+const changeSource={...source,status:'confirmed',memoryId:trait,version:2};
+const secondSource={...changeSource,messageId:21};
+evolution.profile.development={
+ diary:[{label:'Переосмысление совета',detail:'Автор подтвердил перемену.',before:'Сначала решала сама',after:'Теперь выслушивает совет <img src=bad>',sources:[changeSource,secondSource]}],
+ habits:[{label:'Привычка из опыта',detail:'Два источника',sources:[changeSource]}],
+ comparisons:[],
+ arcs:[{label:'Путь к мудрости',detail:'Этапы по авторскому порядку',stages:[{label:'Начало',text:'Первый совет',source:changeSource},{label:'Перемена',text:'Выслушала возражение',source:secondSource}],sources:[changeSource,secondSource]}],
+ traditions:[{label:'Личный ритуал',detail:'Зажигает фонарь в саду',sources:[secondSource]}],
+ canonWarnings:[{label:'Постоянный канон',detail:'Предложено изменить число хвостов. Канон не изменён: 30.',sources:[source]}],
+ limited:false};
+
 const totals={turns:6,applications:4,success:3,failure:2,liked:1,disliked:0};
 evolution.timeline={periods:[{model:'fake/model',days:7,current:totals,previous:{...totals,turns:0},currentFrom:'2026-12-17',through:'2026-12-23'}],pendingOutcomes:[{...source,label:'Один вопрос за ответ',answerId:24,when:'2026-12-23'}],durability:[{label:'Пробная привычка',state:'insufficient',reason:'Нужен подтверждённый результат',distinctDays:1,sources:[source]}],history:[{...source,label:'Пробная привычка',kind:'applied',when:'2026-12-23',model:'fake/model'}],nextSteps:[{...source,kind:'await',model:'fake/model',label:'Уточнить итог совета'}]};
 const point={day:'2026-12-23',turns:2,applications:1,success:1,failure:1,liked:1,disliked:0,moreSources:false,sources:[
@@ -55,6 +68,17 @@ async function test(browser,width){
  await page.getByText('Подробнее о развитии',{exact:true}).click();
  for(const [heading,expected] of [['Характер, понимание и связи','Основания без домыслов <img src=bad>'],['Душа · внутренний мир',confirmedBio.text],['Рост за неделю и месяц','Сейчас: обменов 6 · применений 4 · помогло 3 · не помогло 2 · нравится 1 · не нравится 0'],['Устойчивость и незавершённый опыт','Результат не подтверждён'],['Хронология развития и следующий шаг','Сверить правило с двумя применениями'],['Контрольные диалоги','Контрольный сбой']]){await page.getByText(heading,{exact:true}).click();await page.getByText(expected,{exact:true}).first().waitFor();}
  // The chart never calls history/search/send. Empty dates remain gaps rather than zero quality.
+ const soul=page.locator('[data-growth=soul]');
+ assert(await soul.getByText('Кодекс и внутренний мир',{exact:true}).isVisible());
+ assert(await soul.getByText('Письмо в башне · Вопрос открыт',{exact:true}).isVisible());
+ assert(await soul.getByText(symbolic.text,{exact:true}).isVisible());
+ assert(await soul.getByText('Летопись перемен',{exact:true}).isVisible());
+ assert(await soul.getByText('Теперь выслушивает совет <img src=bad>',{exact:true}).isVisible());
+ assert.equal(await soul.locator('[data-development=diary] .soulSources button').count(),2);
+ assert.deepEqual(await soul.locator('.soulArcStages li strong').allTextContents(),['Начало','Перемена']);
+ assert.equal(await soul.locator('[data-development=comparisons]').count(),0);
+ assert(await soul.getByText('Зажигает фонарь в саду',{exact:true}).isVisible());
+ assert(await soul.getByText('Предложение не принято',{exact:true}).isVisible());
  assert(await page.getByText('Опора характера',{exact:true}).isVisible());assert(await page.getByText('Жизнь и становление',{exact:true}).isVisible());assert.equal(await page.getByText('Непринятая мечта',{exact:true}).count(),0);assert.equal(await page.locator('[data-growth=soul] img').count(),0);
  const localCalls=calls.length;const section=page.locator('[data-growth=periods]'),plot=section.getByRole('slider');
  assert.equal(await page.locator('.evolutionBranch .growthBar').count(),4);

@@ -259,7 +259,7 @@ def classify(kind, detail, *, pending=False):
     category=("character" if detail=="character" else "lesson" if kind in {"lesson","feedback"}
               else "knowledge" if detail=="knowledge" else "event" if kind in {"event","promise"} else "knowledge")
     evidence=("model_statement" if kind=="promise" else "unconfirmed" if pending else
-              "confirmed_fiction" if detail in {"scene","character","scene-decision","scene-outcome"} else
+              "confirmed_fiction" if detail in {"scene","scene-tradition","character","scene-decision","scene-outcome"} else
               "author_report" if kind in {"feedback","event","preference"} else "author_confirmed")
     return category,evidence
 
@@ -396,6 +396,9 @@ def _real_advice(con,cid,message_id):
     prompt = _norm(rows[1][1])
     exit_cue = _EXIT_CUE.match(prompt)
     body = prompt[exit_cue.end():] if exit_cue else prompt
+    from soul_development import authored_stage,authored_tradition
+    if not exit_cue and (authored_stage(body) or authored_tradition(body) or _biography_facet(body)):
+        return False
     if _FICTION.search(body) or re.search(r"\b(?:повтори фразу|процитируй|скажи фразу|от лица)\b",body):
         return False
     if exit_cue:
@@ -720,7 +723,12 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
     decision=None if exit_cue else _DECISION_RE.fullmatch(q.rstrip(".!"))
     consequence=None if exit_cue else _RESULT_RE.fullmatch(q.rstrip(".!"))
     decision_source=_previous_decision(con,cid,user_id,consequence) if consequence else None
-    in_scene = not exit_cue and bool(decision or decision_source or _SCENE_EVENT.fullmatch(scene_text) or _SCENE_ONLY.fullmatch(scene_text))
+    from soul_development import authored_stage,authored_tradition,tradition_basis
+    stage=authored_stage(n) if not exit_cue else None
+    custom=authored_tradition(n) if not exit_cue else None
+    basis=tradition_basis(con,cid,user_id,custom,secret) if custom else None
+    if custom and basis is None:return
+    in_scene = not exit_cue and bool(stage or basis or decision or decision_source or _SCENE_EVENT.fullmatch(scene_text) or _SCENE_ONLY.fullmatch(scene_text))
     if not character and not in_scene and not exit_cue and scene_intent(q)=="start":
         return
     if not character and not in_scene and not exit_cue and previous_assistant:
@@ -835,8 +843,8 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
         prefix=_SCENE_DECISION_PREFIX if decision else _SCENE_RESULT_PREFIX
         candidates.append(("event",q,prefix+q,user_id,decision_source,None))
     elif in_scene:
-        detail = "scene"
-        candidates.append(("event", q, "Вымышленное событие (только внутри сцены): " + q, user_id, None, None))
+        detail = "scene-tradition" if basis else "scene"
+        candidates.append(("event", q, "Вымышленное событие (только внутри сцены): " + q, user_id, basis["messageId"] if basis else None, None))
     elif _PROJECT_FACT.fullmatch(_IMPORTANT.sub("",n,count=1)):
         detail="knowledge"
         candidates.append(("event",q,"Сведения о названном проекте со слов пользователя: "+q,user_id,None,None))
@@ -888,7 +896,10 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
                     if old and _norm(old[1])==_norm(quote) and old[2]==prior:
                         con.execute("INSERT OR IGNORE INTO experience_sources VALUES(?,?)",(old[0],mid))
                 continue
-        target = _target(con,quote,prior) if slotted else None
+        # A proposed tradition pins its particular reviewed source note, not
+        # only a matching phrase. These target columns do NOT denote replacement.
+        target = (basis["memoryId"],basis["version"]) if detail=="scene-tradition" and kind=="event" else (
+            _target(con,quote,prior) if slotted else None)
         if target:
             key += "|" + target[0] + ":" + str(target[1])
         if kind in ("event", "promise") and detail!="knowledge":
@@ -983,7 +994,7 @@ def _entry(con,row):
 
     if original and e["detail"] in {"scene-decision","scene-outcome"}:
         e["decision"]=decision_fields(e["quote"])
-    if e["detail"] in {"scene","scene-decision","scene-outcome"}:
+    if e["detail"] in {"scene","scene-tradition","scene-decision","scene-outcome"}:
         e["scope"]="scene"
     if e["detail"]=="character":
         e["characterFacet"]=character_facet(e["quote"],e["priorQuote"]) if original else None
@@ -994,7 +1005,14 @@ def _entry(con,row):
         e["reason"]=reason[1] if reason else None
     target,version=e.pop("target_id"),e.pop("target_version")
     e["replacement"]=None
-    if target and e["status"]=="pending":
+    if e["detail"]=="scene-tradition":
+        from soul_development import authored_tradition,tradition_basis
+        origin=tradition_basis(con,e["sourceId"],e["messageId"],authored_tradition(_norm(e["quote"])),pinned=e["priorMessageId"]) if e["priorMessageId"] else None
+        e["traditionSource"]=origin if origin and (origin["memoryId"],origin["version"])==(target,version) else None
+        if not e["traditionSource"]:
+            e["sourceValid"]=False
+            e["warning"]="Подтверждённый общий эпизод изменён или отозван."
+    elif target and e["status"]=="pending":
         old=con.execute("""SELECT n.text,o.cid,o.message_id,o.quote FROM memory_notes n JOIN experience_candidates o
                            ON n.id=o.memory_id AND n.text=o.text AND n.version=o.note_version AND n.source_id=o.cid
                            WHERE n.id=? AND n.version=? AND o.superseded=0 AND o.status='accepted'""",(target,version)).fetchone()
@@ -1023,6 +1041,14 @@ def _closure(con,e,closed):
 def _accept(con,e,body,secret):
     if e["status"]=="dismissed": raise ChatError("Сначала восстановите наблюдение.",409)
     if e["status"]=="accepted": return
+    from persona_reply import canon_conflict
+    if e["detail"]=="character" and any(canon_conflict(literal) for literal in (e["quote"],e["priorQuote"])):
+        # Also protect explicitly flagged character candidates from older versions.
+        raise ChatError("Эта черта противоречит постоянному канону. Память не изменена.",409)
+    from soul_development import authored_tradition,tradition_basis
+    if e["detail"]=="scene-tradition" and (custom:=authored_tradition(_norm(e["quote"]))):
+        if not e.get("traditionSource") or e["priorMessageId"] is None or not tradition_basis(con,e["sourceId"],e["messageId"],custom,secret,pinned=e["priorMessageId"]):
+            raise ChatError("Подтверждённый общий эпизод больше не доступен. Традиция не принята.",409)
     if not e["sourceValid"]: raise ChatError("Текст источника изменён. Проверьте наблюдение.",409)
     value=_note_value(e,e["closed"])
     if secret and secret in value: raise ChatError("Нельзя записывать ключ в память.")

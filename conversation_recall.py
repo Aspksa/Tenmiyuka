@@ -81,6 +81,13 @@ _BIO_CUES={
     "belief":r"(?:во что (?:ты веришь как героиня|верит тэнмиюка)|какие (?:твои убеждения|убеждения у тэнмиюки))",
     "lesson":r"(?:чему (?:ты научилась в нашей истории|научилась тэнмиюка в нашей истории)|уроки (?:тэнмиюки|королевы) в нашей истории)",
     "revealed-trait":r"(?:какая (?:сторона твоего характера раскрылась|сторона характера тэнмиюки раскрылась)|что нового в характере тэнмиюки)",
+    "honor-code":r"(?:какой (?:у тебя кодекс чести|кодекс чести у тэнмиюки|кодекс чести тэнмиюки|твой кодекс чести)|расскажи о (?:своем кодексе чести|кодексе чести тэнмиюки))",
+    "power-cost":r"(?:какова цена (?:твоего могущества|могущества тэнмиюки)|какую цену (?:ты платишь за могущество|тэнмиюка платит за могущество)|расскажи о цене (?:своего могущества|могущества тэнмиюки))",
+    "past-mystery":r"(?:какие (?:тайны есть в твоем прошлом|тайны прошлого у тэнмиюки|тайны прошлого тэнмиюки)|расскажи о (?:тайнах своего прошлого|тайнах прошлого тэнмиюки))",
+    "tail-symbolism":r"(?:что (?:символизируют|означают) (?:твои (?:30|тридцать) хвостов|(?:30|тридцать) хвостов тэнмиюки)|в чем смысл (?:твоих (?:30|тридцати) хвостов|(?:30|тридцати) хвостов тэнмиюки))",
+    "inner-conflict":r"(?:какие (?:у тебя внутренние противоречия|внутренние противоречия у тэнмиюки)|расскажи о (?:своих внутренних противоречиях|внутренних противоречиях тэнмиюки))",
+    "cherished-memory":r"(?:какими (?:воспоминаниями ты дорожишь|воспоминаниями дорожит тэнмиюка)|какие воспоминания (?:тебе дороги|дороги тэнмиюке)|расскажи о дорогих тебе воспоминаниях в нашей истории)",
+
 }
 _BIO_FACETS=frozenset({"biography","childhood","coming-of-age","formative","milestone"})
 
@@ -120,6 +127,8 @@ def _cue(text):
                     r"к чему привели решения) (?:тэнмиюки|королевы) "
                     r"в (?:нашей истории|наших сценах|нашей сцене|этой сцене)",s):
         return "decision-results"
+    if re.fullmatch(r"(?:какие (?:у нас |наши )традиции|расскажи о наших традициях|вспомни наши традиции) в (?:нашей истории|наших сценах)",s):
+        return "story-traditions"
     if re.fullmatch(r"(?:наша история сцен|история наших сцен|(?:вспомни )?наши сцены|что было в наших сценах)",s):
         return "scenes"
     if re.fullmatch(_OPEN, s):
@@ -312,6 +321,7 @@ def _reviewed_notes(con, cue, secret):
                "shared": "e.detail IN ('expression','joke')",
                "decisions":"e.kind='event' AND e.detail='scene-decision'",
                "decision-results":"e.kind='event' AND e.detail IN ('scene-decision','scene-outcome')",
+               "story-traditions":"e.kind='event' AND e.detail='scene-tradition'",
                "scenes":"(e.kind='event' AND (e.detail='scene' OR (e.detail IS NULL AND n.text LIKE 'Вымышленное событие (только внутри сцены): %')))"}
     filters.update({key:"e.detail=?" for key in _SOCIAL_FILTERS})
     selected = filters[cue]
@@ -517,7 +527,7 @@ class Recall:
             if cue and cue.startswith("queen:"):
                 result["memories"]=_queen_notes(con,cue[6:],secret)
                 return result
-            if cue in ("open","shared","jokes","expressions","scenes","decisions","decision-results") or cue in _SOCIAL_FILTERS:
+            if cue in ("open","shared","jokes","expressions","scenes","story-traditions","decisions","decision-results") or cue in _SOCIAL_FILTERS:
                 result["memories"] = _reviewed_notes(con,cue,secret)
                 return result
             archive = parse_archive(text)

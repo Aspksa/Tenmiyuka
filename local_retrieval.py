@@ -104,7 +104,12 @@ def fiction_text(s):
     if not isinstance(s,str): return False
     s=" ".join(_QUOTES.sub(" ",s).split())
     if _EXIT_FRAME.match(s):return False
-    return bool(_AUTHOR_FRAME.match(s) or _FICTION.search(s))
+    if _AUTHOR_FRAME.match(s) or _FICTION.search(s):return True
+    # The explicitly authored arc/tradition forms are fictional, even when
+    # they contain no old 'scene' keyword. A quoted example is removed above.
+    from soul_development import authored_stage, authored_tradition
+    n=unicodedata.normalize("NFKC",s).casefold().replace("ё","е").rstrip(".!")
+    return bool(authored_stage(n) or authored_tradition(n))
 
 def texts_fictional(text,answer):
     # The user's explicit real-world exit takes precedence even when the answer

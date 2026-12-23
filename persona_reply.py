@@ -108,6 +108,15 @@ def _fresh_fallback(question,history,first,second):
     return first
 
 
+# In mundane greetings remove ONLY a known ceremonial wrapper when the
+# model has already supplied a complete natural greeting. Never replace
+# a substantive answer, a boundary, a deliberate role invitation or verse.
+_CASUAL_HELLO = re.compile(r"(?:привет(?:ик)?|доброе утро|добрый день|добрый вечер|здравствуй)(?:[, ]+(?:тэнмиюка|лисичка))?")
+_CEREMONY = re.compile(r"^\*(?:Я )?(?:склоняю голову в (?:приветствии|поклоне)|приседаю в реверансе|"
+                       r"делаю глубокий реверанс|склоняюсь в глубоком поклоне)[.!]?\*[ \t\n]+"
+                       r"(?P<greeting>(?:привет|доброе утро|добрый день|добрый вечер|здравствуй)\b[^*\n]{0,120})$",re.I)
+
+
 def review_reply(question: str, answer: str, history=()) -> str:
     """Return original answer unless a narrow, verified persona mismatch applies."""
     if not isinstance(question, str) or not isinstance(answer, str) or len(question) > 160:
@@ -118,6 +127,9 @@ def review_reply(question: str, answer: str, history=()) -> str:
     q = re.sub(r"^тэнмиюка[, ]+", "", q, count=1)
     if _LITERAL.search(question):
         return answer
+    if _CASUAL_HELLO.fullmatch(q) and scene_intent("Дальше",history)!="continue":
+        if greeting:=_CEREMONY.fullmatch(answer.strip()):
+            return greeting["greeting"]
     if factual_identity(q) == "identity":
         if _FACTUAL_SELF.search(a) and not _FALSE_SELF.search(a):
             return answer

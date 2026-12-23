@@ -13,6 +13,9 @@ LABELS={
     "favorite-book":"Любимые книги","favorite-activity":"Любимое занятие","symbol":"Личный символ",
     "association":"Ассоциация","reflection":"Запись в дневнике","milestone":"Веха биографии",
     "belief":"Убеждение героини","lesson":"Урок героини","revealed-trait":"Открытая черта",
+    "honor-code":"Кодекс чести","power-cost":"Цена силы и решений","past-mystery":"Тайна прошлого",
+    "tail-symbolism":"Символика тридцати хвостов","inner-conflict":"Гордость, долг и нежность",
+    "cherished-memory":"Дорогие воспоминания из сцен",
     "decision":"Решение в сцене","decision-outcome":"Последствие решения",
 }
 
@@ -101,6 +104,114 @@ _entries("revealed-trait","revealed",{
 })
 
 
+# Every entry in this vocabulary is a possible AUTHOR utterance, not canon.
+# Never put these possible events or the answers to mysteries in a model prompt.
+_entries("honor-code","code",{
+    "word":"не нарушает данное слово даже перед советом|держит слово даже перед советом",
+    "responsibility":"считает делом чести самой отвечать за свой приказ",
+    "listen":"считает делом чести выслушать того, с кем не согласна",
+    "mercy":"считает делом чести не унижать побежденного",
+})
+_entries("power-cost","price",{
+    "road":"после долгого перехода через портал должна отдыхать до рассвета",
+    "gate":"может удерживать только один портал за раз",
+    "decree":"после трудного решения сама объясняет совету его последствия",
+    "cancel":"берет на себя ответственность за отмененный приказ",
+})
+_entries("tail-symbolism","meaning",{
+    key:"|".join("считает свои "+count+" хвостов символом "+meaning for count in ("30","тридцать"))
+    for key,meaning in (("care","ответственности за тех, кого защищает"),("oath","принятой клятвы"),
+                        ("memory","памяти о своем народе"),("restraint","силы, которую умеет сдерживать"))
+})
+_entries("inner-conflict","tension",{
+    "concede":"колеблется между гордостью и долгом признать ошибку",
+    "farewell":"хочет остаться рядом, но долг зовет ее в совет",
+    "comfort":"хочет утешить подругу, но гордость мешает сделать первый шаг",
+    "apology":"выбирает между придворной сдержанностью и нежностью к подруге",
+})
+
+# These are distinct source statements. A clue never becomes a revelation,
+# and the absence of an earlier stage is not a gap for the software to fill.
+_MYSTERIES={}
+for thread,label,steps in (
+    ("letter","Письмо в башне",(
+        ("question","не знает, кто оставил письмо в башне"),
+        ("clue","заметила на письме из башни знакомую печать"),
+        ("clue","узнала в письме из башни почерк наставницы"),
+        ("revelation","узнала, что письмо в башне оставила наставница"),
+        ("revelation","узнала, что письмо в башне оставила ее сестра"))),
+    ("beacon","Погасший маяк",(
+        ("question","не знает, почему в ту ночь погас маяк"),
+        ("clue","нашла у погасшего маяка следы недавнего ремонта"),
+        ("revelation","узнала, что в ту ночь маяк погас из-за бури"))),
+):
+    for stage,clause in steps:
+        # Distinct clues coexist. Alternative direct resolutions of ONE mystery
+        # share a singular revision slot and must be compared before replacement.
+        slot=thread+":"+stage+("" if stage=="revelation" else ":"+clause)
+        _ATOMS[clause]=("past-mystery",slot,clause)
+        _MYSTERIES[clause]=(label,stage)
+_SCENE_MEMENTOS={
+    "dance":("танце на площади",("мы танцевали на площади",)),
+    "lamp":("вечере, когда мы вместе зажгли фонарь",("мы зажгли фонарь",)),
+    "garden":("прогулке в саду",("мы гуляли в саду",)),
+    "tea":("чаепитии в тот вечер",("мы пили чай",)),
+    "peace":("примирении после спора",("мы помирились после спора",)),
+}
+_entries("cherished-memory","memento",{
+    key:"особенно дорожит воспоминанием о "+obj for key,(obj,_) in _SCENE_MEMENTOS.items()
+})
+
+
+# Compose independently typed ingredients rather than enumerating every
+# completed sentence. Keys have no significance unless an author supplies and
+# approves the whole declaration. Omitted costs, causes and meanings stay absent.
+_CODE_ACTS=("держать слово","сдержать обещание","выслушать обе стороны","признать свою ошибку",
+            "защитить слабого","не унижать собеседника","не перебивать свидетеля","отвечать за свой выбор")
+_CODE_CONTEXTS=("даже перед советом","даже перед соперником","даже перед противником",
+                "даже когда это невыгодно","даже если это невыгодно","даже ценой своей гордости",
+                "несмотря на несогласие совета","при свидетелях","наедине")
+_POWERS=("перехода через портал","долгого перехода через портал","создания прохода",
+         "закрытия портала","защиты города","перехода через горы","большого совета","тяжелого выбора")
+_COSTS=("отдыхать","беречь силы","отложить следующий переход","объяснить свой выбор совету",
+        "выслушать возражения","сама отвечать перед советом","вернуться к своему решению")
+_WHEN=("до рассвета","до вечера","до следующего утра","до конца дня","на следующий день")
+_MEANINGS=("чести","выдержки","гордости","памяти","памяти о прошлом","мудрости","долга",
+           "верности","верности слову","ответственности","свободы","доверия","милосердия",
+           "решимости","надежды","ценности данного слова","ответственности за свой народ",
+           "ответственности за тех, кого защищает","принятой клятвы","памяти о своем народе",
+           "силы, которую умеет сдерживать")
+def _alt(phrases):
+    return "(?:"+"|".join(re.escape(x) for x in sorted(phrases,key=len,reverse=True))+")"
+_OATH=re.compile(r"(?:считает (?:делом чести|своим долгом)|дала себе слово) ("+_alt(_CODE_ACTS)+
+                 r")(?: ("+_alt(_CODE_CONTEXTS)+r"))?")
+_PRICE_RULE=re.compile(r"после ("+_alt(_POWERS)+r") (?:должна|вынуждена) ("+_alt(_COSTS)+
+                       r")(?: ("+_alt(_WHEN)+r"))?")
+_TAIL_MEANING=re.compile(r"(?:считает (?:все )?свои (?:30|тридцать) хвостов (?:знаком|символом)|"
+                         r"видит в своих (?:30|тридцати) хвостах (?:знак|символ)) ("+
+                         _alt(_MEANINGS)+r")(?: и ("+_alt(_MEANINGS)+r"))?")
+def _soul_descriptor(clause):
+    for expr,facet,slot in ((_OATH,"honor-code","code"),(_PRICE_RULE,"power-cost","price"),
+                           (_TAIL_MEANING,"tail-symbolism","meaning")):
+        m=expr.fullmatch(clause)
+        if not m:continue
+        parts=[v for v in m.groups() if v is not None]
+        if facet=="tail-symbolism":
+            if len(set(parts))!=len(parts):return None
+            if len(parts)==1:
+                atom=_ATOMS.get("считает свои 30 хвостов символом "+parts[0])
+                if atom:return atom
+            parts=sorted(parts)
+        value=" · ".join(parts)
+        return facet,slot+":"+value,value
+    # Alternative manifestations of the SAME cherished recollection. This
+    # deliberately never labels an arbitrary earlier message as the event.
+    for key,(object_text,_) in _SCENE_MEMENTOS.items():
+        if clause in ("бережет память о "+object_text,"бережно хранит воспоминание о "+object_text,
+                      "хочет сохранить память о "+object_text):
+            return "cherished-memory","memento-"+key,key
+    return None
+
 # Productive noun phrases, not a catalog of finished biographies: allow new
 # descriptive modifiers, one typed head and optionally a landscape adjunct.
 # We deliberately do not accept arbitrary third-party names, titles in
@@ -160,12 +271,13 @@ def descriptor(normalized):
     elif match:=_DIRECT.fullmatch(normalized):
         clause=match[1]
         if not clause.startswith(("мечтает ","хочет ","стремится ","считает ","любит ","связывает ",
-                                  "больше всего любит ","интересуется ")):return None
+                                  "больше всего любит ","интересуется ","держит ","не нарушает ","может ",
+                                  "должна ","после ","видит ","бережет ","бережно ","особенно ")):return None
     else:return None
     # Narrow optional adverbs; same proposition has the same slot. Preserve
     # the complete original phrase and punctuation in storage and display.
     clause=re.sub(r"^мечтает (?:когда-нибудь |однажды )","мечтает ",clause)
-    return _ATOMS.get(clause) or _descriptive(clause)
+    return _ATOMS.get(clause) or _soul_descriptor(clause) or _descriptive(clause)
 
 
 def _life_stage(quote):
@@ -206,6 +318,23 @@ def biography(con,cid="",secret=None):
         if not facet:continue
         entry=dict(facet=facet,label=LABELS[facet],text=quote,status="confirmed",
                     conversationId=tid,messageId=mid,memoryId=nid,version=version,observedAt=utc,lifeStage=_life_stage(quote))
+        if parsed and facet=="past-mystery":
+            label,stage=_MYSTERIES[parsed[2]]
+            entry["mystery"]={"thread":label,"stage":stage}
+        if parsed and facet=="cherished-memory":
+            # Never infer a previous event from theme/similarity. If the author
+            # independently approved exactly ONE earlier matching scene receipt in
+            # this chat, retain a navigable source id, not another quotation.
+            statements={"в нашей сцене "+beat for beat in _SCENE_MEMENTOS[parsed[2]][1]}
+            eligible=con.execute("""SELECT e.quote,e.message_id,n.id,n.version FROM experience_candidates e
+                JOIN memory_notes n ON n.id=e.memory_id AND n.version=e.note_version AND n.text=e.text AND n.source_id=e.cid
+                WHERE e.cid=? AND e.message_id<? AND e.kind='event' AND e.detail='scene' AND e.status='accepted'
+                  AND e.closed=0 AND e.superseded=0 AND """+_ACTIVE+
+                " ORDER BY e.message_id DESC LIMIT 33",(tid,mid)).fetchall()
+            hits=[(i,k,v) for q,i,k,v in eligible if _norm(q) in statements and not _private(q,secret)]
+            if len(eligible)<=32 and len(hits)==1:
+                i,k,v=hits[0]
+                entry["sceneSource"]=dict(conversationId=tid,messageId=i,memoryId=k,version=v)
         if fields:entry["decision"]=fields
         result.append(entry)
     # Dates refer to authorship of the source, not a calendar date in fiction.

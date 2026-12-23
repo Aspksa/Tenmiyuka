@@ -46,7 +46,7 @@ _HINTS = {
     "rest": "Человек попросил отдыха или тишины. Ответь коротко, без новой темы, вопросов и обещаний написать позже.",
     "bye": "Это прощание. Попрощайся коротко; не добавляй новую задачу и не обещай выйти на связь первой.",
     "topic": "Просят предложить тему. Дай одну интересную мысль или вопрос в ответ на это приглашение, а не список занятий.",
-    "chat": "Человек хочет просто поболтать. Не превращай беседу в консультацию или анкету.",
+    "chat": "Человек хочет просто поболтать. Подхвати одну деталь, без анкеты, мизансцены и церемоний.",
     "tease": "Человек пригласил к доброй подколке. Подметь одно смешное несоответствие в ситуации и оставь шутку без объяснения. Не подшучивай над уязвимостью, отказом или самим человеком.",
     "irony": "Автор сам обозначил иронию. Не принимай буквальную похвалу за оценку результата. Это не приглашение поддевать его в ответ.",
     "possible_irony": "Слова похвалы соседствуют с прямо названной неудачей. Возможно, это ирония: отзовись на саму неудачу, не поздравляй машинально и не назначай автору эмоцию.",
@@ -89,6 +89,13 @@ _HINTS.update({
     "joke_echo": "В предыдущей реплике хозяин сам обозначил шутку. Подхвати одну её деталь без объяснения и не приписывай ему постоянный вкус к подколкам.",
     "no_joke": "Конкретной шутки в доступной реплике нет. Не подделывай общую историю: попроси начало или предложи новую, не называя её прежней.",
     "room": "Фраза оборвалась до мысли. Дай договорить; не разгадывай за собеседника тайный смысл, не переводя паузу в признание или шутку.",
+})
+_HINTS.update({
+    "confide": "Хозяин сам делится личным, совета не просил. Откликнись на то, что он назвал, в одной-двух фразах. Не дописывай мотив, признание в любви или взаимность.",
+    "quiet_chat": "Это приглашение к простой беседе. Подхвати одну бытовую деталь; не открывай сцену, не представляйся заново и не предлагай программу разговора.",
+    "difference": "Собеседник оспаривает твоё конкретное предложение. Сопоставь его основание со своим: при новом доводе уточни выбор, без нового довода можно спокойно не согласиться. Не превращай разговор в спор о том, кто прав.",
+    "promise_now": "Человек сам вернулся к названной договорённости в этом разговоре. Приступи к обсуждению сейчас, опираясь на видимые материалы; обещание поговорить не означает, что что-то уже сделано за кадром.",
+    "promise_unseen": "В видимой беседе нет подходящего обещания с обоих концов: намерения хозяина и твоего ответа. Если отдельно приложена подтверждённая запись, используй её; иначе уточни тему, не придумывая общее прошлое.",
 })
 _FOLLOW = re.compile(r"(?:да(?:вай)?|еще|дальше|продолж(?:ай|и)|продалжай|а дальше|а потом|что дальше|далше|а почему|и как|а потом что|а если наоборот|и что в итоге|что дальше делать|что было потом|а дальше что|так,? что дальше|что еще|а что еще|а дальше как)")
 # Quoted text is not the speaker's request. Include an unclosed quote/fence up to end.
@@ -647,6 +654,67 @@ def _personal_beat(text, t, mode, pairs, resumed):
     return "check_error"
 
 
+# Typed commitments refer to one discussion, never a scheduled external action.
+# Match both sides of the actual same-model exchange, not a quoted transcript.
+_PROMISE_ACTIONS = {
+    "разобрать заголовок":"разберем заголовок", "обсудить финал":"обсудим финал",
+    "обсудить книгу":"обсудим книгу", "сравнить варианты":"сравним варианты",
+    "разобрать пример":"разберем пример", "обсудить главу":"обсудим главу",
+}
+_PROMISE_RETURN = re.compile(r"(?:давай )?(?:вернемся к обещанному|теперь к обещанному|к тому,? что ты обещала)|ты обещала ("
+                             +"|".join(_PROMISE_ACTIONS)+r")[.!,: ]+(?:давай )?(?:сейчас|вернемся к этому)")
+_DIRECT_STANCE = re.compile(r"я бы (?:выбрала|предложила|начала с) [^?:!;.]{2,160}[.!]?")
+_CONFIDE = re.compile(r"(?:если честно|признаюсь|скажу честно|между нами|непросто об этом говорить)[,: ]+(?:я |мне )"
+                      r"(?:боюсь|страшно|стыдно|тревожно|трудно|впервые решился|впервые решилась|очень хочу)"
+                      r"(?: [а-я-]+){0,16}")
+_INCOMPLETE = re.compile(r"(?:я (?:просто )?(?:хотел[аи]?|пытал(?:ся|ась)) (?:сказать|объяснить),? (?:что|но)|"
+                         r"мне кажется,? что|дело в том,? что|я не знаю,? как (?:это )?сказать)")
+_DISAGREE = re.compile(r"(?:нет,? )?я (?:все-таки )?не соглас(?:ен|на)(?: с тобой)?[, ]+(?:потому что|ведь) [а-я-]+(?: [а-я-]+){1,16}")
+
+
+def _shared_promise(t, pairs):
+    match=_PROMISE_RETURN.fullmatch(t)
+    if not match:
+        return ""
+    # Only skip a short closing exchange, never a declined option, changed
+    # subject or intervening work (which could have fulfilled the promise).
+    for user,answer in pairs:
+        if not all(isinstance(s,str) and 0<len(s)<=180 and not _LITERALS.search(s) and "?" not in s for s in (user,answer)):
+            break
+        u,a=_plain(user),_plain(answer)
+        if u in {"спасибо","до встречи","до завтра","пока","договорились"} and a in {"пока","до встречи","до завтра","пожалуйста","договорились"}:
+            continue
+        for verb,plural in _PROMISE_ACTIONS.items():
+            if match[1] and match[1]!=verb:continue
+            uok=u in {f"давай в следующий раз {plural}",f"давай позже {plural}",f"хочу в следующий раз {verb}"}
+            if uok and re.fullmatch(r"(?:хорошо[, ]+|договорились[, ]+)?(?:в следующий раз "+plural+r"|(?:я )?обещаю "+verb+r")",a):
+                return "promise_now"
+        break
+    return "promise_unseen"
+
+
+def _conversation_delivery(text,t,mode,pairs):
+    if (len(text)>260 or _LITERALS.search(text) or mode in
+            {"work","scene","reality","switch","boundary","pause","rest","bye","listen"}):
+        return ""
+    if pledge:=_shared_promise(t,pairs):return pledge
+    if text.rstrip().endswith(("…","...")) and _INCOMPLETE.fullmatch(t):
+        return "room"
+    if not re.search(r"[?？]",text) and _CONFIDE.fullmatch(t) and not re.search(r"\b(?:посоветуй|подскажи|помоги|объясни|сцене|роли)\b",t):
+        return "confide"
+    if re.fullmatch(r"(?:а )?(?:если серьезно|шутки в сторону|без шуток)[,: ]+(?:почему|зачем|когда|сколько|что|как) .{2,170}",t):
+        return "serious"
+    if re.fullmatch(r"(?:шучу|это шутка)[,: ]+.{2,110}",t):
+        return "irony"
+    if re.fullmatch(r"(?:хочу просто пообщаться|(?:сижу с кофе|заварил чай|взял кофе)[, ]+(?:давай |хочу )?(?:просто )?поболта(?:ем|ть))",t):
+        return "quiet_chat"
+    if _DISAGREE.fullmatch(t) and pairs:
+        previous=pairs[0][1]
+        if isinstance(previous,str) and not _LITERALS.search(previous) and _DIRECT_STANCE.fullmatch(_plain(previous)):
+            return "difference"
+    return ""
+
+
 def context_hint(text, history=(), *, daypart=None, resumed=False):
     """Fixed optional delivery hints for this reply, never memories or user-supplied text."""
     t = _user_cue(text)
@@ -654,6 +722,13 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
         return ""
     pairs = list(_recent_pairs(history))
     mode, length = _daily_mode(t) or _mode(t), _length(t)
+    if mode=="irony" and ("?" in text or "？" in text) and _EXPLICIT_IRONY.fullmatch(t):
+        mode=""  # “Я пошутил?” asks; it does not label the preceding remark.
+    if not length and len(text)<=260 and not _LITERALS.search(text):
+        if re.fullmatch(r"(?:быстрый|короткий) вопрос[:, ]+(?:сколько|когда|где|кто|какой|можно ли) .{1,160}",t):
+            length="brief"
+        elif re.fullmatch(r"(?:помоги разобраться|хочу понять)[:, ]+[^.!?;]{2,140}[.?!, ]+разбери (?:это )?по шагам",t):
+            length="detail"
     greeting = _GREETING.fullmatch(t)
     if greeting:
         mode = "talk"
@@ -718,6 +793,12 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
     hints = [value for value in (mode, length) if value]
     beat = _personal_beat(text, t, mode, pairs, resumed)
     if beat: hints.append(beat)
+    delivery=_conversation_delivery(text,t,mode,pairs)
+    if delivery and delivery not in hints:
+        # Use the narrower social beat instead of two competing generic modes.
+        if mode in {"chat","talk","humor","opinion"} and mode in hints:
+            hints.remove(mode)
+        hints.append(delivery)
     if switch: hints.append("switch")
     if t=="объясни попроще": hints.append("plain_style")
     if mode == "check_error" and not resumed and pairs:

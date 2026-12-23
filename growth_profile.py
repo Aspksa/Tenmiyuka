@@ -33,6 +33,8 @@ _SLOTS={
     **{"fictional-"+facet+":"+slot:(BIOGRAPHY_FACETS[facet],None)
        for facet,slot in (("symbol","personal-emblem"),("belief","debate-belief"),
                           ("favorite-place","dearest-place"),("biography","origin"),("biography","birthplace"))},
+    "fictional-past-mystery:letter:revelation":("Разгадка письма",None),
+    "fictional-past-mystery:beacon:revelation":("Разгадка маяка",None),
     "length":("Длина ответа",{"short":"Коротко","long":"Подробно"}),
     "theme":("Тема оформления",{"light":"Светлая","dark":"Тёмная"}),
     "address-frequency":("Частота обращения",{"each":"В каждом ответе","occasionally":"Не в каждом ответе"}),
@@ -56,7 +58,7 @@ def _skill(kind,detail,quote,prior):
         if fields["outcome"]:return "story-reasoning","reported-consequence","Названное последствие"
         if fields["reason"]:return "story-reasoning","reported-reason","Названная причина"
         return "scene","depicted-choice","Описанный выбор"
-    if detail=="scene":return "scene","depicted-event","Описанный эпизод"
+    if detail in {"scene","scene-tradition"}:return "scene","depicted-event","Описанный эпизод"
     if detail=="observed-habit":
         return "communication","reviewed-habit","Привычка из поправок"
     if detail=="style-error":
@@ -112,7 +114,7 @@ def growth_profile(con,cid="",secret=None):
             LEFT JOIN memory_notes n ON n.id=e.memory_id AND n.version=e.note_version
                 AND n.source_id=e.cid AND n.text=e.text
             WHERE e.closed=0 AND e.superseded=0 AND (e.kind='preference' OR e.detail IN
-                ('scene','scene-decision','scene-outcome','style-error','tone-reaction','success','failure','topic-reaction','emotion-context'))
+                ('scene','scene-tradition','scene-decision','scene-outcome','style-error','tone-reaction','success','failure','topic-reaction','emotion-context'))
               AND (rc.source_id IS NULL OR fr.id IS NOT NULL)
               AND ((e.status='pending' AND e.memory_id IS NULL) OR
                 (e.status='accepted' AND n.id IS NOT NULL AND """+_ACTIVE+"))"+scope+
@@ -171,6 +173,7 @@ def growth_profile(con,cid="",secret=None):
         if len(links)>=6:limited=True;continue
         links.append({"from":a["skill"],"to":b["skill"],"fromLabel":a["skillLabel"],"toLabel":b["skillLabel"],
                       "reason":reason,"sources":[a,b]})
-    return dict(biography=biography(con,cid,secret),facets=list(facets.values()),conflicts=conflicts,links=links,limited=limited,
+    from soul_development import development
+    return dict(development=development(con,cid,secret),biography=biography(con,cid,secret),facets=list(facets.values()),conflicts=conflicts,links=links,limited=limited,
                 canon=dict(protected=True,name=NAME,title=TITLE,tails=TAILS,source="persona.py",
                     note="Это заданный образ. Наблюдения из переписки его не меняют."))

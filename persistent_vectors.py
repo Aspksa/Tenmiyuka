@@ -76,6 +76,15 @@ _NOTE_SOURCE="""NOT EXISTS (SELECT 1 FROM experience_candidates e WHERE e.memory
         WHERE x.candidate_id=e.id AND m.conversation_id=e.cid AND m.id=e.message_id
           AND trim(m.content,char(9,10,13,32))=e.quote
           AND m.role=CASE WHEN e.kind='promise' THEN 'assistant' ELSE 'user' END)
+      OR (e.detail='scene-tradition' AND NOT EXISTS (
+          SELECT 1 FROM experience_candidates b JOIN memory_notes origin ON origin.id=e.target_id
+              AND origin.version=e.target_version AND b.memory_id=origin.id AND b.note_version=origin.version
+              AND origin.text=b.text AND origin.source_id=b.cid
+          JOIN experience_sources bx ON bx.candidate_id=b.id AND bx.message_id=b.message_id
+          JOIN messages bm ON bm.id=b.message_id AND bm.conversation_id=b.cid AND bm.role='user'
+              AND trim(bm.content,char(9,10,13,32))=b.quote
+          WHERE b.message_id=e.prior_id AND b.cid=e.cid AND b.detail='scene' AND b.status='accepted'
+              AND b.closed=0 AND b.superseded=0))
       OR (e.prior_quote IS NOT NULL AND NOT EXISTS (SELECT 1 FROM messages p
            WHERE p.id=e.prior_id AND p.conversation_id=e.cid AND p.content=e.prior_quote))))
     AND NOT EXISTS (SELECT 1 FROM memory_versions v WHERE v.note_id=n.id AND v.version=n.version
