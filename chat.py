@@ -5,6 +5,7 @@ import hashlib
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import sqlite3
 from pathlib import Path
 import threading
 from uuid import UUID, uuid4
@@ -24,9 +25,9 @@ from lesson_review import trial_view, evolution_view
 from persistent_vectors import status as vector_status, build_step as vector_build_step
 from experience import Experience
 from conversation_recall import Recall
-from local_retrieval import model_history
+from local_retrieval import model_history, _private
 
-FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py", "scene_checkpoints.py", "semantic_embeddings.py", "memory_graph.py", "persistent_vectors.py", "memory_ledger.py", "scene_threads.py", "lesson_review.py", "growth_profile.py", "growth_timeline.py", "growth_checks.py", "web/index.html",
+FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py", "scene_checkpoints.py", "semantic_embeddings.py", "memory_graph.py", "persistent_vectors.py", "memory_ledger.py", "scene_threads.py", "lesson_review.py", "growth_profile.py", "growth_timeline.py", "growth_checks.py", "growth_priorities.py", "web/index.html",
          "web/chat.js", "web/style.css", "Tenmiyuka.bat", "bootstrap/launch.ps1",
          "bootstrap/rescue.ps1", "bootstrap/runtime.ps1", "bootstrap/guard.ps1",
          "bootstrap/deps.py", "tools/build_recovery.py", "package.json", "package-lock.json",
@@ -152,6 +153,46 @@ class Chat:
                 if rid == self.progress_id and self.progress_parts:
                     record["text"] = "".join(self.progress_parts)
         return record
+
+    def _fresh_turn_signals(self, rid, cid, *, memory_count, recall_count, checkpoint, secret):
+        """Transient decoration for this *committed* send, never a replay.
+
+        Counts describe context actually included in the request, not what the
+        model thought about it. A habit needs two still-valid local sources.
+        No text or keys in a signal; failure must not discard the saved answer.
+        """
+        if not rid:
+            return None
+        try:
+            from growth_profile import _basis
+            with self.db._connect() as con:
+                con.execute("BEGIN")
+                row=con.execute("""SELECT a.id,u.id,u.content,c.title FROM chat_requests r
+                    JOIN messages a ON a.id=r.answer_id AND a.role='assistant' AND a.conversation_id=?
+                    JOIN conversations c ON c.id=a.conversation_id
+                    JOIN messages u ON u.id=(SELECT max(id) FROM messages WHERE conversation_id=c.id AND id<a.id)
+                    AND u.role='user' AND u.model=a.model WHERE r.request_id=? AND r.owner=? AND r.status='complete'""",
+                    (cid,rid,self.owner)).fetchone()
+                if not row:return None
+                aid,uid,text,title=row
+                habit=None
+                if not _private(text,secret) and not _private(title,secret):
+                    proposed=con.execute("""SELECT e.id,e.text,e.quote FROM experience_candidates e
+                        JOIN experience_sources s ON s.candidate_id=e.id AND s.message_id=e.message_id
+                        WHERE e.cid=? AND e.message_id=? AND e.kind='preference' AND e.detail='observed-habit'
+                        AND e.status='pending' AND e.closed=0 AND e.superseded=0 LIMIT 2""",(cid,uid)).fetchall()
+                    if len(proposed)==1:
+                        eid,value,quote=proposed[0]
+                        if text.strip()==quote and not _private(value,secret) and _basis(con,eid,cid,value,secret):habit=eid
+                if not (memory_count or recall_count or checkpoint or habit):return None
+                result={"assistantId":aid,"memoryCount":memory_count,"recallCount":recall_count,
+                        "checkpoint":bool(checkpoint),"habitCandidate":habit is not None}
+                if habit:result["habitId"]=habit
+                return result
+        except (sqlite3.Error,TypeError,ValueError,OSError):
+            # The response is already committed. Do not retry the model because
+            # an optional local visual effect was unavailable.
+            return None
 
     def previous_result(self, rid, fingerprint):
         record = self.request_status(rid, fingerprint)
@@ -379,4 +420,11 @@ class Chat:
             if stream:
                 with self.progress_lock:
                     self.progress_id, self.progress_parts = None, []
-        return {"id": cid, "answer": answer, "chats": self.db.conversations()}
+        result={"id": cid, "answer": answer, "chats": self.db.conversations()}
+        if body.get("visualize") is True:
+            signals=self._fresh_turn_signals(rid,cid,
+                memory_count=len(body.get("memory",[])) if memory_context else 0,
+                recall_count=len(body.get("recall",[])) if previous_context else 0,
+                checkpoint=bool(checkpoint),secret=key)
+            if signals is not None:result["turnSignals"]=signals
+        return result

@@ -215,17 +215,20 @@ def _observe(con,cid,uid,aid,text,answer,previous,model,refs,rating,result,secre
 # possible habit, not two votes for a new permanent rule.
 def _patterns(con,cid,secret):
     where="AND e.cid=?" if cid else ""
-    rows=con.execute("""SELECT e.id,e.cid,e.message_id,e.prior_id,e.quote,p.content,q.content,p.model,q.model FROM experience_candidates e
+    rows=con.execute("""SELECT e.id,e.cid,e.message_id,e.prior_id,e.quote,p.content,q.content,p.model,q.model,c.title,e.prior_quote,frame.content FROM experience_candidates e
+        JOIN conversations c ON c.id=e.cid
         JOIN messages p ON p.id=e.prior_id AND p.conversation_id=e.cid AND p.role='assistant'
         JOIN messages q ON q.id=e.message_id AND q.conversation_id=e.cid AND q.role='user'
         JOIN experience_sources s ON s.candidate_id=e.id AND s.message_id=e.message_id
-        WHERE e.kind='feedback' AND e.detail='style-error' AND e.closed=0 AND e.superseded=0
+        LEFT JOIN reaction_context rc ON rc.candidate_id=e.id
+        LEFT JOIN messages frame ON frame.id=rc.source_id AND frame.conversation_id=e.cid AND frame.role='user'
+        WHERE (rc.source_id IS NULL OR frame.id IS NOT NULL) AND e.kind='feedback' AND e.detail='style-error' AND e.closed=0 AND e.superseded=0
         AND e.status IN('pending','accepted') """+where+" ORDER BY e.message_id DESC LIMIT 97",
         (cid,) if cid else ()).fetchall()
     groups={}
-    for eid,tid,mid,pid,quote,prior,current,model,correction_model in rows[:96]:
+    for eid,tid,mid,pid,quote,prior,current,model,correction_model,title,prior_quote,frame in rows[:96]:
         if model!=correction_model or not isinstance(model,str) or not _MODEL.fullmatch(model) or _private(model,secret):continue
-        if current.strip()!=quote or any(_private(x,secret) for x in (current,prior)): continue
+        if current.strip()!=quote or (prior_quote is not None and prior_quote!=prior) or any(_private(x,secret) for x in (current,prior,title,frame or "")): continue
         n=_norm(quote)
         item=next((v for suffix,v in _CORRECTIONS.items() if n.endswith(suffix)),None)
         if not item: continue
@@ -238,10 +241,14 @@ def _patterns(con,cid,secret):
         if len(evidence)>=2:
             visible=con.execute("""SELECT e.id FROM experience_candidates e JOIN habit_basis b ON b.candidate_id=e.id
                 JOIN messages a ON a.id=b.answer_id WHERE e.cid=? AND e.detail='observed-habit'
-                AND e.text=? AND a.model=? AND e.status='pending'
+                AND e.text=? AND a.model=? AND e.status='pending' AND e.closed=0 AND e.superseded=0
                 GROUP BY e.id HAVING count(*)=2 ORDER BY e.message_id DESC LIMIT 1""",
                 (group["conversationId"],group["suggestion"],group["model"])).fetchone()
-            result.append(dict(group,count=len(evidence),sources=evidence[:4],proposalId=visible[0] if visible else None))
+            # A proposal may have outlived a source edited during a prior
+            # session. Reuse the same bounded source gate as the local profile.
+            from growth_profile import _basis
+            proposal=visible[0] if visible and _basis(con,visible[0],group["conversationId"],group["suggestion"],secret) else None
+            result.append(dict(group,count=len(evidence),sources=evidence[:4],proposalId=proposal))
     return result,len(rows)>96
 
 
@@ -387,8 +394,12 @@ def evolution_view(db,cid="",*,secret=None):
         from growth_profile import growth_profile
         from growth_timeline import growth_timeline
         from growth_checks import growth_checks
-        return dict(patterns=patterns,trials=list(groups.values()),branches=counts,scanned=scanned,
+        from growth_priorities import assessment
+        profile=growth_profile(con,cid,secret=secret)
+        timeline=growth_timeline(con,cid,secret=secret)
+        checks=growth_checks()
+        trials=list(groups.values())
+        return dict(patterns=patterns,trials=trials,branches=counts,scanned=scanned,
                     limited=large or selected["more"] or len(records)>96 or scanned>=512,
-                    profile=growth_profile(con,cid,secret=secret),
-                    timeline=growth_timeline(con,cid,secret=secret),
-                    localChecks=growth_checks())
+                    profile=profile,timeline=timeline,localChecks=checks,
+                    assessment=assessment(profile,timeline,checks,patterns,trials))

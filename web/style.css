@@ -238,3 +238,39 @@ dialog{background:#1b191a;border:1px solid #4b3b2b;border-radius:18px;box-shadow
 }
 @media(max-width:780px){#messages article.pending.streaming .bookPreview{font-size:clamp(1.05rem,3.8vw,1.14rem);line-height:1.73}}
 @media(forced-colors:active){.sceneDivider{color:CanvasText}.sceneDivider::after{border-color:GrayText}}
+/* Only a confirmed completion can display receipts. Nothing animated while waiting. */
+.turnReceipts{display:flex;flex-wrap:wrap;align-items:baseline;gap:.22rem 1rem;margin-block-start:.65rem;color:var(--muted);font:400 .74rem/1.55 "Segoe UI",system-ui,sans-serif}
+.habitReceipt{color:#dac098}
+.habitReceipt::before{content:"";display:inline-block;width:.4em;height:.4em;margin-inline-end:.55em;vertical-align:.13em;background:currentColor;border-radius:50%}
+.bookProse .bookCut{color:#baa98e;font:500 .84em/1.8 Georgia,serif;letter-spacing:.045em}
+@media(prefers-reduced-motion:no-preference){
+ .habitReceipt::before{animation:confirmedHabitPulse 950ms ease-out 1}
+ @keyframes confirmedHabitPulse{from{box-shadow:0 0 0 0 #d9b67780}to{box-shadow:0 0 0 .58em #d9b67700}}
+}
+@media(forced-colors:active){.habitReceipt,.bookProse .bookCut{color:CanvasText}.habitReceipt::before{background:CanvasText}}
+/* Local evidence charts: lengths reflect observations, not a goal or IQ. */
+#memoryLedger .growthBar{display:block;width:100%;height:4px;overflow:visible;margin:.12rem 0 .25rem}
+#memoryLedger .growthTrack{fill:#342c24}#memoryLedger .growthConfirmed,#memoryLedger .growthSeriesA{fill:#d7ad71}
+#memoryLedger .growthPending{fill:#756450;stroke:#bea789;stroke-width:1;stroke-dasharray:3 2}
+#memoryLedger .growthSeriesB{fill:#9d776f;stroke:#edb3a5;stroke-width:.7;stroke-dasharray:2 1}
+#memoryLedger .growthAxis{stroke:#706459;stroke-width:1;vector-effect:non-scaling-stroke}
+#memoryLedger .growthCursor{stroke:#f4dfbe;stroke-dasharray:2 2;stroke-width:1.5;pointer-events:none;vector-effect:non-scaling-stroke}
+#memoryLedger .growthFacet{padding-block:.55rem;border-color:transparent}
+#memoryLedger .growthPlotBox{display:grid;min-width:0;gap:.45rem;margin:.75rem 0}
+#memoryLedger .growthPlotControls{display:flex;flex-wrap:wrap;gap:.35rem}
+#memoryLedger .growthPlotControls select,#memoryLedger .growthPlotBox select{font:inherit;max-width:100%;width:auto;min-width:0;justify-self:start}
+#memoryLedger .growthPlot{display:block;width:100%;height:70px;touch-action:pan-y;cursor:crosshair;background:#201c18;border-radius:4px}
+#memoryLedger .growthPlot:focus-visible{outline:2px solid #e3c28d;outline-offset:2px}
+#memoryLedger .growthDates{display:flex;justify-content:space-between;font-size:.73rem;color:var(--muted);font-variant-numeric:tabular-nums}
+#memoryLedger .growthPoint:not(:empty){padding:.55rem .65rem;background:#231f1b;border-inline-start:2px solid #9a7951;overflow-wrap:anywhere}
+#memoryLedger .growthPoint small{display:block}#memoryLedger .growthPeriod{font-variant-numeric:tabular-nums}
+@media (max-width:480px){#memoryLedger .growthPlot{height:80px}#memoryLedger .growthPlotBox select,#memoryLedger .growthPlotControls select{min-height:36px}}
+@media (prefers-reduced-motion:reduce){#memoryLedger .growthPlot,#memoryLedger .growthBar{animation:none;transition:none}}
+@media (forced-colors:active){#memoryLedger .growthConfirmed,#memoryLedger .growthSeriesA{fill:CanvasText}#memoryLedger .growthPending,#memoryLedger .growthSeriesB{fill:Canvas;stroke:CanvasText}#memoryLedger .growthAxis,#memoryLedger .growthCursor{stroke:CanvasText}}
+
+#memoryLedger [data-outcome="reported_success"]{border-inline-start:2px solid #bc9a64;padding-inline-start:.55rem}
+#memoryLedger [data-outcome="reported_failure"]{border-inline-start:2px dashed #bb8b80;padding-inline-start:.55rem}
+@media (prefers-reduced-motion:no-preference){
+  @keyframes growthValueReveal{from{opacity:.55}to{opacity:1}}
+  #memoryLedger .growthCountChanged .growthBar,#memoryLedger .growthCountChanged strong{animation:growthValueReveal 220ms ease-out 1}
+}

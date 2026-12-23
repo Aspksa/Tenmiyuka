@@ -430,13 +430,109 @@
   function growthSection(key,label){
     const folded=preserveGrowth(elem('details'),key);folded.className='growthDetails';folded.append(elem('summary',label));return folded;
   }
+  const growthSvg=(tag,attrs={})=>{
+    const n=document.createElementNS('http://www.w3.org/2000/svg',tag);
+    for(const [k,v] of Object.entries(attrs))n.setAttribute(k,String(v));return n;
+  };
+  // Actual counts on a common zero-based scale, never a target or level.
+  function growthBar(a,b,max){
+    const g=growthSvg('svg',{viewBox:'0 0 160 6',preserveAspectRatio:'none','aria-hidden':'true',class:'growthBar'});
+    const scale=160/Math.max(1,max);
+    g.append(growthSvg('rect',{width:160,height:6,rx:2,class:'growthTrack'}));
+    if(a)g.append(growthSvg('rect',{width:a*scale,height:6,rx:1,class:'growthConfirmed'}));
+    if(b)g.append(growthSvg('rect',{x:a*scale,width:b*scale,height:6,rx:1,class:'growthPending'}));
+    return g;
+  }
+  const growthMetrics={turns:'Обмены',applications:'Применения',success:'Помогло',failure:'Не помогло',liked:'Понравилось',disliked:'Не понравилось'};
+  let shownModel='',shownDays=7,shownSeries='outcomes';
+  const datePattern=/^\d{4}-\d{2}-\d{2}$/;
+  function localChart(p,host){
+    if(!Array.isArray(p.series)||!p.series.length||!datePattern.test(p.currentFrom)||!datePattern.test(p.through))return;
+    const start=Date.parse(p.currentFrom+'T00:00:00Z'),end=Date.parse(p.through+'T00:00:00Z'),ms=86400000;
+    if(!Number.isFinite(start)||end-start!==(p.days-1)*ms)return;
+    const actual=new Map(bounded(p.series,30).filter(r=>r&&datePattern.test(r.day)&&r.day>=p.currentFrom&&r.day<=p.through).map(r=>[r.day,r]));
+    const days=Array.from({length:p.days},(_,i)=>new Date(start+i*ms).toISOString().slice(0,10));
+    const box=elem('div');box.className='growthPlotBox';const picker=elem('select');picker.setAttribute('aria-label','Показатель графика');
+    for(const [v,t] of [['outcomes','Результаты советов'],['applications','Применения уроков'],['turns','Обмены'],['ratings','Оценки ответов']])picker.append(new Option(t,v));
+    picker.value=shownSeries;
+    const legend=elem('small'),plot=elem('div'),detail=elem('div');detail.className='growthPoint';detail.setAttribute('aria-live','polite');
+    box.append(picker,legend,plot,detail);host.append(box);
+    function paint(){
+      const fields=picker.value==='outcomes'?['success','failure']:picker.value==='ratings'?['liked','disliked']:[picker.value];
+      const peak=Math.max(0,...days.flatMap(day=>fields.map(k=>validCount(actual.get(day)?.[k])?actual.get(day)[k]:0)));
+      const svg=growthSvg('svg',{viewBox:'0 0 300 65',preserveAspectRatio:'none',tabindex:0,role:'slider',
+        'aria-label':'День графика: выберите точку или используйте стрелки','aria-valuemin':1,'aria-valuemax':days.length,class:'growthPlot'});
+      const step=300/days.length,bar=Math.min(11,step*.73/fields.length);
+      svg.append(growthSvg('line',{x1:0,x2:300,y1:59,y2:59,class:'growthAxis'}));
+      days.forEach((day,i)=>fields.forEach((k,j)=>{
+        const value=actual.get(day)?.[k];if(!validCount(value)||!value)return;
+        const h=48*value/peak,x=(i+.5)*step+(j-fields.length/2)*bar;
+        svg.append(growthSvg('rect',{x:x+.3,y:59-h,width:Math.max(.5,bar-.7),height:h,rx:1,
+          class:j?'growthSeriesB':'growthSeriesA'}));
+      }));
+      let index=days.findLastIndex(d=>actual.has(d));if(index<0)index=days.length-1;
+      const cursor=growthSvg('line',{y1:2,y2:63,class:'growthCursor'});svg.append(cursor);
+      const pick=(which,open=false)=>{
+        index=Math.max(0,Math.min(days.length-1,which));const day=days[index],r=actual.get(day);
+        const x=(index+.5)*step;cursor.setAttribute('x1',x);cursor.setAttribute('x2',x);
+        const summary=r?fields.map(k=>growthMetrics[k]+': '+(validCount(r[k])?r[k]:'нет данных')).join(' · '):'Нет записей в выборке';
+        svg.setAttribute('aria-valuenow',String(index+1));svg.setAttribute('aria-valuetext',day+' · '+summary);
+        cursor.setAttribute('visibility',open?'visible':'hidden');
+        detail.replaceChildren();
+        if(!open)return;
+        detail.append(elem('strong',day+' · UTC'),elem('p',summary));
+        const refs=bounded(r?.sources,16).filter(src=>fields.includes(src?.metric)&&Number.isSafeInteger(src.messageId)&&src.messageId>0);
+        for(const ref of refs){
+          detail.append(elem('small',growthMetrics[ref.metric]+': сообщение №'+ref.messageId+
+            (Number.isSafeInteger(ref.answerId)&&ref.answerId>0&&ref.answerId!==ref.messageId?' · ответ №'+ref.answerId:'')));
+        }
+        if(r?.moreSources&&refs.length)detail.append(elem('small','Показаны примеры источников.'));
+        if(!refs.length)detail.append(elem('small','Для выбранного показателя нет доступного источника в этом срезе.'));
+      };
+      pick(index);svg.addEventListener('click',e=>{const rect=svg.getBoundingClientRect();
+        pick(e.detail===0?index:Math.floor((e.clientX-rect.left)*days.length/Math.max(1,rect.width)),true);
+      });
+      svg.addEventListener('keydown',e=>{const keys={ArrowLeft:index-1,ArrowRight:index+1,ArrowDown:index-1,ArrowUp:index+1,Home:0,End:days.length-1,Enter:index,' ':index};
+        if(!Object.hasOwn(keys,e.key))return;e.preventDefault();pick(keys[e.key],true);
+      });
+      legend.textContent=(fields.length===2?growthMetrics[fields[0]]+' слева · '+growthMetrics[fields[1]]+' справа':growthMetrics[fields[0]])+
+        (peak?' · шкала 0–'+peak:' · нет событий на графике');
+      const axis=elem('div');axis.className='growthDates';axis.append(elem('span',p.currentFrom.slice(5)),elem('span',p.through.slice(5)+' UTC'));
+      plot.replaceChildren(svg,axis,elem('small','Выбери день на графике, чтобы увидеть основания.'));
+    }
+    picker.onchange=()=>{shownSeries=picker.value;paint();};paint();
+  }
+  function growthPeriods(rows,period,counts){
+    const models=[...new Set(rows.map(r=>r.model))];
+    if(!models.length)return;
+    const controls=elem('div');controls.className='growthPlotControls';
+    const model=elem('select'),days=elem('select'),card=elem('article');card.className='ledgerCard growthPeriod';
+    model.setAttribute('aria-label','Модель графика');days.setAttribute('aria-label','Период графика');
+    models.forEach(m=>model.append(new Option(m,m)));model.value=models.includes(shownModel)?shownModel:models[0];
+    controls.append(model,days);period.append(controls,card);
+    function show(){
+      const r=rows.find(p=>p.days===Number(days.value)&&p.model===model.value);if(!r)return;
+      shownDays=r.days;shownModel=r.model;card.replaceChildren(elem('strong',r.model+' · '+r.days+' дней'));
+      if(typeof r.currentFrom==='string'&&typeof r.through==='string')card.append(elem('small',r.currentFrom+' — '+r.through));
+      localChart(r,card);card.append(elem('p','Сейчас: '+counts(r.current)),elem('p','Предыдущий период: '+counts(r.previous)));
+    }
+    function periods(){
+      const choices=[...new Set(rows.filter(r=>r.model===model.value).map(r=>r.days))].sort((a,b)=>a-b);
+      days.replaceChildren(...choices.map(d=>new Option(d+' дней',String(d))));
+      days.value=String(choices.includes(shownDays)?shownDays:choices[0]);
+      model.hidden=models.length<2;days.hidden=choices.length<2;controls.hidden=model.hidden&&days.hidden;show();
+    }
+    model.onchange=periods;days.onchange=show;periods();
+  }
   function drawGrowthProfile(profile,target){
     if(!profile||!Array.isArray(profile.facets))return;
     const folded=growthSection('profile','Характер, понимание и связи');
     const confidence={confirmed:'Есть подтверждённый источник',proposed:'Есть предложение, не принятое правило',none:'Пока нет подтверждения'};
-    for(const row of bounded(profile.facets,15)){
-      if(typeof row?.label!=='string'||!validCount(row.confirmed)||!validCount(row.pending))continue;
-      folded.append(growthCard(row.label,'Подтверждено: '+row.confirmed+' · предложено: '+row.pending+(confidence[row.confidence]?' · '+confidence[row.confidence]:''),row.note,row.sources));
+    const facets=bounded(profile.facets,15).filter(r=>typeof r?.label==='string'&&validCount(r.confirmed)&&validCount(r.pending)&&Number.isSafeInteger(r.confirmed+r.pending));
+    const max=Math.max(1,...facets.map(r=>r.confirmed+r.pending));
+    for(const row of facets){
+      const card=growthCard(row.label,'Подтверждено: '+row.confirmed+' · предложено: '+row.pending+(confidence[row.confidence]?' · '+confidence[row.confidence]:''),row.note,row.sources);
+      card.classList.add('growthFacet');card.insertBefore(growthBar(row.confirmed,row.pending,max),card.children[1]);folded.append(card);
     }
     for(const conflict of bounded(profile.conflicts,4)){
       if(typeof conflict?.label!=='string')continue;
@@ -456,19 +552,13 @@
     if(profile.limited===true)folded.append(elem('small','Показана ограниченная выборка текущих источников.'));
     target.append(folded);
   }
-  function drawGrowthTimeline(data,target){
+  function drawGrowthTimeline(data,target,assessment){
     if(!data||!Array.isArray(data.periods))return;
     const period=growthSection('periods','Рост за неделю и месяц');
     period.append(elem('p','Сопоставляются равные периоды UTC и одна модель. Числа отражают объём наблюдений, не уровень интеллекта.'));
     const counts=row=>['turns','applications','success','failure','liked','disliked'].every(k=>validCount(row?.[k]))?
       'обменов '+row.turns+' · применений '+row.applications+' · помогло '+row.success+' · не помогло '+row.failure+' · нравится '+row.liked+' · не нравится '+row.disliked:'Нет измерения';
-    for(const row of bounded(data.periods,24)){
-      if(![7,30].includes(row?.days)||typeof row.model!=='string')continue;
-      const card=growthCard(row.days===7?'7 дней':'30 дней',row.model);
-      if(typeof row.currentFrom==='string'&&typeof row.through==='string')card.append(elem('small',row.currentFrom+' — '+row.through));
-      card.append(elem('p','Сейчас: '+counts(row.current)),elem('p','Предыдущий период: '+counts(row.previous)));
-      period.append(card);
-    }
+    growthPeriods(bounded(data.periods,24).filter(r=>[7,30].includes(r?.days)&&typeof r.model==='string'),period,counts);
     if(!data.periods.length)period.append(elem('small','Пока нет подтверждённых наблюдений в выбранных периодах.'));
     target.append(period);
     const stability=growthSection('stability','Устойчивость и незавершённый опыт');
@@ -489,14 +579,18 @@
     const kinds={applied:'Применён урок',reported_success:'Сообщение об успехе',reported_failure:'Сообщение о неудаче',liked:'Положительный отзыв',disliked:'Отрицательный отзыв',format_met:'Форма соблюдена',format_exceeded:'Нарушена форма'};
     for(const row of bounded(data.history,16)){
       if(typeof row?.label!=='string'||!kinds[row.kind])continue;
-      history.append(growthCard(kinds[row.kind]+': '+row.label,[row.when,row.model].filter(x=>typeof x==='string').join(' · '),'',[row]));
+      const entry=growthCard(kinds[row.kind]+': '+row.label,[row.when,row.model].filter(x=>typeof x==='string').join(' · '),'',[row]);
+      if(row.kind==='reported_success'||row.kind==='reported_failure')entry.dataset.outcome=row.kind;
+      history.append(entry);
     }
     if(!data.history?.length)history.append(elem('small','Пока нет событий, подтверждённых источниками.'));
-    for(const row of bounded(data.nextSteps,8)){
+    const steps=Array.isArray(assessment?.nextSteps)?assessment.nextSteps:data.nextSteps;
+    for(const row of bounded(steps,8)){
       if(typeof row?.label!=='string')continue;
-      history.append(growthCard('Следующий шаг',row.model,row.label,[row]));
+      history.append(growthCard('Следующий шаг',row.model,row.label,row.sources||[row]));
+      if(typeof row.reason==='string')history.lastElementChild.append(elem('small',row.reason));
     }
-    if(!data.nextSteps?.length)history.append(elem('small','Нет обоснованных предложений для пересмотра.'));
+    if(!steps?.length)history.append(elem('small','Нет обоснованных предложений для пересмотра.'));
     if(Object.entries(data.limits||{}).some(([k,v])=>k.startsWith('more')&&v===true))history.append(elem('small','Показана часть локальных наблюдений; ранние записи могут не входить в сводку.'));
     target.append(history);
   }
@@ -511,6 +605,9 @@
     }
     target.append(folded);
   }
+  // Compare only two actual snapshots in the same open conversation. No timer
+  // increments a count, and unchanged observations never animate on refresh.
+  let previousBranchCounts=null,previousBranchScope=null;
   function drawEvolution(data){
     for(const old of evolutionList.querySelectorAll('details[data-growth]')){if(old.open)evolutionOpen.add(old.dataset.growth);else evolutionOpen.delete(old.dataset.growth);}
     evolutionList.replaceChildren();
@@ -519,14 +616,22 @@
     const core=elem('div','Тэнмиюка');core.className='evolutionCore';
     const tree=elem('div');tree.className='evolutionTree';tree.setAttribute('aria-label','Четыре направления развития по локальным источникам');
     const branchLabels={character:['Характер','подтверждённые черты'],wisdom:['Мудрость','отзывы о результате совета'],understanding:['Понимание','типы повторных поправок'],humor:['Юмор','подтверждённые предпочтения и шутки']};
+    const branchCounts=Object.keys(branchLabels).map(k=>data.branches?.[k]?.count??data.branches?.[k]).filter(validCount);
+    const scale=Math.max(1,...branchCounts),nextCounts=new Map();
     for(const [key,[name,label]] of Object.entries(branchLabels)){
       const branch=elem('div');branch.className='evolutionBranch';
       const raw=data.branches?.[key],count=Number.isSafeInteger(raw)?raw:raw?.count;
       branch.append(elem('span',name));
-      if(Number.isSafeInteger(count) && count>=0)branch.append(elem('strong',String(count)),elem('small',label));
+      if(Number.isSafeInteger(count) && count>=0)branch.append(elem('strong',String(count)),growthBar(count,0,scale),elem('small',label));
       else branch.append(elem('small','Нет сводки'));
+      if(validCount(count)){
+        nextCounts.set(key,count);
+        if(previousBranchScope===(current||'')&&previousBranchCounts?.has(key)&&previousBranchCounts.get(key)!==count)
+          branch.classList.add('growthCountChanged');
+      }
       tree.append(branch);
     }
+    previousBranchScope=current||'';previousBranchCounts=nextCounts;
     evolutionList.append(title,elem('p','Это учтённые источники, а не проценты сознания или уровни интеллекта.'),core,tree);
     if(Number.isSafeInteger(data.scanned)&&data.scanned>=0)evolutionList.append(elem('small','Локальных наблюдений об обменах: '+data.scanned));
     if(data.patterns.length){
@@ -557,7 +662,7 @@
     }
     if(data.profile || data.timeline || data.localChecks){
       const expanded=growthSection('expanded','Подробнее о развитии');
-      drawGrowthProfile(data.profile,expanded);drawGrowthTimeline(data.timeline,expanded);drawGrowthChecks(data.localChecks,expanded);
+      drawGrowthProfile(data.profile,expanded);drawGrowthTimeline(data.timeline,expanded,data.assessment);drawGrowthChecks(data.localChecks,expanded);
       evolutionList.append(expanded);
     }
     if(data.limited===true)evolutionList.append(elem('small','Показана ограниченная выборка локальных наблюдений.'));

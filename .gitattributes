@@ -36,3 +36,4 @@ tools/check_dialogue.py -text
 growth_profile.py -text
 growth_timeline.py -text
 growth_checks.py -text
+growth_priorities.py -text

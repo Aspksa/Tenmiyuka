@@ -63,9 +63,17 @@ def growth_timeline(con,cid="",secret=None):
     """Call within the caller's read transaction, with current secret for exclusion."""
     if not isinstance(cid,str) or (cid and not _ID.fullmatch(cid)):raise ChatError("Некорректный диалог.")
     now=_now(); today=now.date()
-    periods={};events=[];pending=[];buckets={}
-    def add(model,ts,field):
+    periods={};events=[];pending=[];buckets={};daily={}
+    def add(model,ts,field,ref):
         age=(today-ts.date()).days
+        if 0<=age<30:
+            day=ts.date().isoformat()
+            row=daily.setdefault((model,day),dict(day=day,**_counters(),sources=[],moreSources=False))
+            row[field]+=1
+            if row[field]<=2:
+                row["sources"].append(dict(metric=field,**ref))
+            else:
+                row["moreSources"]=True
         for days in (7,30):
             if not 0<=age<2*days:continue
             k=model,days
@@ -78,15 +86,15 @@ def growth_timeline(con,cid="",secret=None):
     # reflection_turns is a retained, prospective sample (globally <=512).
     # Read a bounded number of recent sources and apply the current secret
     # filter again. Their raw content is never included in the response.
-    rows=con.execute("""SELECT r.model,a.created_utc,a.content,p.content,c.title
+    rows=con.execute("""SELECT r.model,a.created_utc,a.content,p.content,c.title,r.cid,r.answer_id
         FROM reflection_turns r JOIN messages a ON a.id=r.answer_id AND a.conversation_id=r.cid
         AND a.role='assistant' AND a.model=r.model JOIN messages p ON p.id=r.prompt_id
-        AND p.conversation_id=r.cid AND p.role='user' JOIN conversations c ON c.id=r.cid """
+        AND p.conversation_id=r.cid AND p.role='user' AND p.model=r.model JOIN conversations c ON c.id=r.cid """
         +("WHERE r.cid=? " if cid else "")+"ORDER BY r.answer_id DESC LIMIT 129",(cid,) if cid else ()).fetchall()
-    for model,raw,answer,prompt,title in rows[:128]:
+    for model,raw,answer,prompt,title,tid,aid in rows[:128]:
         ts=_stamp(raw,now)
         if not ts or not _MODEL.fullmatch(model) or any(_private(x,secret) for x in (model,answer,prompt,title)):continue
-        add(model,ts,"turns")
+        add(model,ts,"turns",dict(conversationId=tid,messageId=aid,answerId=aid))
     trials=_trial_entries(con,cid,secret)
     for r in trials["entries"]:
         if not r["singleSelection"]:continue
@@ -102,9 +110,11 @@ def growth_timeline(con,cid="",secret=None):
         label=r["text"] if not r["text"].startswith("Урок:") else "Подтверждённый урок"
         item=dict(memoryId=r["memoryId"],version=r["version"],model=model,label=label,
                   answerId=aid,promptId=r["promptId"],conversationId=tid)
+        def ref(mid):
+            return dict(conversationId=tid,messageId=mid,answerId=aid,memoryId=r["memoryId"],version=r["version"])
         def event(kind,mid,ts):
             events.append(dict(item,kind=kind,messageId=mid,when=ts.isoformat()))
-        event("applied",aid,when);add(model,when,"applications")
+        event("applied",aid,when);add(model,when,"applications",ref(aid))
         key=r["memoryId"],r["version"],model
         g=buckets.setdefault(key,dict(samples=0,allDays=set(),signals=[],**{k:item[k] for k in ("memoryId","version","model","label")}))
         g["samples"]+=1;g["allDays"].add(when.date())
@@ -118,11 +128,11 @@ def growth_timeline(con,cid="",secret=None):
             date=_stamp(fr[0],now) if fr else None
             if date and date>=when:
                 field="liked" if rating=="like" else "disliked"
-                event(field,fid,date);add(model,date,field)
+                event(field,fid,date);add(model,date,field,ref(fid))
         result,conflict=_reported(con,r,source[1],now,secret)
         if result and result[2]>=when:
             kind,mid,tm=result
-            event(kind,mid,tm);signal(kind,mid,tm);add(model,tm,"success" if kind=="reported_success" else "failure")
+            event(kind,mid,tm);signal(kind,mid,tm);add(model,tm,"success" if kind=="reported_success" else "failure",ref(mid))
         elif not conflict and len(source[1])<=300 and _single_advice(source[1]):
             pending.append(dict(item,when=when.isoformat(),rating=rating))
     durable=[]
@@ -149,15 +159,15 @@ def growth_timeline(con,cid="",secret=None):
     pending.sort(key=lambda e:e["when"],reverse=True)
     priority={"review":0,"repeated":1,"insufficient":2}
     durable.sort(key=lambda e:(priority[e["state"]],-e["samples"],e["model"],e["memoryId"]))
-    steps=[]
-    for d in durable:
-        if d["state"]!="review" or len(steps)>=3:continue
-        s=d["sources"][0]
-        steps.append(dict(kind="review",label="Сверить правило с двумя применениями: "+d["label"],
-                          **{k:d[k] for k in ("memoryId","version","model")},conversationId=s["conversationId"],messageId=s["messageId"]))
-    if pending:
-        p=pending[0];steps.append(dict(kind="await",label="Если результат уже известен, открой исходный совет.",
-             **{k:p[k] for k in ("memoryId","version","model","conversationId")},messageId=p["answerId"]))
+    # Missing days are deliberately absent. A displayed zero means no retained
+    # event of this type in the measured window, NOT zero ability or all-time use.
+    dated={}
+    for (model,day),rec in sorted(daily.items()):
+        dated.setdefault(model,[]).append(rec)
+    for (model,days),p in periods.items():
+        p["series"]=[rec for rec in dated.get(model,()) if rec["day"]>=p["currentFrom"]]
+    from growth_priorities import timeline_steps
+    steps=timeline_steps(durable,pending)
     return dict(periods=sorted(periods.values(),key=lambda x:(x["model"],x["days"])),
                 pendingOutcomes=pending[:8],durability=durable[:12],history=events[:24],nextSteps=steps,
                 limits=dict(trials=32,reflections=128,moreReflections=len(rows)>128,

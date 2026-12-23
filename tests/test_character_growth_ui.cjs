@@ -9,11 +9,22 @@ const habit={experienceId:'f'.repeat(32),status:'pending',detail:'observed-habit
 const evolution={scanned:24,branches:{character:2,wisdom:1,understanding:1,humor:0},patterns:[{kind:'questions',label:'Повтор вопросов <img src=bad>',count:2,suggestion:'Задавай один вопрос за раз.',sources:[{messageId:17},{messageId:21}],state:'candidate',proposalId:habit.experienceId}],trials:[{memoryId:lesson,version:3,model:'fake/model',label:'Один вопрос за ответ',before:{checked:2,met:0,exceeded:2},after:{checked:2,met:1,exceeded:1},review:true,reason:'Проверить привычку',reviewAdvice:{kind:'format',action:'Попробовать один вопрос',evidence:[{answerId:24,feedbackId:25}]}}],limited:true};
 const source={conversationId:cid,messageId:17,experienceId:habit.experienceId,status:'pending',skill:'question-count',skillLabel:'Форма ответа'};
 evolution.profile={facets:[{key:'communication',label:'Речь и общение',confirmed:1,pending:1,confidence:'confirmed',sources:[source],note:'Основания без домыслов <img src=bad>'}],conflicts:[{slot:'length',label:'Длина ответа',current:{...source,value:'Коротко'},proposed:{...source,messageId:21,value:'Подробно'},reason:'Сравнить явные пожелания'}],links:[{from:'one',to:'two',fromLabel:'Общение',toLabel:'Опыт',reason:'Одно основание',sources:[source]}],canon:{protected:true,name:'Тэнмиюка',tails:30,note:'Тридцать хвостов, основной канон защищён'}};
-const totals={turns:2,applications:1,success:0,failure:0,liked:1,disliked:0};
+const totals={turns:6,applications:4,success:3,failure:2,liked:1,disliked:0};
 evolution.timeline={periods:[{model:'fake/model',days:7,current:totals,previous:{...totals,turns:0},currentFrom:'2026-12-17',through:'2026-12-23'}],pendingOutcomes:[{...source,label:'Один вопрос за ответ',answerId:24,when:'2026-12-23'}],durability:[{label:'Пробная привычка',state:'insufficient',reason:'Нужен подтверждённый результат',distinctDays:1,sources:[source]}],history:[{...source,label:'Пробная привычка',kind:'applied',when:'2026-12-23',model:'fake/model'}],nextSteps:[{...source,kind:'await',model:'fake/model',label:'Уточнить итог совета'}]};
+const point={day:'2026-12-23',turns:2,applications:1,success:1,failure:1,liked:1,disliked:0,moreSources:false,sources:[
+  {metric:'success',conversationId:cid,messageId:41,answerId:40},{metric:'failure',conversationId:cid,messageId:47,answerId:46},
+  {metric:'turns',conversationId:cid,messageId:40,answerId:40}]};
+evolution.timeline.periods[0].series=[
+  {...point,day:'2026-12-17',turns:2,applications:1,success:1,failure:0,liked:0,sources:[]},
+  {...point,day:'2026-12-19',turns:1,applications:1,success:0,failure:1,liked:0,sources:[]},
+  {...point,day:'2026-12-21',turns:1,applications:1,success:1,failure:0,liked:0,sources:[]},point];
+evolution.timeline.periods.push({...evolution.timeline.periods[0],days:30,currentFrom:'2026-11-24'},
+  {...evolution.timeline.periods[0],model:'other/model',series:[{...point,sources:[{metric:'success',conversationId:cid,messageId:87,answerId:86}]}]});
+evolution.assessment={nextSteps:[{kind:'review',model:'fake/model',label:'Сверить правило с двумя применениями',reason:'Есть два раздельных сообщения о неудаче.',sources:[{messageId:43},{messageId:47}]}]};
 evolution.localChecks={checks:[{key:'canon',label:'Неизменность канона',passed:true,detail:'Фиксированный тест'},{key:'scope',label:'Отделение сцены и работы',passed:false,detail:'Контрольный сбой'}]};
 const trial={memoryId:lesson,version:3,answerId:24,promptId:23,model:'fake/model',text:'Один вопрос за ответ',formatCheck:'one_question_limit_exceeded',rating:'dislike',outcome:'unknown'};
 async function test(browser,width){
+ evolution.branches.character=2;
  const context=await browser.newContext({viewport:{width,height:820}});const calls=[];let revoked=false,accepted=false;
  try{
  const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(String(e)));page.on('dialog',d=>d.accept());
@@ -29,7 +40,7 @@ async function test(browser,width){
    case '/api/draft-get':result={draft:{id:cid,rev:0,text:'',requestId:'',sentText:''}};break;
    case '/api/memory-search':result={entries:[],more:false};break;
    case '/api/experience-list':result={entries:body.status==='pending'&&!accepted?[habit]:[],more:false};break;
-   case '/api/experience-accept':assert.deepEqual(body,{experienceId:habit.experienceId});accepted=true;result={entry:{...habit,status:'accepted'}};break;
+   case '/api/experience-accept':assert.deepEqual(body,{experienceId:habit.experienceId});accepted=true;evolution.branches.character=3;result={entry:{...habit,status:'accepted'}};break;
    case '/api/memory-ledger':result={entries:[row,decision],more:false,evolution,lessonTrials:{entries:revoked?[]:[trial],more:false}};break;
    case '/api/memory-revoke':assert.deepEqual(body,{memoryId:lesson,version:3});revoked=true;result={removed:true};break;
    default:throw Error(k);
@@ -39,9 +50,37 @@ async function test(browser,width){
  await page.locator('#memoryPanel > summary').click();assert(!calls.includes('/api/memory-ledger'));
  await page.locator('#memoryLedger > summary').click();await page.getByText('Дерево развития',{exact:true}).waitFor();assert.equal(await page.locator('.evolutionBranch').count(),4);await page.getByText('Повторяющиеся наблюдения',{exact:true}).click();await page.getByText(evolution.patterns[0].label,{exact:true}).waitFor();await page.getByText(evolution.patterns[0].suggestion,{exact:true}).waitFor();await page.getByText(decision.decision.outcome,{exact:true}).waitFor();await page.getByText('Сравнение до и после',{exact:true}).click();await page.getByText('До: проверено 2 · выполнено 0 · превышено 2',{exact:true}).waitFor();await page.getByText('Стоит пересмотреть: Проверить привычку',{exact:true}).waitFor();await page.getByText('Попробовать один вопрос',{exact:true}).waitFor();await page.getByText('Локальных наблюдений об обменах: 24',{exact:true}).waitFor();
  await page.getByText('Подробнее о развитии',{exact:true}).click();
- for(const [heading,expected] of [['Характер, понимание и связи','Основания без домыслов <img src=bad>'],['Рост за неделю и месяц','Сейчас: обменов 2 · применений 1 · помогло 0 · не помогло 0 · нравится 1 · не нравится 0'],['Устойчивость и незавершённый опыт','Результат не подтверждён'],['Хронология развития и следующий шаг','Уточнить итог совета'],['Контрольные диалоги','Контрольный сбой']]){await page.getByText(heading,{exact:true}).click();await page.getByText(expected,{exact:true}).first().waitFor();}
+ for(const [heading,expected] of [['Характер, понимание и связи','Основания без домыслов <img src=bad>'],['Рост за неделю и месяц','Сейчас: обменов 6 · применений 4 · помогло 3 · не помогло 2 · нравится 1 · не нравится 0'],['Устойчивость и незавершённый опыт','Результат не подтверждён'],['Хронология развития и следующий шаг','Сверить правило с двумя применениями'],['Контрольные диалоги','Контрольный сбой']]){await page.getByText(heading,{exact:true}).click();await page.getByText(expected,{exact:true}).first().waitFor();}
+ // The chart never calls history/search/send. Empty dates remain gaps rather than zero quality.
+ const localCalls=calls.length;const section=page.locator('[data-growth=periods]'),plot=section.getByRole('slider');
+ assert.equal(await page.locator('.evolutionBranch .growthBar').count(),4);
+ assert.equal(await page.locator('.growthFacet .growthPending').count(),1);
+ assert.equal(await plot.locator('.growthSeriesA').count(),3);assert.equal(await plot.locator('.growthSeriesB').count(),2);
+ const rect=await plot.boundingBox();await plot.click({position:{x:rect.width-2,y:rect.height/2}});
+ await section.getByText('Помогло: сообщение №41 · ответ №40',{exact:true}).waitFor();
+ await section.getByText('Не помогло: сообщение №47 · ответ №46',{exact:true}).waitFor();
+ assert(!(await section.locator('.growthPoint').innerText()).includes('сообщение №40'));
+ if(process.env.TEN_TEST_SCREENSHOT_DIR&&[390,1440].includes(width)){
+   await plot.evaluate(e=>e.scrollIntoView({block:'center',behavior:'instant'}));
+   await page.screenshot({path:path.join(process.env.TEN_TEST_SCREENSHOT_DIR,'ten-growth-chart-'+width+'.png')});
+ }
+ await plot.press('Home');await plot.press('ArrowRight');await section.getByText('Нет записей в выборке',{exact:true}).waitFor();
+ await section.getByLabel('Период графика').selectOption('30');assert.equal(await plot.getAttribute('aria-valuemax'),'30');
+ await plot.press('End');await section.getByText('Помогло: сообщение №41 · ответ №40',{exact:true}).waitFor();
+ await section.getByLabel('Модель графика').selectOption('other/model');await plot.press('End');
+ await section.getByText('Помогло: сообщение №87 · ответ №86',{exact:true}).waitFor();
+ assert(!(await section.locator('.growthPoint').innerText()).includes('№41'));
+ await section.getByLabel('Модель графика').selectOption('fake/model');
+ await section.getByLabel('Показатель графика').selectOption('turns');await plot.press('End');
+ await section.getByText('Обмены: сообщение №40',{exact:true}).waitFor();
+ await page.emulateMedia({reducedMotion:'reduce'});assert.equal(await plot.evaluate(e=>getComputedStyle(e).animationName),'none');
+ assert.equal(calls.length,localCalls);
  assert.equal(await page.locator('#memoryLedger img').count(),0);assert(await page.getByText('Не пройдена',{exact:true}).isVisible());assert(await page.getByText('Неизменный канон',{exact:true}).isVisible());
- await page.locator('#experienceReview > summary').click();await page.getByText('Новая привычка из опыта',{exact:true}).waitFor();await page.getByText(habit.habitSources[0].quote,{exact:true}).waitFor();assert.equal(await page.locator('#experienceReview img').count(),0);await page.locator('#experienceReview').getByRole('button',{name:'В память: '+habit.text}).click();await page.waitForFunction(()=>!document.querySelector('#experienceReview'));assert(accepted);await page.getByText('Попробовать один вопрос',{exact:true}).waitFor();for(const key of ['trials','expanded','profile','periods','stability','timeline','local-checks'])assert(await page.locator('details[data-growth='+key+']').evaluate(e=>e.open));await page.getByText('Хроника характера',{exact:true}).waitFor();
+ await page.evaluate(()=>{window.growthChangeSamples=[];new MutationObserver(()=>{
+   for(const node of document.querySelectorAll('.growthCountChanged strong'))
+      window.growthChangeSamples.push([node.textContent,getComputedStyle(node).animationName]);
+ }).observe(document.querySelector('.evolutionList'),{childList:true,subtree:true});});
+ await page.locator('#experienceReview > summary').click();await page.getByText('Новая привычка из опыта',{exact:true}).waitFor();await page.getByText(habit.habitSources[0].quote,{exact:true}).waitFor();assert.equal(await page.locator('#experienceReview img').count(),0);await page.locator('#experienceReview').getByRole('button',{name:'В память: '+habit.text}).click();await page.waitForFunction(()=>!document.querySelector('#experienceReview'));assert(accepted);await page.getByText('Попробовать один вопрос',{exact:true}).waitFor();for(const key of ['trials','expanded','profile','periods','stability','timeline','local-checks'])assert(await page.locator('details[data-growth='+key+']').evaluate(e=>e.open));await page.waitForFunction(()=>window.growthChangeSamples.some(([count,motion])=>count==='3'&&motion==='none'));await page.getByText('Хроника характера',{exact:true}).waitFor();
  assert(!await page.getByText(history[1].priorQuote,{exact:true}).isVisible());await page.getByText('Хроника характера',{exact:true}).click();
  await page.getByText(history[1].priorQuote,{exact:true}).waitFor();assert.equal(await page.locator('#memoryLedger img').count(),0);
  await page.getByText('Проверка формы: больше одного вопроса',{exact:true}).waitFor();await page.getByText('Отозвать урок',{exact:true}).click();
@@ -50,4 +89,4 @@ async function test(browser,width){
  }finally{await context.close();}
 }
 (async()=>{const browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage','--disable-gpu']});
-try{for(const width of [390,1440])await test(browser,width);console.log('PASS 390/1440: automatic habit proposal source review, local accept, preserved open tree, advice and exact-version revoke, no cloud or auto-selection.');}finally{await browser.close();}})().catch(err=>{console.error(err);process.exitCode=1;});
+try{for(const width of [320,390,1440])await test(browser,width);console.log('PASS 320/390/1440: keyboard and touch charts, verified date/metric/source, local-only refresh, accessible counts, reduced motion and exact-version revoke.');}finally{await browser.close();}})().catch(err=>{console.error(err);process.exitCode=1;});

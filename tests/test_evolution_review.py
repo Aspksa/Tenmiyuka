@@ -51,6 +51,17 @@ class LocalEvolutionTests(unittest.TestCase):
         with self.db._write() as con:con.execute("UPDATE messages SET content='Другая реплика.' WHERE id=?",(source["priorMessageId"],))
         self.assertFalse(self.view()["patterns"])
 
+    def test_private_conversation_label_does_not_create_growth_priority(self):
+        c=self.put("Обсудим книги?","Кто? Что?")
+        self.put("Ты задала сразу несколько вопросов.",cid=c)
+        self.put("Обсудим музыку?","Кто? Что?",cid=c)
+        self.put("Ты опять задала сразу несколько вопросов.",cid=c)
+        self.assertTrue(self.view(c)["patterns"])
+        with self.db._write() as con:con.execute("UPDATE conversations SET title='Мой секретный пароль' WHERE id=?",(c,))
+        v=self.view(c)
+        self.assertFalse(v["patterns"])
+        self.assertFalse(v["assessment"]["nextSteps"])
+
     def test_measured_baseline_requires_identical_question_version_model_thread(self):
         ref=self.accept("Задавай один вопрос за раз.")
         q="Как начать разговор?"

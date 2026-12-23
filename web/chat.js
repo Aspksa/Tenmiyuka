@@ -264,9 +264,10 @@ function bookLines(text,actions,explicitScene=false) {
     if(!line)continue;
     if(lines.length>=1024)return null; // bounded nodes, plain source fallback
     const newParagraph=/[\r\n]\s*[\r\n]/.test(text.slice(previousEnd,m.index).replace(/\r\n/g,'\n'));
-    const thought=/^(?:(?:мысль|про себя|внутренний голос|(?:она|он) подумал[аи]?)[:：]\s*)?(«[^»]+»)/iu.exec(line);
+    const thought=/^(?:(?:мысль|про себя|внутренний голос|(?:она|он|Тэнмиюка) (?:подумал[аи]?|сказал[аи]? про себя))[:：]\s*)?(«[^»]+»)/iu.exec(line);
     let kind='';
-    if(thought && (thought[0]!==thought[1] ||
+    if(explicitScene && /^(?:⁂|···|✦|Спустя (?:минуту|час|день)\.|На следующее утро\.)$/iu.test(line))kind='bookCut';
+    else if(thought && (thought[0]!==thought[1] ||
         /^[,.!?…:\s—–-]*(?:подумал(?:а)?|подумали|мелькнуло)(?=[,.!?\s]|$)/iu.test(line.slice(thought[0].length))))kind='bookThought';
     else if(/^[—–]\s+\S|^«[^»]+»[,.!?:\s—–-]*(?:сказал[аи]?|ответил[аи]?|спросил[аи]?)(?=[,.!?\s]|$)/iu.test(line))kind='bookSpeech';
     if(kind)voices++;
@@ -276,6 +277,12 @@ function bookLines(text,actions,explicitScene=false) {
       // Italicise the expressly labelled thought itself, not the attribution.
       const offset=from+m[0].indexOf(thought[1]);
       lines.push({from:offset,to:offset+thought[1].length,kind});
+    }else if(kind==='bookSpeech' && explicitScene){
+      // A clearly attributed, trailing reporting clause remains narration.
+      // Keep ambiguous or interrupted dialogue intact instead of guessing.
+      const said=/^([—–]\s+.+?[,!?…])\s+[—–]\s+(?:сказал[аи]?|ответил[аи]?|прошептал[аи]?|спросил[аи]?)\s+[^—–\n]+[.!?]?$/iu.exec(line);
+      const offset=from+m[0].indexOf(line);
+      lines.push({from:offset,to:said?offset+said[1].length:to,kind});
     }else if(kind || newParagraph && !/^([*_]|«|“|")/u.test(line)){
       lines.push({from,to,kind:kind || 'bookParagraphStart'});
     }
@@ -471,9 +478,9 @@ async function setThread(id, messages = [], local = null, keepView=false) {
   if(readingTop===null)toLatest();else {$('scroll').scrollTop=readingTop;latestState();}
   window.dispatchEvent(new CustomEvent('tenmiyuka:thread',{detail:{id}}));
 }
-async function openThread(id, anchor = null, keepView=false) {
+async function openThread(id, anchor = null, keepView=false, withIds=false) {
   await flushDraft();
-  const messages = id ? (await request('history',anchor===null?{id}:{id,includeIds:true})).messages : [];
+  const messages = id ? (await request('history',anchor===null && !withIds?{id}:{id,includeIds:true})).messages : [];
   if(anchor!==null && !messages.some(row=>row.messageId===anchor)) throw Error('Фрагмент больше недоступен.');
   await setThread(id,messages,null,keepView);
   if (draft.requestId) await checkResult();
@@ -482,7 +489,41 @@ async function openThread(id, anchor = null, keepView=false) {
     if(target) { target.tabIndex=-1;target.focus({preventScroll:true});target.scrollIntoView({block:'start'}); }
   }
 }
-async function applyResult(result) {
+// These are local receipts, never a guess about model reasoning or learning.
+// Only a fresh, successful send can attach them to one verified assistant turn.
+// Never infer use from checking a box, a preview, polling or reopened history.
+function signalLabels(sent,signals){
+  if(!sent || sent.visualize!==true || !Number.isSafeInteger(signals?.assistantId) || signals.assistantId<=0)return null;
+  const counts=[];
+  const confirmed=(items,yes,n)=>yes===true && Array.isArray(items) &&
+    Number.isSafeInteger(n) && n>0 && n<=items.length;
+  const phrase=(n,one,few,many)=>n+' '+(n%100>=11 && n%100<=14?many:n%10===1?one:n%10>=2 && n%10<=4?few:many);
+  if(confirmed(sent.memory,sent.memoryConfirmed,signals.memoryCount))counts.push(phrase(signals.memoryCount,'запись памяти','записи памяти','записей памяти'));
+  if(confirmed(sent.recall,sent.recallConfirmed,signals.recallCount))counts.push(phrase(signals.recallCount,'фрагмент переписки','фрагмента переписки','фрагментов переписки'));
+  if(sent.checkpointConfirmed===true && sent.checkpoint && signals.checkpoint===true)counts.push('память сцены');
+  const habit=signals.habitCandidate===true;
+  return counts.length || habit ? {id:signals.assistantId,memory:counts.length?'В запросе: '+counts.join(' · '):'',habit} : null;
+}
+function showTurnSignals(cid,labels,answer){
+  if(!labels || current!==cid)return;
+  // id is a verified positive safe integer and must identify an assistant.
+  const row=$('messages').querySelector('article.assistant[data-message-id="'+labels.id+'"]');
+  if(!row || renderedRows.get(row)?.text!==answer || row.querySelector('.turnReceipts'))return;
+  const follow=nearBottom(), foot=document.createElement('small');foot.className='turnReceipts';
+  if(labels.memory){
+    const used=document.createElement('span');used.className='contextReceipt';used.textContent=labels.memory;
+    foot.append(used);
+  }
+  if(labels.habit){
+    const proposed=document.createElement('span');proposed.className='habitReceipt';
+    proposed.textContent='Предложена новая привычка';proposed.title='Кандидат на проверке, ещё не принят';
+    foot.append(proposed);
+  }
+  row.append(foot);
+  if(follow)toLatest();else latestState();
+}
+async function applyResult(result, sent=null) {
+  const labels=signalLabels(sent,result.turnSignals);
   // Save the old slot first. If another tab changed it, never overwrite its
   // newer text. The answer remains in history even on a local write failure.
   const prior = {...draft};
@@ -496,7 +537,8 @@ async function applyResult(result) {
     throw error;
   }
   state.chats = (await request('state')).chats;
-  await openThread(result.id,null,true);
+  await openThread(result.id,null,true,Boolean(labels));
+  showTurnSignals(result.id,labels,result.answer);
   note('Ответ сохранён в истории.');
 }
 async function checkResult() {
@@ -703,6 +745,7 @@ $('sendForm').onsubmit = async event => {
     const previous = {...draft};
     const rid = crypto.randomUUID();
     body.requestId = rid;
+    body.visualize = true; // optional local completion receipts only
     if(stream)body.stream=true;
     draft.requestId = rid;
     draft.sentText = $('text').value;
@@ -716,7 +759,7 @@ $('sendForm').onsubmit = async event => {
     try {
       const result = await request('send', body);
       stop();
-      await applyResult(result);
+      await applyResult(result,body);
     } catch (error) {
       stop();
       own.remove();
