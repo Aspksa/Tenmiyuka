@@ -21,6 +21,11 @@ def cloud(key,payload=None):
     with (root/"calls").open("a") as out: out.write("x")
     return {"choices":[{"message":{"content":"Ответ из локальной заглушки"}}]}
 cloudru.request=cloud
+def stream(key,model,messages,emit):
+    answer=cloud(key,{"model":model,"messages":messages,"stream":True})["choices"][0]["message"]["content"]
+    emit(answer)
+    return answer
+cloudru.complete_stream=stream
 s=main.create_server()
 print(s.server_port,flush=True)
 s.serve_forever()

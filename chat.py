@@ -61,6 +61,9 @@ class Chat:
         self.offline = os.environ.get("TENMIYUKA_OFFLINE") == "1"
         self.keys = KeyStore(root)
         self.lock = threading.Lock()
+        # One provider send at a time; parts exist only for the active opted-in UUID.
+        self.progress_lock = threading.Lock()
+        self.progress_id, self.progress_parts = None, []
         self.models = []
         self.owner = uuid4().hex
         self.memory = Memory(database)
@@ -116,7 +119,7 @@ class Chat:
         data = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
         return hashlib.sha256(data.encode("ascii")).hexdigest()
 
-    def request_status(self, rid, fingerprint=None):
+    def request_status(self, rid, fingerprint=None, *, include_result=True):
         row = self.db.request_record(rid)
         if row is None:
             return {"status": "not_found"}
@@ -126,10 +129,20 @@ class Chat:
         if status == "complete":
             if cid is None:
                 return {"status": "deleted"}
+            if not include_result:
+                return {"status": "complete"}
             return {"status": "complete", "result": {"id": cid, "answer": answer,
                     "chats": self.db.conversations()}}
         # Pending from an old service (shutdown, crash, restore) is never reissued.
         return {"status": "pending" if status == "pending" and owner == self.owner else "unknown"}
+
+    def request_progress(self, rid):
+        record = self.request_status(rid, include_result=False)
+        if record["status"] == "pending":
+            with self.progress_lock:
+                if rid == self.progress_id and self.progress_parts:
+                    record["text"] = "".join(self.progress_parts)
+        return record
 
     def previous_result(self, rid, fingerprint):
         record = self.request_status(rid, fingerprint)
@@ -149,12 +162,14 @@ class Chat:
         if not isinstance(cid, str) or len(cid) > 32:
             raise ChatError("Неверный диалог.")
         if route == "state":
-            return {"key": self.keys.mode(), "windows": os.name == "nt",
+            return {"key": self.keys.mode(), "windows": os.name == "nt", "streaming": True,
                     "storageId": self.db.get_setting("storage.identity"),
                     "safe": self.safe, "offline": self.offline,
                     "chats": self.db.conversations(), "files": [p for p in FILES if (self.root / p).is_file()]}
         if route == "history":
             return {"messages": self.db.messages(cid, include_ids=body.get("includeIds") is True)}
+        if route == "request-progress":
+            return self.request_progress(self.request_id(body))
         if route == "request-status":
             return self.request_status(self.request_id(body))
         if route in ("draft-get", "draft-save"):
@@ -186,6 +201,9 @@ class Chat:
                 return self.recall.search_history(body.get("query", ""), secret=secret)
             return self.recall.preview(body.get("text", ""), cid, body.get("offsetMinutes", 0), secret)
         rid = fingerprint = None
+        if route == "send" and "stream" in body:
+            if type(body["stream"]) is not bool or (body["stream"] and "requestId" not in body):
+                raise ChatError("Для потока нужен идентификатор запроса и логический параметр stream.")
         if route == "send" and "requestId" in body:
             rid = self.request_id(body)
             fingerprint = self.fingerprint(body)
@@ -275,11 +293,27 @@ class Chat:
         if rid is not None and not self.db.reserve_request(rid, fingerprint, self.owner):
             # Another tab/process may have won the race after the initial read.
             return self.previous_result(rid, fingerprint)
+        stream = body.get("stream") is True
         try:
-            answer = review_reply(text, cloudru.complete(key, model, messages), history[start:])
+            if stream:
+                with self.progress_lock:
+                    self.progress_id, self.progress_parts = rid, []
+
+                def emit(delta):
+                    with self.progress_lock:
+                        self.progress_parts.append(delta)
+
+                raw = cloudru.complete_stream(key, model, messages, emit)
+            else:
+                raw = cloudru.complete(key, model, messages)
+            answer = review_reply(text, raw, history[start:])
             cid = self.db.append_turn(cid, text, answer, model, request_id=rid, owner=self.owner, secret=key)
         except Exception:
             if rid is not None:
                 self.db.mark_unknown(rid, self.owner)
             raise
+        finally:
+            if stream:
+                with self.progress_lock:
+                    self.progress_id, self.progress_parts = None, []
         return {"id": cid, "answer": answer, "chats": self.db.conversations()}

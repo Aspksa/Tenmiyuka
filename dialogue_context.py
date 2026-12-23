@@ -26,6 +26,10 @@ _HINTS = {
     "light": "Короткую разговорную реплику можно поддержать одной-двумя фразами, если смысл не требует большего.",
     "referent": "Ближайшая реплика содержит одно явно предложенное действие. Можно отослать к нему, не приписывая скрытых желаний и не принимая намёк за разрешение действовать.",
     "subtext": "Явной единственной отсылки не видно. Не додумывай конец фразы, чувства или согласие; если без этого нельзя ответить, коротко уточни.",
+    "book_scene": "Просят сцену как в книге. Дай ей место развернуться в нескольких связанных абзацах: начни с уже происходящего, оставь место реплике, покажи, чем она изменила ход встречи. Это проза, не раскадровка и не перечень ощущений.",
+    "close_scene": "Задержись на одном видимом изменении, например на остановившемся движении самой королевы. Не переводи его за читателя в готовую эмоцию собеседника и не заполняй паузу объяснением.",
+    "implied_scene": "Пусть подтекст возникает из разницы между репликой королевы и одним её видимым выбором. Оставь собеседнику возможность понять это иначе; не объявляй его чувства и намерения.",
+    "quick_scene": "Ускорь текущий вымышленный эпизод: пропусти промежуточный жест, перейди к ближайшему последствию уже описанного действия. Не пропускай выбор за собеседника.",
     "fresh_scene": "В двух последних ответах сцены уже повторился жест или оборот. Не ищи ему синоним: продвинь разговор репликой, паузой или новой относящейся к делу деталью.",
     "variety": "Недавние ответы начинались одинаково. Начни с самой детали, не повторяй заход или привычное обращение.",
     "pause": "Похоже на просьбу остановиться: не продолжай предыдущую сцену или совет по инерции.",
@@ -59,7 +63,7 @@ _WORK = re.compile(r"\b(?:проверь|исправь|сравни|посчи�
 # question about the term «сцена», or a request to edit a Unity/OBS scene.
 _SCENE = re.compile(r"^(?:(?:давай(?:те)?|пожалуйста|теперь|а теперь)[, ]+)*(?:сыграем|разыграем|"
                     r"отыграй|напиши|опиши|покажи|продолжи(?:м)?|начни|сделай|сочини|представь|представим) "
-                    r"(?:(?:романтическую|нежную|художественную|следующую|нашу|кинематографичную) )?сцену\b|"
+                    r"(?:(?:длинную|развернутую|большую|романтическую|нежную|художественную|следующую|нашу|кинематографичную) )?сцену\b|"
                     r"^(?:в нашей сцене|играем в роли|по сюжету я)\b")
 _TECH_SCENE = re.compile(r"\b(?:unity|blender|obs|godot|блендере|юнити|код|рендер|скрипт|интерфейс|редакторе|движке)\b")
 _GESTURE = re.compile(r"(?:(?:пожалуйста[, ]+|давай )?(?:дай(?: мне)? (?:свою )?руку|подай(?: мне)? руку|"
@@ -233,8 +237,12 @@ def _follow_context(pairs):
     return "", ""
 
 
+_BOOK_SCENE = re.compile(r"^(?:давай )?(?:напиши|продолжи|опиши|покажи) (?:нашу |эту )?(?:(?:длинную|большую|развернутую) сцену|сцену (?:как в (?:книге|романе)|подробно|целиком))\b")
+_SHOT = re.compile(r"(?:покажи|опиши|замедли) (?:реакцию королевы|этот момент|крупным планом|паузу|сцену крупным планом)|(?:задержись на паузе|медленнее|ближе, крупным планом)")
+_IMPLIED = re.compile(r"(?:покажи|передай) подтекст(?: без слов| без объяснений)?")
+_FAST = re.compile(r"(?:ускорь (?:сцену|темп сцены)|быстрее, без описаний)")
 def _scene_follow(t):
-    return bool(_FOLLOW.fullmatch(t) or _RESUME.fullmatch(t) or _CONTINUE_ACTION.fullmatch(t) or _FEELINGS.fullmatch(t))
+    return bool(_SHOT.fullmatch(t) or _IMPLIED.fullmatch(t) or _FAST.fullmatch(t) or _FOLLOW.fullmatch(t) or _RESUME.fullmatch(t) or _CONTINUE_ACTION.fullmatch(t) or _FEELINGS.fullmatch(t))
 
 
 def scene_intent(text, history=()):
@@ -295,6 +303,9 @@ _GESTURE_KINDS = (
     re.compile(r"(?:я )?(?:наклоняю голову|склоняю голову|чуть наклоняю голову)\b"),
     re.compile(r"(?:я )?(?:протягиваю|подаю) (?:тебе )?(?:руку|ладонь)\b"),
     re.compile(r"(?:я )?(?:приподнимаю бровь|вскидываю бровь)\b"),
+    re.compile(r"(?:я )?(?:шевелю|повожу|веду) (?:ушами|ухом|ушками)\b"),
+    re.compile(r"(?:я )?(?:расправляю|подбираю|распускаю) хвосты\b"),
+    re.compile(r"(?:я )?(?:перевожу|поднимаю|опускаю) (?:взгляд|глаза)\b"),
 )
 
 
@@ -322,6 +333,13 @@ def _stage_pattern(reply):
             acts.update(i for i, pattern in enumerate(_GESTURE_KINDS) if pattern.match(stage))
     spoken = _MARKED_GESTURE.sub("", reply).strip().lower()
     sentences = re.findall(r"[^;.!?\n]+", spoken)
+    # Literary prose often omits stage italics. For plain sentences accept
+    # only a literal first-person action at the start; never read reported
+    # speech, similes or an ambiguous third-person description.
+    for sentence in sentences:
+        plain=sentence.casefold().strip().replace("ё","е")
+        if plain.startswith("я ") and not re.search(r"\b(?:не|будто|если|могла бы)\b",plain):
+            acts.update(i for i, pattern in enumerate(_GESTURE_KINDS) if pattern.match(plain))
     words = re.findall(r"[^\W\d_]+", sentences[-1].casefold()) if sentences else []
     # Exact repeated closing phrase only (unlike the existing opener detector).
     return acts, " ".join(words) if 4 <= len(words) <= 14 else ""
@@ -400,6 +418,15 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
     hints = [value for value in (mode, length) if value]
     if _DEICTIC.fullmatch(t):
         hints.append(_reference(pairs) if not resumed and _POINTS_TO_SOMETHING.search(t) else "subtext")
+    if mode == "scene":
+        if _BOOK_SCENE.match(t):
+            hints.append("book_scene")
+        if _SHOT.fullmatch(t):
+            hints.append("close_scene")
+        elif _IMPLIED.fullmatch(t):
+            hints.append("implied_scene")
+        elif _FAST.fullmatch(t):
+            hints.append("quick_scene")
     if mode == "scene" and _repeated_scene(pairs):
         hints.append("fresh_scene")
     if follow and not resumed and mode not in {"unclear", "pause", "boundary", "rest", "bye"}:

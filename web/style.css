@@ -181,3 +181,10 @@ dialog{background:#1b191a;border:1px solid #4b3b2b;border-radius:18px;box-shadow
 @media (max-width:360px){#messages,.compose{padding-inline:12px}#attach{max-width:44%;font-size:11px}#activeModel{max-width:29%}.brandText>small{letter-spacing:0}}
 @media (prefers-reduced-motion:reduce){#send{transition:none}#send:enabled:hover{transform:none}}
 @media (forced-colors:active){#messages article.assistant .stageAction{color:CanvasText}.speaker svg,#send,#panel,#new{border:1px solid ButtonText}}
+
+#messages article.pending.streaming{width:100%;border-color:#b7905166}
+#messages article.pending.streaming small{color:var(--muted);font:500 11px/1.5 "Segoe UI",system-ui,sans-serif}
+#messages article.pending.streaming p{font-size:16px;line-height:1.75;color:var(--paper);font-style:normal}
+#messages article.assistant .bookProse{max-width:65ch;font:400 clamp(1.05rem,1rem + .35vw,1.22rem)/1.82 Georgia,"Times New Roman",serif;letter-spacing:normal}
+.bookSpeech{color:#f3e7d6}.bookThought{color:#decab1;font-style:italic}
+@media (forced-colors:active){.bookSpeech,.bookThought{color:CanvasText}}

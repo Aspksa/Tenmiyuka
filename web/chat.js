@@ -84,6 +84,8 @@ function controls() {
   $('remember').disabled = busy || blocked() || !state.windows;
   $('models').disabled = busy || !ready;
   $('refresh').disabled = busy || blocked() || !hasKey;
+  $('streamOption').hidden = state?.streaming!==true;
+  $('streamAnswer').disabled = busy || blocked() || state?.streaming!==true;
   $('send').disabled = busy || !draft || Boolean(draft.requestId) || !ready || !$('text').value.trim();
   $('text').disabled = !draft || !state || state.safe || busy;
   $('project').disabled = $('autoRecall').disabled = busy || blocked();
@@ -117,10 +119,10 @@ function keyView() {
   $('remember').checked = state.windows;
   $('connect').textContent = saved ? 'Заменить и подключить' : 'Подключить';
 }
-async function request(action, data = {}, keepalive = false) {
+async function request(action, data = {}, keepalive = false, signal = undefined) {
   const response = await fetch('/api/' + action, {
     method:'POST', headers:{'Content-Type':'application/json','X-Tenmiyuka':token},
-    body:JSON.stringify(data), cache:'no-store', keepalive
+    body:JSON.stringify(data), cache:'no-store', keepalive, signal
   });
   const result = await response.json();
   if (!response.ok) throw Object.assign(new Error(result.error || 'Операция недоступна.'),{status:response.status});
@@ -237,13 +239,42 @@ function actionRanges(text) {
   }
   return ranges;
 }
+// Use a book measure only for clearly signposted, long prose. Plain work
+// answers, lists, paths, code and quoted examples retain the normal chat face.
+function bookLines(text,actions) {
+  if(text.length<240 || /[`]|^ {0,3}(?:~~~|#{1,6}\s|[-+*>]\s|\d+[.)]\s|\|)|^ {4}\S|^\t|https?:\/\//m.test(text))return null;
+  const lines=[];let dialogue=0;
+  for(const m of text.matchAll(/[^\r\n]+/g)){
+    const line=m[0].trim();
+    let kind='';
+    if(/^(?:мысль|про себя|внутренний голос)[:：]\s*«/iu.test(line) ||
+        /^«[^»]+»[,.:\s—–-]*(?:подумал(?:а)?|подумали)(?=[,.!?\s]|$)/iu.test(line))kind='bookThought';
+    else if(/^[—–]\s+\S|^«[^»]+»[,.:\s—–-]*(?:сказал[аи]?|ответил[аи]?|спросил[аи]?)(?=[,.!?\s]|$)/iu.test(line))kind='bookSpeech';
+    if(kind){dialogue++;lines.push({from:m.index,to:m.index+m[0].length,kind});}
+  }
+  return dialogue>=2 || (dialogue && actions && /\n\s*\n/.test(text))?lines:null;
+}
 function renderAnswer(node,text) {
   const ranges=actionRanges(text);
-  if(!ranges.length){node.textContent=text;return;}
+  const lines=bookLines(text,ranges.length);
+  if(!ranges.length && !lines){node.textContent=text;return;}
+  if(lines)node.classList.add('bookProse');
   const fragment=document.createDocumentFragment();
   const marker=char=>{
     const m=document.createElement('span'); m.className='stageMark';
     m.setAttribute('aria-hidden','true');m.textContent=char;return m;
+  };
+  let lineIndex=0;
+  const prose=(start,end)=>{
+    if(!lines){fragment.append(text.slice(start,end));return;}
+    while(start<end){
+      while(lines[lineIndex] && lines[lineIndex].to<=start)lineIndex++;
+      const line=lines[lineIndex];
+      if(!line || line.from>=end){fragment.append(text.slice(start,end));return;}
+      if(start<line.from){fragment.append(text.slice(start,line.from));start=line.from;}
+      const stop=Math.min(end,line.to),span=document.createElement('span');
+      span.className=line.kind;span.textContent=text.slice(start,stop);fragment.append(span);start=stop;
+    }
   };
   let start=0;
   for(const [a,b] of ranges) {
@@ -251,10 +282,10 @@ function renderAnswer(node,text) {
     action.textContent=text.slice(a+1,b);
     // Keep source markers in the selection and native text/plain copy, without
     // announcing decorative punctuation or requiring a second copy button.
-    fragment.append(text.slice(start,a),marker(text[a]),action,marker(text[b]));
+    prose(start,a);fragment.append(marker(text[a]),action,marker(text[b]));
     start=b+1;
   }
-  fragment.append(text.slice(start));
+  prose(start,text.length);
   node.append(fragment);
 }
 
@@ -284,7 +315,54 @@ function message(role, text, model = '', follow=true) {
   if(follow)toLatest();
   return item;
 }
+// Only GET-like local progress is polled. It never completes a send, starts a
+// provider request, or puts transient text in the durable conversation/draft.
+let stopActiveProgress=null;
+function watchProgress(id,cid,item) {
+  stopActiveProgress?.();
+  let stopped=false,timer,attempt=0,lastText='';
+  const ctl=new AbortController(), body=item.querySelector('p');
+  const label=document.createElement('small');label.textContent='Предварительный текст';
+  label.hidden=true;item.prepend(label);
+  item.setAttribute('aria-live','off');item.setAttribute('aria-busy','true');
+  const valid=()=>!stopped && current===cid && draft?.requestId===id && item.isConnected;
+  const stop=()=>{
+    if(stopped)return;
+    stopped=true;clearTimeout(timer);ctl.abort();
+    if(stopActiveProgress===stop)stopActiveProgress=null;
+  };
+  stopActiveProgress=stop;
+  async function poll(){
+    if(!valid()){stop();return;}
+    try {
+      const row=await request('request-progress',{requestId:id},false,ctl.signal);
+      if(!valid()){stop();return;}
+      if(row.status==='not_found' && ++attempt<=4){timer=setTimeout(poll,500);return;}
+      if(row.status!=='pending'){stop();return;}
+      // Use only the backend's redacted visible text. Do not render reasoning
+      // fields, raw SSE data, or any provisional thought-tagged content.
+      if(typeof row.text==='string' && row.text.length<=200000 && row.text!==lastText) {
+        const hiddenTag=/<\/?(?:think(?:ing)?|reasoning|analysis)(?=[\s>/])/i.exec(row.text);
+        const clean=(hiddenTag?row.text.slice(0,hiddenTag.index):row.text).replace(/<[^<>]*$/,'');
+        const follow=nearBottom();
+        lastText=row.text;
+        if(clean) {
+          item.classList.add('streaming');label.hidden=false;
+          body.textContent=clean;
+        }else if(!label.hidden){
+          body.textContent='Тэнмиюка отвечает…';label.hidden=true;item.classList.remove('streaming');
+        }
+        if(follow)toLatest();else latestState();
+      }
+      timer=setTimeout(poll,500);
+    } catch {stop();}  // The original send/status path remains authoritative.
+  }
+  timer=setTimeout(poll,200);
+  return stop;
+}
+window.addEventListener('pagehide',()=>stopActiveProgress?.());
 async function setThread(id, messages = [], local = null) {
+  stopActiveProgress?.();
   const next = local || (await request('draft-get',{id})).draft;
   current = id;
   draft = {...next};
@@ -334,7 +412,7 @@ async function applyResult(result) {
   }
   // The reader can move up while the provider is working. Preserve that
   // position when the same conversation is rebuilt from the stored result.
-  const previousScroll=current===result.id && !nearBottom() ? $('scroll').scrollTop : null;
+  const previousScroll=(!current || current===result.id) && !nearBottom() ? $('scroll').scrollTop : null;
   state.chats = (await request('state')).chats;
   await openThread(result.id);
   note('Ответ сохранён в истории.');
@@ -487,11 +565,12 @@ $('sendForm').onsubmit = async event => {
     const body = {id:current, model:selected, text, offsetMinutes, project:$('project').checked, files:sources, confirmed:true};
     const manual=memory()?.payload() || {}, memoryPreview=memory()?.preview() || '';
     const enabled=$('autoRecall').checked;
+    const stream=state.streaming===true && $('streamAnswer').checked;
     // Freeze the exact intent before asynchronous local selection. IDs and
     // versions are rechecked server-side, including after a cross-tab edit.
     const unchanged=()=>current===body.id && selected===body.model && $('text').value===raw &&
       -new Date().getTimezoneOffset()===offsetMinutes &&
-      !draft?.requestId && $('autoRecall').checked===enabled && $('project').checked===body.project &&
+      !draft?.requestId && (state.streaming===true && $('streamAnswer').checked)===stream && $('autoRecall').checked===enabled && $('project').checked===body.project &&
       JSON.stringify(files())===JSON.stringify(sources) &&
       JSON.stringify(memory()?.payload() || {})===JSON.stringify(manual) && (memory()?.preview() || '')===memoryPreview;
     let notes=[],turns=[];
@@ -536,16 +615,22 @@ $('sendForm').onsubmit = async event => {
     const previous = {...draft};
     const rid = crypto.randomUUID();
     body.requestId = rid;
+    if(stream)body.stream=true;
     draft.requestId = rid;
     draft.sentText = $('text').value;
     // Never start paid work unless its recovery handle is durably saved.
     try { await flushDraft(); } catch (err) { draft=previous; throw err; }
-    const own = message('user', text);
-    const pending = message('pending', 'Тэнмиюка отвечает…');
+    const follow=nearBottom();
+    const own = message('user', text,'',follow);
+    const pending = message('pending', 'Тэнмиюка отвечает…','',follow);
+    if(!follow)latestState();
+    const stop=stream?watchProgress(rid,body.id,pending):()=>{};
     try {
       const result = await request('send', body);
+      stop();
       await applyResult(result);
     } catch (error) {
+      stop();
       own.remove();
       pending.remove();
       $('welcome').hidden = $('messages').childElementCount > 0;
