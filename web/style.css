@@ -77,3 +77,11 @@ dialog{background:var(--panel);border:1px solid #414145;border-radius:18px;color
 article.assistant .stageAction{font-style:italic;color:#dfcfb8}
 article.assistant .stageMark{font-size:0;line-height:0}
 @media (forced-colors:active){article.assistant .stageAction{color:CanvasText}}
+
+/* Search lives inside the existing history dialog; exact local results remain readable on mobile. */
+#history .historySearchLabel{display:block;color:var(--muted);font-size:.77rem;margin:.75rem 0 .4rem}
+#historySearch{width:100%;margin:0;min-height:40px}
+#historySearchStatus{font-size:.76rem;line-height:1.45;color:var(--muted);margin:.55rem 0}
+#threads .historyMatch{display:block;text-align:left;width:100%;min-width:0;padding:12px 4px;border:0;border-bottom:1px solid var(--line);border-radius:0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;font-size:.81rem;font-weight:400}
+#threads .historyMatch:focus-visible{outline:2px solid var(--gold);outline-offset:-2px}
+#messages article[data-message-id]:focus{outline:1px solid var(--gold);outline-offset:3px;scroll-margin-top:12px}

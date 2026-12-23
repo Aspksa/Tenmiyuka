@@ -1,0 +1,192 @@
+"""Local SQLite archive index and small, explicit Russian vocabulary.
+
+Not embeddings, not an LLM. Hashes avoid a second copy of raw words, not
+encryption. Existing messages and confirmed notes remain in the local database.
+"""
+from datetime import datetime, timezone
+import hashlib
+import re
+import unicodedata
+
+from memory import _terms
+
+RETRIEVAL_MIGRATION = (
+    """CREATE TABLE history_pair_index(
+        answer_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL UNIQUE REFERENCES messages(id) ON DELETE CASCADE,
+        cid TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        fiction INTEGER NOT NULL CHECK(fiction IN (0,1)),
+        previewable INTEGER NOT NULL CHECK(previewable IN (0,1))
+    )""",
+    """CREATE TABLE history_term_index(
+        term BLOB NOT NULL,
+        answer_id INTEGER NOT NULL REFERENCES history_pair_index(answer_id) ON DELETE CASCADE,
+        PRIMARY KEY(term,answer_id)
+    ) WITHOUT ROWID""",
+    """CREATE TABLE history_index_repairs(
+        answer_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE
+    )""",
+    "CREATE INDEX history_terms_pair ON history_term_index(answer_id)",
+    "CREATE INDEX history_clock ON messages(role,created_utc,id)",
+    """CREATE TRIGGER history_changed AFTER UPDATE OF content,role,conversation_id ON messages BEGIN
+        DELETE FROM history_pair_index WHERE answer_id=NEW.id OR user_id=NEW.id;
+    END""",
+)
+
+def _private(text, secret):
+    # This is intentionally a coarse exclusion, not a general PII detector.
+    # Known secrets/obvious credential or sensitive material are never suggested.
+    return (not isinstance(text, str) or (secret and secret in text) or
+            any(unicodedata.category(c) in {"Cf","Cs"} or (ord(c) < 32 and c not in "\r\n\t") for c in text) or
+            _PRIVATE.search(unicodedata.normalize("NFKC", text)))
+
+
+_PRIVATE = re.compile(
+    r'''\b(?:api[\s_-]*key|key[\s_-]*secret|bearer|password|token|secret|iban|cvv|authorization)\b|'''
+    r'''\b(?:парол|ключ(?:и|а|ей)?\s+(?:api|доступа)|токен|пин[ -]?код|паспорт|снилс|'''
+    r'''диагноз|болезн|беремен|инвалид|психиатр|медкарт|онколог|сексуальн|интим|зарплат|'''
+    r'''вероисповед|политическ|номер\s+карт|банковск\w*\s+карт|адрес\s+(?:дома|проживания))|'''
+    r'''(?:\+?\d[ ()\-]*){10,}|[\w.%+\-]+@[\w.\-]+\.[a-z]{2,}|https?://\S*[?@]|'''
+    r'''\b(?:sk[-_]|gh[pousr]_)[a-zA-Z0-9_\-]{8,}|\b[a-zA-Z0-9_\-]{28,}\b''', re.I)
+
+_GENERIC = set(_terms("""
+я ты мы меня мое моя мои мне тебя твой твоя свои наш наши какая какой какие какой-то чем что
+это сам сама его него выше тут здесь было быть есть буду будем давай может можно нужно хочу
+привет здравствуй спасибо пожалуйста напомни подскажи расскажи посмотри вспомни помнишь
+найди знаешь покажи скажи объясни записано известно обсудим обсудили говорили говорим
+пользователь пользователю пользователя сообщил событии предпочтении отзыв конкретный ответ
+память памяти факт урок помню вчера сегодня сейчас раньше разговор диалог говорили остановились
+про про это там только просто предпочитаю предпочитаешь нравится нравятся люблю очень ли
+"""))
+_ACTION_GROUPS = tuple(set(_terms(forms)) for forms in (
+    "перезапуск перезапуска перезапустить перезапусти перезапустил перезапустила перезапустили",
+    "открытие открывать открыть открой открыл открыла открыли",
+    "проверка проверить проверь проверил проверила проверили",
+    "обновление обновить обнови обновил обновила обновили",
+    "сокращение сократить сократи сократил сократила сократили",
+))
+# Close synonyms are approximations, never evidence of new facts. Each group
+# counts as one concept; a weak match is named as such in the archive UI.
+_SYNONYMS = tuple(set(_terms(s)) for s in (
+    "машина автомобиль автомобили авто автомобиле автомобилях",
+    "горючее топливо топливе ГСМ",
+    "починка ремонт починке ремонте",
+    "аудиосообщение голосовушка",
+    "беседа разговор беседе разговоре диалог",
+    "приложение программа приложение приложении программах",
+    "неполадка поломка неисправность неисправности",
+    "автор писатель писательница ",
+    "рукопись рукописи манускрипт",
+    "шутка шутки юмор прикол",
+    "дедлайн дедлайна",
+    "снимок фотография фотографии фото",
+    "ошибка сбой сбои сбоя",
+))
+_GENERIC.update(_terms("обсуждали обсудили история истории переписка переписке помнят тема теме тематике что-нибудь реплика поясни"))
+_GROUPS = _ACTION_GROUPS + _SYNONYMS
+_BY_WORD = {word:index for index,group in enumerate(_GROUPS) for word in group}
+_SAFE_LIMIT = 48
+_FICTION = re.compile(r"\b(?:в (?:нашей |этой )?(?:вымышленной )?сцене|сыграем сцену|сцена\s*:|"
+                      r"вымышленное событие|внутри сцены|по сюжету|в роли|мы в тронном зале)\b",re.I)
+
+
+def fiction_text(s):
+    return bool(_FICTION.search(s))
+
+
+def words_for(text):
+    """Query variants (word, concept index, lexical/morphological exact hit)."""
+    groups={}
+    for word in (w for w in _terms(text) if w not in _GENERIC and len(w)>=3):
+        group=_BY_WORD.get(word)
+        key=word if group is None else group
+        if key not in groups and len(groups)>=12: continue
+        groups.setdefault(key,set()).add(word)
+    if not groups or (len(groups)==1 and next(iter(groups)) in range(len(_ACTION_GROUPS))):
+        return [],0
+    words=[]
+    for ix,(key,literals) in enumerate(groups.items()):
+        variants=_GROUPS[key] if isinstance(key,int) else literals
+        words.extend((w,ix,int(w in literals)) for w in sorted(variants))
+    return words, (1 if len(groups)==1 else max(2,(len(groups)+1)//2))
+
+
+def term_key(word):
+    return hashlib.sha256(word.encode("utf-8")).digest()[:16]
+
+
+def aggregate():
+    # Place direct matches before equally complete approximations. Repeated
+    # inflections of a single query concept never count twice.
+    return ("COUNT(DISTINCT k.ord) AS hits, "
+            "COUNT(DISTINCT CASE WHEN k.literal=1 THEN k.ord END) AS direct")
+
+
+def index_pair(con,cid,uid,aid,text,answer,*,secret=None):
+    if (not text or not answer or len(text)>12000 or len(answer)>24000
+            or _private(text,secret) or _private(answer,secret)):
+        return
+    fictional=fiction_text(text) or fiction_text(answer)
+    if not fictional:
+        # A plain continuation in an already established fictional thread still
+        # is not evidence that the scene happened in the physical world.
+        from scene_continuity import has_active_scene
+        h=con.execute("""SELECT role,content FROM messages WHERE conversation_id=? AND id<?
+                         ORDER BY id DESC LIMIT 10""",(cid,uid)).fetchall()
+        fictional=has_active_scene([{"role":r,"content":c} for r,c in reversed(h)]) and not re.search(
+            r"^(?:вне (?:сцены|роли)|в реальной жизни|в реальности|без отыгрыша)\b",text,re.I)
+    terms=set(_terms(text)) | set(_terms(answer))
+    keys={term_key(w) for w in terms if len(w)>=3 and w not in _GENERIC}
+    if not keys: return
+    con.execute("INSERT OR IGNORE INTO history_pair_index(answer_id,user_id,cid,fiction,previewable) VALUES(?,?,?,?,?)",
+                (aid,uid,cid,int(fictional),int(len(text)<=1100 and len(answer)<=1500)))
+    con.executemany("INSERT OR IGNORE INTO history_term_index(term,answer_id) VALUES(?,?)",((k,aid) for k in keys))
+
+
+def index_existing(con):
+    """Migration only. No raw phrases are persisted in the index. Stream rather than loading the full archive."""
+    rows=con.execute("""SELECT a.conversation_id,u.id,a.id,u.content,a.content FROM messages a
+              JOIN messages u ON u.id=(SELECT max(p.id) FROM messages p
+                WHERE p.conversation_id=a.conversation_id AND p.id<a.id)
+              WHERE a.role='assistant' AND u.role='user' AND length(u.content)<=12000 AND length(a.content)<=24000
+              ORDER BY a.id""")
+    for row in rows:
+        index_pair(con,*row)
+
+
+_ARCHIVE = re.compile(r"^(?:(?:найди|поищи|посмотри|вспомни) (?:в (?:старых |прошлых )?(?:чатах|диалогах)|в (?:нашей )?(?:переписке|истории))"
+                      r"(?: (?:про|о|об|где))?|(?:вспомни[, ]+)?что (?:мы )?(?:раньше )?(?:говорили|обсуждали) "
+                      r"(?:про|о|об)|(?:вспомни|найди) (?:наш )?(?:разговор|диалог) (?:про|о|об))[:, ]+(.+)$")
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def parse_archive(text):
+    s=" ".join(text.strip().casefold().replace("ё","е").split()).rstrip(".?!")
+    match=_ARCHIVE.fullmatch(s)
+    return match[1] if match else None
+
+
+def date_filter(query):
+    """Optional exact calendar day in the local search field (UTC if no offset)."""
+    first,_,rest=query.strip().partition(" ")
+    if not _DATE.fullmatch(first): return None,query
+    try: day=datetime.strptime(first,"%Y-%m-%d").date()
+    except ValueError: return False,""
+    return day,rest.strip()
+
+
+def mark_index_pending(con,uid,aid):
+    """Call only for a transient indexing failure, not a deliberately excluded source."""
+    con.execute("INSERT OR IGNORE INTO history_index_repairs(answer_id,user_id) VALUES(?,?)",(aid,uid))
+
+
+def repair_pending(con):
+    """A bounded maintenance pass; do not read unrelated conversations."""
+    jobs=con.execute("""SELECT a.conversation_id,u.id,a.id,u.content,a.content FROM history_index_repairs j
+             JOIN messages a ON a.id=j.answer_id JOIN messages u ON u.id=j.user_id
+             WHERE a.role='assistant' AND u.role='user' AND u.conversation_id=a.conversation_id
+             ORDER BY j.answer_id LIMIT 16""").fetchall()
+    for row in jobs:
+        index_pair(con,*row)
+        con.execute("DELETE FROM history_index_repairs WHERE answer_id=?", (row[2],))

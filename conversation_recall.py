@@ -12,37 +12,13 @@ import unicodedata
 
 from cloudru import ChatError
 from memory import _ID, _SELECT as NOTES, _entry, _terms
+from local_retrieval import _private, words_for, aggregate, term_key, fiction_text, parse_archive, date_filter
 
 
 def _now():
     return datetime.now(timezone.utc)
 
 
-def _private(text, secret):
-    # This is intentionally a coarse exclusion, not a general PII detector.
-    # Known secrets/obvious credential or sensitive material are never suggested.
-    return (not isinstance(text, str) or (secret and secret in text) or
-            any(unicodedata.category(c) in {"Cf","Cs"} or (ord(c) < 32 and c not in "\r\n\t") for c in text) or
-            _PRIVATE.search(unicodedata.normalize("NFKC", text)))
-
-
-_PRIVATE = re.compile(
-    r'''\b(?:api[\s_-]*key|key[\s_-]*secret|bearer|password|token|secret|iban|cvv|authorization)\b|'''
-    r'''\b(?:парол|ключ(?:и|а|ей)?\s+(?:api|доступа)|токен|пин[ -]?код|паспорт|снилс|'''
-    r'''диагноз|болезн|беремен|инвалид|психиатр|медкарт|онколог|сексуальн|интим|зарплат|'''
-    r'''вероисповед|политическ|номер\s+карт|банковск\w*\s+карт|адрес\s+(?:дома|проживания))|'''
-    r'''(?:\+?\d[ ()\-]*){10,}|[\w.%+\-]+@[\w.\-]+\.[a-z]{2,}|https?://\S*[?@]|'''
-    r'''\b(?:sk[-_]|gh[pousr]_)[a-zA-Z0-9_\-]{8,}|\b[a-zA-Z0-9_\-]{28,}\b''', re.I)
-
-_GENERIC = set(_terms("""
-я ты мы меня мое моя мои мне тебя твой твоя свои наш наши какая какой какие какой-то чем что
-это сам сама его него выше тут здесь было быть есть буду будем давай может можно нужно хочу
-привет здравствуй спасибо пожалуйста напомни подскажи расскажи посмотри вспомни помнишь
-найди знаешь покажи скажи объясни записано известно обсудим обсудили говорили говорим
-пользователь пользователю пользователя сообщил событии предпочтении отзыв конкретный ответ
-память памяти факт урок помню вчера сегодня сейчас раньше разговор диалог говорили остановились
-про про это там только просто предпочитаю предпочитаешь нравится нравятся люблю очень ли
-"""))
 _YESTERDAY = (
     r"(?:о чем|про что|что) (?:мы )?(?:вчера (?:с тобой )?(?:говорили|обсуждали|обсудили)|"
     r"(?:говорили|обсуждали|обсудили) вчера)|"
@@ -63,6 +39,8 @@ def _cue(text):
         return "shared" if "выражения" in s else "jokes"
     if re.fullmatch(r"(?:вспомни )?(?:какие (?:у нас )?)?(?:наши (?:особые |общие )?|особые |общие )выражения", s):
         return "expressions"
+    if re.fullmatch(r"(?:наша история сцен|история наших сцен|(?:вспомни )?наши сцены|что было в наших сценах)",s):
+        return "scenes"
     if re.fullmatch(_OPEN, s):
         return "open"
     if re.fullmatch(_YESTERDAY, s):
@@ -89,7 +67,7 @@ def _time(stamp):
         return None
 
 
-def _render(row, cid, secret):
+def _render(row, cid, secret, fiction=False):
     if not row:
         return None
     scid, uid, aid, title, user, answer, us, ans = row
@@ -98,7 +76,8 @@ def _render(row, cid, secret):
     if any(_private(s,secret) for s in (title,user,answer)) or not _time(us) or not _time(ans):
         return None
     time_label = _time(ans).strftime("%Y-%m-%d %H:%M UTC")
-    text = (f"Фрагмент прошлого диалога «{title}» · {time_label}\n"
+    label = "Цитата вымышленной сцены" if fiction or fiction_text(user) or fiction_text(answer) else "Фрагмент прошлого диалога"
+    text = (f"{label} «{title}» · {time_label}\n"
             f"Пользователь: {user}\nТэнмиюка: {answer}")
     # Bind source, destination, timestamps, both raw contents and their exact display.
     wire = json.dumps([*row,cid,text],ensure_ascii=True,separators=(",",":"))
@@ -106,41 +85,22 @@ def _render(row, cid, secret):
             "digest":hashlib.sha256(wire.encode("ascii")).hexdigest(), "text":text}
 
 
-# Small explicit morphology groups for advice outcomes. This expands
-# known query terms only; repeated variants count as a SINGLE match, so an
-# unrelated restart of a different application is not mistaken for a lesson.
-_ACTION_GROUPS = tuple(set(_terms(forms)) for forms in (
-    "перезапуск перезапуска перезапустить перезапусти перезапустил перезапустила перезапустили",
-    "открытие открывать открыть открой открыл открыла открыли",
-    "проверка проверить проверь проверил проверила проверили",
-    "обновление обновить обнови обновил обновила обновили",
-    "сокращение сократить сократи сократил сократила сократили",
-))
-_ACTION_BY_TERM = {word:index for index,group in enumerate(_ACTION_GROUPS) for word in group}
-
-
 def _notes(con, text, secret):
-    terms = [w for w in _terms(text) if w not in _GENERIC and len(w)>=3][:16]
-    groups = {}
-    for term in terms:
-        action = _ACTION_BY_TERM.get(term)
-        key = ("action",action) if action is not None else ("word",term)
-        groups[key] = _ACTION_GROUPS[action] if action is not None else {term}
-    if not groups or (len(groups)==1 and next(iter(groups))[0]=="action"):
-        return []
-    wanted = [(word,ordinal) for ordinal,words in enumerate(groups.values()) for word in sorted(words)]
-    slots = ",".join("(?,?)" for _ in wanted)
-    threshold = 1 if len(groups) == 1 else max(2, (len(groups)+1)//2)
-    rows = con.execute(f"WITH wanted(word,term_no) AS (VALUES {slots}) "+NOTES + """ JOIN memory_words w ON w.note_id=n.id
-        JOIN wanted k ON k.word=w.word WHERE NOT EXISTS (
-          SELECT 1 FROM experience_candidates e WHERE e.memory_id=n.id
-          AND (e.closed=1 OR e.superseded=1) AND e.note_version=n.version
-        ) GROUP BY n.id HAVING count(DISTINCT k.term_no)>=?
-        ORDER BY count(DISTINCT k.term_no) DESC,n.updated_utc DESC,n.id LIMIT 24""",
-        (*[item for pair in wanted for item in pair],threshold))
+    wanted,threshold=words_for(text)
+    if not wanted: return []
+    slots=",".join("(?,?,?)" for _ in wanted)
+    rows=con.execute(f"WITH wanted(word,ord,literal) AS (VALUES {slots}) "+NOTES+"""
+        JOIN memory_words w ON w.note_id=n.id JOIN wanted k ON k.word=w.word
+        WHERE NOT EXISTS (SELECT 1 FROM experience_candidates e WHERE e.memory_id=n.id
+          AND (e.closed=1 OR e.superseded=1) AND e.note_version=n.version)
+        GROUP BY n.id HAVING count(DISTINCT k.ord)>=?
+        ORDER BY count(DISTINCT k.ord) DESC,count(DISTINCT CASE WHEN k.literal=1 THEN k.ord END) DESC,
+        n.updated_utc DESC,n.id LIMIT 24""", (*[v for record in wanted for v in record],threshold))
     found = []
     for row in rows:
         item = _entry(row)
+        if fiction_text(item["text"]) and not wants_fiction(text):
+            continue
         if not _private(item["text"],secret) and not _private(item["sourceTitle"] or "",secret):
             found.append(item)
             if len(found)==3:
@@ -155,13 +115,15 @@ def _reviewed_notes(con, cue, secret):
     # qualifies. A similarly titled manual note is not a shared joke.
     filters = {"open": "(e.kind='promise' OR e.detail='topic')",
                "jokes": "e.detail='joke'", "expressions": "e.detail='expression'",
-               "shared": "e.detail IN ('expression','joke')"}
+               "shared": "e.detail IN ('expression','joke')",
+               "scenes":"(e.kind='event' AND (e.detail='scene' OR n.text LIKE 'Вымышленное событие (только внутри сцены): %'))"}
     selected = filters[cue]
-    rows = con.execute(NOTES + f""" WHERE EXISTS (
-        SELECT 1 FROM experience_candidates e WHERE e.memory_id=n.id
-          AND e.status='accepted' AND {selected}
+    order="m.created_utc DESC,m.id DESC" if cue=="scenes" else "n.updated_utc DESC,n.id"
+    rows = con.execute(NOTES + f""" JOIN experience_candidates e ON e.memory_id=n.id
+        JOIN messages m ON m.id=e.message_id
+        WHERE e.status='accepted' AND {selected}
           AND e.closed=0 AND e.superseded=0 AND e.note_version=n.version AND e.cid=n.source_id AND e.text=n.text
-        ) ORDER BY n.updated_utc DESC,n.id LIMIT 24""")
+        ORDER BY {order} LIMIT 24""")
     found = []
     for row in rows:
         item = _entry(row)
@@ -169,7 +131,95 @@ def _reviewed_notes(con, cue, secret):
             found.append(item)
             if len(found)==3:
                 break
-    return found
+    return list(reversed(found)) if cue=="scenes" else found
+
+
+def wants_fiction(query):
+    return bool(re.search(r"\b(?:сцен[ауеы]|сюжет\w*|вымышлен\w*|персонаж\w*)\b",query,re.I))
+
+
+def _fiction_index(con,aid):
+    flag=con.execute("SELECT fiction FROM history_pair_index WHERE answer_id=?",(aid,)).fetchone()
+    return bool(flag and flag[0])
+
+
+def _excerpt(text,wanted,width=300):
+    if len(text)<=width: return text
+    # Prefer a matching term as the centre; every displayed character inside
+    # the ellipses is literal and from this message, never generated.
+    anchor=0
+    for m in re.finditer(r"[^\W_]+",text):
+        if wanted.intersection(_terms(m[0])):
+            anchor=m.start(); break
+    start=max(0,min(anchor-width//3,len(text)-width))
+    return ("…" if start else "")+text[start:start+width]+("…" if start+width<len(text) else "")
+
+
+def _local_turn(row,fictional,secret,words):
+    if not row: return None
+    scid,uid,aid,title,user,answer,us,ans=row
+    if (not user or not answer or not title or len(title)>128 or len(user)>12000 or len(answer)>24000 or
+            not _time(us) or not _time(ans) or any(_private(x,secret) for x in (title,user,answer))):
+        return None
+    clipped = len(user)>300 or len(answer)>300
+    label="Вымышленная сцена" if fictional else "Цитата из переписки"
+    if clipped: label+=" (сокращено)"
+    return {"conversationId":scid,"userId":uid,"assistantId":aid,"excerpt":clipped,
+            "text":f"{label} «{title}» · {_time(ans):%Y-%m-%d %H:%M UTC}\n"
+                   f"Пользователь: {_excerpt(user,words)}\nТэнмиюка: {_excerpt(answer,words)}"}
+
+
+def _find_pairs(con,query,cid,zone,secret,local):
+    day,subject=date_filter(query)
+    if day is False:
+        return [],False
+    wanted,threshold=words_for(subject)
+    if not wanted and (not day or subject.strip()):
+        return [],False
+    args=[]
+    if wanted:
+        slots=",".join("(?,?,?)" for _ in wanted)
+        pre=f"WITH wanted(term,ord,literal) AS (VALUES {slots}) "
+        args.extend(v for term,ord_,lit in wanted for v in (term_key(term),ord_,lit))
+        sql=("SELECT h.answer_id,h.fiction,"+aggregate()+" FROM wanted k "
+             "JOIN history_term_index t ON t.term=k.term JOIN history_pair_index h ON h.answer_id=t.answer_id ")
+    else:
+        pre=""
+        sql="SELECT h.answer_id,h.fiction,0 AS hits,0 AS direct FROM history_pair_index h "
+    sql+="JOIN messages a ON a.id=h.answer_id WHERE 1=1 "
+    if not local and cid:
+        sql+=" AND h.cid<>? "
+        args.append(cid)
+    if day:
+        try:
+            start=datetime.combine(day,datetime.min.time(),tzinfo=zone).astimezone(timezone.utc)
+            end=start+timedelta(days=1)
+        except OverflowError:
+            return [],False
+        sql+=" AND a.created_utc>=? AND a.created_utc<? "
+        args.extend([start.isoformat(timespec="milliseconds"),end.isoformat(timespec="milliseconds")])
+    if not local:
+        # Undifferentiated archive lookups never proactively attach roleplay to real life.
+        sql+=" AND h.fiction=? AND h.previewable=1 "
+        args.append(int(wants_fiction(subject)))
+    if wanted:
+        sql+=" GROUP BY h.answer_id HAVING hits>=? "
+        args.append(threshold)
+    # Search all matching *postings*, never every raw chat. Re-read bounded candidates
+    # only; cap the number of unindexed/excluded/sensitive documents inspected.
+    keys=con.execute(pre+sql+" ORDER BY hits DESC,direct DESC,a.created_utc DESC,h.answer_id DESC LIMIT 48",args)
+    result=[]
+    maximum=10 if local else 1
+    for aid,fictional,hits,direct in keys:
+        row=con.execute(_PAIR+" AND a.id=?",(aid,)).fetchone()
+        turn=(_local_turn(row,fictional,secret,{w for w,_,_ in wanted}) if local else _render(row,cid,secret,fictional))
+        if not turn: continue
+        if len(result)==maximum: return result,True
+        turn["localDate"]=_time(row[-1]).astimezone(zone).date().isoformat()
+        turn["matchType"]="date" if not wanted else ("lexical" if direct==hits else "related")
+        turn["sourceType"]="scene" if fictional else "conversation"
+        result.append(turn)
+    return result,False
 
 
 def _cid(cid):
@@ -197,8 +247,12 @@ class Recall:
         zone = timezone(timedelta(minutes=offsetMinutes))
         with self.db._connect() as con:
             con.execute("BEGIN")
-            if cue in ("open","shared","jokes","expressions"):
+            if cue in ("open","shared","jokes","expressions","scenes"):
                 result["memories"] = _reviewed_notes(con,cue,secret)
+                return result
+            archive = parse_archive(text)
+            if archive:
+                result["turns"],_ = _find_pairs(con,archive,cid,zone,secret,False)
                 return result
             if not cue:
                 result["memories"] = _notes(con,text,secret)
@@ -217,11 +271,19 @@ class Recall:
                 sql += " AND julianday(a.created_utc)<=julianday(?)"
                 args.append(_now().isoformat())
             row = con.execute(sql + " ORDER BY julianday(a.created_utc) DESC, a.id DESC LIMIT 1",args).fetchone()
-            match = _render(row,cid,secret)
+            match = _render(row,cid,secret,_fiction_index(con,row[2]) if row else False)
             if match:
                 match["localDate"] = _time(row[-1]).astimezone(zone).date().isoformat()
                 result["turns"].append(match)
         return result
+
+    def search_history(self,query,secret=None):
+        if not isinstance(query,str) or len(query)>400: raise ChatError("Запрос истории слишком длинный.")
+        if not query.strip() or _private(query,secret): return {"turns":[],"more":False}
+        with self.db._connect() as con:
+            con.execute("BEGIN")
+            turns,more=_find_pairs(con,query.strip(),"",timezone.utc,secret,True)
+        return {"turns":turns,"more":more}
 
     def context(self, refs, cid="", confirmed=False, secret=None):
         _cid(cid)
@@ -240,8 +302,9 @@ class Recall:
                 or not isinstance(digest,str) or not re.fullmatch("[0-9a-f]{64}",digest)):
             raise ChatError("Некорректная ссылка на отрывок.")
         with self.db._connect() as con:
+            con.execute("BEGIN")
             row = con.execute(_PAIR+" AND a.conversation_id=? AND u.id=? AND a.id=?", (scid,uid,aid)).fetchone()
-        current = _render(row,cid,secret)
+            current = _render(row,cid,secret,_fiction_index(con,aid) if row else False)
         if not current or not hmac.compare_digest(current["digest"],digest):
             raise ChatError(_REPAIR,409)
         return current["text"]

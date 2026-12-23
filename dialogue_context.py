@@ -24,6 +24,9 @@ _HINTS = {
     "brief": "Для этой реплики попросили краткость: дай суть без вступления.",
     "detail": "Для этой реплики попросили подробности: приведи обоснование или пример.",
     "light": "Короткую разговорную реплику можно поддержать одной-двумя фразами, если смысл не требует большего.",
+    "referent": "Ближайшая реплика содержит одно явно предложенное действие. Можно отослать к нему, не приписывая скрытых желаний и не принимая намёк за разрешение действовать.",
+    "subtext": "Явной единственной отсылки не видно. Не додумывай конец фразы, чувства или согласие; если без этого нельзя ответить, коротко уточни.",
+    "fresh_scene": "В двух последних ответах сцены уже повторился жест или оборот. Не ищи ему синоним: продвинь разговор репликой, паузой или новой относящейся к делу деталью.",
     "variety": "Недавние ответы начинались одинаково. Начни с самой детали, не повторяй заход или привычное обращение.",
     "pause": "Похоже на просьбу остановиться: не продолжай предыдущую сцену или совет по инерции.",
     "morning": "На это приветствие подойдёт короткое утреннее приветствие.",
@@ -276,6 +279,84 @@ def scene_intent(text, history=()):
     return ""
 
 
+# Restrict deictic hints to nudges, not substantive author text or instructions
+# to choose/buy/click. A reference is never proof of agreement or permission.
+_DEICTIC = re.compile(r"(?:да[, ]+)?(?:вот именно это|вот про это|я (?:именно )?про это|это я и имел[аи]? в виду|"
+                     r"про то самое|ну ты понимаешь[, ]+о чем я|ты поняла намек|ты понимаешь[, ]+о чем я|"
+                     r"я хотел[аи]? сказать|ты же понимаешь)")
+_POINTS_TO_SOMETHING = re.compile(r"\b(?:это|то самое)\b")
+_SINGLE_OFFER = re.compile(r"(?:предлагаю |можно попробовать |я бы (?:выбрала|предложила) |один вариант[: —]+)"
+                           r"([^:;,.!?\n]{3,110})[.!]?")
+_VAGUE_OFFER = re.compile(r"(?:сделать |выбрать |попробовать |взять )?(?:это|то|так|все|его|ее|другое|тот вариант|что-нибудь|что-то)")
+_MULTIPLE = re.compile(r"\b(?:и|или|либо|но|если|потом|затем|еще|еще один|а также|а может)\b|[()/;\n]|\d[.)]")
+_MARKED_GESTURE = re.compile(r"(?<!\*)\*([^*\n]{2,100})\*(?!\*)")
+_GESTURE_KINDS = (
+    re.compile(r"(?:я )?(?:(?:слегка|едва|мягко|тихо|чуть|лукаво) )?(?:улыбаюсь|усмехаюсь)\b"),
+    re.compile(r"(?:я )?(?:наклоняю голову|склоняю голову|чуть наклоняю голову)\b"),
+    re.compile(r"(?:я )?(?:протягиваю|подаю) (?:тебе )?(?:руку|ладонь)\b"),
+    re.compile(r"(?:я )?(?:приподнимаю бровь|вскидываю бровь)\b"),
+)
+
+
+def _reference(pairs):
+    if not pairs:
+        return "subtext"
+    user, reply = pairs[0]
+    if not _plain(user) or not isinstance(reply, str) or len(reply) > 160 or _LITERALS.search(reply):
+        return "subtext"
+    # Fail closed on lists, questions, multiple suggestions and compound clauses.
+    answer = reply.casefold().replace("ё", "е").strip()
+    offer = _SINGLE_OFFER.fullmatch(answer)
+    if _MULTIPLE.search(answer) or not offer or _VAGUE_OFFER.fullmatch(offer[1]):
+        return "subtext"
+    return "referent"
+
+
+def _stage_pattern(reply):
+    if not isinstance(reply, str) or len(reply) > 2500 or _LITERALS.search(reply):
+        return set(), ""
+    acts = set()
+    for part in _MARKED_GESTURE.findall(reply):
+        stage = part.casefold().strip().replace("ё", "е")
+        if not re.search(r"\bне\b", stage):
+            acts.update(i for i, pattern in enumerate(_GESTURE_KINDS) if pattern.match(stage))
+    spoken = _MARKED_GESTURE.sub("", reply).strip().lower()
+    sentences = re.findall(r"[^;.!?\n]+", spoken)
+    words = re.findall(r"[^\W\d_]+", sentences[-1].casefold()) if sentences else []
+    # Exact repeated closing phrase only (unlike the existing opener detector).
+    return acts, " ".join(words) if 4 <= len(words) <= 14 else ""
+
+
+def _repeated_scene(pairs):
+    if len(pairs) < 2:
+        return False
+    # Don't count examples, mock quotations or pre-scene replies in another mode.
+    for i, (user, _) in enumerate(pairs[:2]):
+        older = []
+        for u, a in reversed(pairs[i+1:]):
+            older.extend(({"role": "user", "content": u}, {"role": "assistant", "content": a}))
+        if scene_intent(user, older) not in {"start", "continue"}:
+            return False
+    first, end1 = _stage_pattern(pairs[0][1])
+    second, end2 = _stage_pattern(pairs[1][1])
+    return bool(first.intersection(second) or (end1 and end1 == end2))
+
+
+def _prior_delivery(pairs):
+    # Only carry an explicit correction across unambiguous short continuations.
+    for user, reply in pairs:
+        prior, answer = _plain(user), _plain(reply)
+        if not prior or not answer or _MULTIPLE.search(answer):
+            return ""
+        if _FOLLOW.fullmatch(prior):
+            continue
+        for pattern, key in _STYLE_CUES:
+            if pattern.fullmatch(prior):
+                return key
+        return ""
+    return ""
+
+
 def context_hint(text, history=(), *, daypart=None, resumed=False):
     """Fixed optional delivery hints for this reply, never memories or user-supplied text."""
     t = _plain(text)
@@ -317,6 +398,14 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
     elif not mode and _FEELINGS.fullmatch(t):
         mode = "feelings"
     hints = [value for value in (mode, length) if value]
+    if _DEICTIC.fullmatch(t):
+        hints.append(_reference(pairs) if not resumed and _POINTS_TO_SOMETHING.search(t) else "subtext")
+    if mode == "scene" and _repeated_scene(pairs):
+        hints.append("fresh_scene")
+    if follow and not resumed and mode not in {"unclear", "pause", "boundary", "rest", "bye"}:
+        delivery = _prior_delivery(pairs)
+        if delivery and delivery not in hints:
+            hints.append(delivery)
     if resumed is True and follow and mode not in {"", "unclear", "pause"}:
         hints.append("resume")
     if greeting:

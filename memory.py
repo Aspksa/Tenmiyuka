@@ -83,14 +83,22 @@ class Memory:
             if not query:
                 rows = con.execute(_SELECT + " ORDER BY n.updated_utc DESC,n.id LIMIT ?", (_MAX_RESULTS + 1,)).fetchall()
             else:
-                words = _terms(query)[:32]
-                if not words:
+                from local_retrieval import words_for
+                wanted,_ = words_for(query)
+                # This is manual search, not proactive recall: retain literal
+                # generic tags (e.g. «урок», «ответ») alongside concept expansion.
+                included={w for w,_,_ in wanted}
+                ordinal=max((i for _,i,_ in wanted),default=-1)+1
+                wanted += [(w,ordinal+i,1) for i,w in enumerate(_terms(query)[:32]) if w not in included]
+                if not wanted:
                     return {"entries": [], "more": False}
-                slots = ",".join("?" for _ in words)
-                rows = con.execute(_SELECT + f""" JOIN memory_words w ON w.note_id=n.id
-                                      WHERE w.word IN ({slots}) GROUP BY n.id
-                                      ORDER BY COUNT(*) DESC,n.updated_utc DESC,n.id LIMIT ?""",
-                                   (*words, _MAX_RESULTS + 1)).fetchall()
+                slots = ",".join("(?,?,?)" for _ in wanted)
+                rows = con.execute(f"WITH wanted(word,ord,literal) AS (VALUES {slots}) "+_SELECT+"""
+                                      JOIN memory_words w ON w.note_id=n.id JOIN wanted k ON k.word=w.word
+                                      GROUP BY n.id ORDER BY count(DISTINCT k.ord) DESC,
+                                      count(DISTINCT CASE WHEN k.literal=1 THEN k.ord END) DESC,
+                                      n.updated_utc DESC,n.id LIMIT ?""",
+                                   (*[v for item in wanted for v in item],_MAX_RESULTS+1)).fetchall()
         return {"entries": [_entry(r) for r in rows[:_MAX_RESULTS]], "more": len(rows) > _MAX_RESULTS}
 
     def save(self, body, *, secret=None):

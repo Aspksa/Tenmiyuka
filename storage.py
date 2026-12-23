@@ -11,6 +11,7 @@ from uuid import uuid4
 from memory import MEMORY_MIGRATION
 from chat_drafts import DRAFT_MIGRATION
 from experience import EXPERIENCE_MIGRATION, GROWTH_MIGRATION, record_turn
+from local_retrieval import RETRIEVAL_MIGRATION, index_existing, index_pair, mark_index_pending, repair_pending
 
 APP_ID = 0x544D594B  # TMYK
 MIGRATIONS = (
@@ -59,6 +60,7 @@ MIGRATIONS = (
     DRAFT_MIGRATION,
     EXPERIENCE_MIGRATION,
     GROWTH_MIGRATION,
+    RETRIEVAL_MIGRATION,
 )
 VERSION = len(MIGRATIONS)
 
@@ -114,6 +116,9 @@ class Database:
         db.execute("SELECT word,note_id FROM memory_words LIMIT 0")
         db.execute("SELECT slot,cid,rev,text,request_id,sent_text,updated_utc FROM chat_drafts LIMIT 0")
         db.execute("SELECT id,cid,message_id,prior_id,kind,text,quote,prior_quote,status,memory_id,dedup,detail,closed,note_version,target_id,target_version,superseded FROM experience_candidates LIMIT 0")
+        db.execute("SELECT answer_id,user_id,cid,fiction,previewable FROM history_pair_index LIMIT 0")
+        db.execute("SELECT term,answer_id FROM history_term_index LIMIT 0")
+        db.execute("SELECT answer_id,user_id FROM history_index_repairs LIMIT 0")
         row = db.execute("SELECT launches,created_utc,last_launch_utc FROM app_state WHERE id=1").fetchone()
         if row is None:
             raise StorageError("Missing application state.")
@@ -135,10 +140,20 @@ class Database:
                 for index in range(version, VERSION):
                     for statement in MIGRATIONS[index]:
                         db.execute(statement)
+                    if MIGRATIONS[index] is RETRIEVAL_MIGRATION:
+                        index_existing(db)
                     db.execute(f"PRAGMA user_version={index + 1}")
                 if not existing:
                     db.execute(f"PRAGMA application_id={APP_ID}")
                 self._state(db)
+                db.execute("SAVEPOINT repair_history_index")
+                try:
+                    repair_pending(db)
+                except (ValueError, TypeError, sqlite3.Error) as exc:
+                    db.execute("ROLLBACK TO repair_history_index")
+                    print("Local history repair deferred: " + type(exc).__name__, file=sys.stderr)
+                finally:
+                    db.execute("RELEASE repair_history_index")
                 if version < VERSION:
                     self._check(db)
                 db.commit()
@@ -213,13 +228,13 @@ class Database:
             return [{"id": cid, "title": title} for cid, title in db.execute(
                 "SELECT id,title FROM conversations ORDER BY updated_utc DESC,rowid DESC")]
 
-    def messages(self, cid, limit=None):
+    def messages(self, cid, limit=None, *, include_ids=False):
         with self._connect() as db:
             if not db.execute("SELECT 1 FROM conversations WHERE id=?", (cid,)).fetchone():
                 raise KeyError("Unknown conversation")
-            rows = db.execute("""SELECT role,content,model FROM messages WHERE conversation_id=?
+            rows = db.execute("""SELECT role,content,model,id FROM messages WHERE conversation_id=?
                                ORDER BY id DESC LIMIT ?""", (cid, limit or -1)).fetchall()
-            return [{"role": role, "content": content, "model": model} for role,content,model in reversed(rows)]
+            return [dict({"role": role, "content": content, "model": model}, **({"messageId": mid} if include_ids else {})) for role,content,model,mid in reversed(rows)]
 
     def last_message_time(self, cid):
         """One local timestamp for already-selected conversation continuity."""
@@ -271,6 +286,19 @@ class Database:
                 print("Local experience not recorded: " + type(exc).__name__, file=sys.stderr)
             finally:
                 db.execute("RELEASE experience_turn")
+            # Indexing is local and derived: failure cannot erase a model response.
+            db.execute("SAVEPOINT history_index_turn")
+            try:
+                index_pair(db, cid, user_id, answer_id, text, answer, secret=secret)
+            except (ValueError, TypeError, sqlite3.Error) as exc:
+                db.execute("ROLLBACK TO history_index_turn")
+                try:
+                    mark_index_pending(db, user_id, answer_id)
+                except sqlite3.Error as repair_error:
+                    print("Local history repair not queued: " + type(repair_error).__name__, file=sys.stderr)
+                print("Local history not indexed: " + type(exc).__name__, file=sys.stderr)
+            finally:
+                db.execute("RELEASE history_index_turn")
             if request_id is not None:
                 if db.execute("""UPDATE chat_requests SET status='complete', answer_id=?
                     WHERE request_id=? AND owner=? AND status='pending'""",

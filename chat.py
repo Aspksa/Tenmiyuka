@@ -19,7 +19,7 @@ from scene_continuity import scene_hint
 from experience import Experience
 from conversation_recall import Recall
 
-FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "web/index.html",
+FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py", "web/index.html",
          "web/chat.js", "web/style.css", "Tenmiyuka.bat", "bootstrap/launch.ps1",
          "bootstrap/rescue.ps1", "bootstrap/runtime.ps1", "bootstrap/guard.ps1",
          "bootstrap/deps.py", "tools/build_recovery.py", "package.json", "package-lock.json",
@@ -154,7 +154,7 @@ class Chat:
                     "safe": self.safe, "offline": self.offline,
                     "chats": self.db.conversations(), "files": [p for p in FILES if (self.root / p).is_file()]}
         if route == "history":
-            return {"messages": self.db.messages(cid)}
+            return {"messages": self.db.messages(cid, include_ids=body.get("includeIds") is True)}
         if route == "request-status":
             return self.request_status(self.request_id(body))
         if route in ("draft-get", "draft-save"):
@@ -175,13 +175,15 @@ class Chat:
                 except (ChatError, OSError):
                     pass
             return self.experience.handle(route, body, read_only=self.safe, secret=secret)
-        if route == "recall-preview":
+        if route in ("recall-preview", "history-search"):
             secret = None
             if self.keys.mode() != "none":
                 try:
                     secret = self.keys.get()
                 except (ChatError, OSError):
                     pass
+            if route == "history-search":
+                return self.recall.search_history(body.get("query", ""), secret=secret)
             return self.recall.preview(body.get("text", ""), cid, body.get("offsetMinutes", 0), secret)
         rid = fingerprint = None
         if route == "send" and "requestId" in body:

@@ -282,7 +282,10 @@ async function setThread(id, messages = [], local = null) {
   $('title').textContent = state.chats.find(row => row.id === id)?.title || 'Новый диалог';
   $('messages').replaceChildren();
   $('welcome').hidden = messages.length > 0;
-  for (const row of messages) message(row.role, row.content, row.model);
+  for (const row of messages) {
+    const item=message(row.role, row.content, row.model);
+    if (Number.isSafeInteger(row.messageId)) item.dataset.messageId=String(row.messageId);
+  }
   $('text').value = draft.text;
   $('text').rows = Math.min(7,Math.max(2,draft.text.split('\n').length));
   for (const box of $('choices').querySelectorAll('input')) box.checked = false;
@@ -292,11 +295,16 @@ async function setThread(id, messages = [], local = null) {
   controls();
   window.dispatchEvent(new CustomEvent('tenmiyuka:thread',{detail:{id}}));
 }
-async function openThread(id) {
+async function openThread(id, anchor = null) {
   await flushDraft();
-  const messages = id ? (await request('history',{id})).messages : [];
+  const messages = id ? (await request('history',anchor===null?{id}:{id,includeIds:true})).messages : [];
+  if(anchor!==null && !messages.some(row=>row.messageId===anchor)) throw Error('Фрагмент больше недоступен.');
   await setThread(id,messages);
   if (draft.requestId) await checkResult();
+  if(anchor!==null && current===id) {
+    const target=[...$('messages').children].find(row=>row.dataset.messageId===String(anchor));
+    if(target) { target.tabIndex=-1;target.focus({preventScroll:true});target.scrollIntoView({block:'start'}); }
+  }
 }
 async function applyResult(result) {
   // Save the old slot first. If another tab changed it, never overwrite its
@@ -371,9 +379,40 @@ function historyList() {
     list.append(row);
   }
 }
+let historySearchTicket=0, historySearchTimer=0;
+function historySearchState(value='') { $('historySearchStatus').textContent=value; }
+function queueHistorySearch(){
+  const ticket=++historySearchTicket;
+  clearTimeout(historySearchTimer);
+  const query=$('historySearch').value.trim();
+  if(!query){historySearchState();historyList();return;}
+  $('threads').replaceChildren();historySearchState('Ищу на этом компьютере…');
+  historySearchTimer=setTimeout(async()=>{
+    const valid=()=>ticket===historySearchTicket && $('history').open && $('historySearch').value.trim()===query;
+    try{
+      const data=await request('history-search',{query});
+      if(!valid())return;
+      if(!Array.isArray(data.turns) || data.turns.length>10)throw Error('Некорректный результат поиска.');
+      const nodes=data.turns.map(turn=>{
+        if(typeof turn.text!=='string' || typeof turn.conversationId!=='string' || !Number.isSafeInteger(turn.userId))throw Error('Некорректная ссылка на сообщение.');
+        const result=document.createElement('button');result.type='button';result.className='historyMatch';
+        // Text content only: historical user/model content is never interpreted as HTML.
+        const quote=document.createElement('span');quote.textContent=turn.text;result.append(quote);
+        if(['related','concept'].includes(turn.matchType))result.title='Приблизительное тематическое совпадение';
+        else if(['lexical','exact'].includes(turn.matchType))result.title='Совпадение по словам';
+        result.onclick=()=>{ $('history').close();run(()=>openThread(turn.conversationId,turn.userId)); };
+        return result;
+      });
+      $('threads').replaceChildren(...nodes);
+      historySearchState(nodes.length ? 'Найдено: '+nodes.length+(data.more?' (уточните запрос для остальных)':'')+' · нажмите на фрагмент для перехода.' : 'Совпадений нет. Попробуйте уточнить тему.');
+    } catch(err){ if(valid()){ $('threads').replaceChildren();historySearchState(err.message || 'Поиск недоступен.'); } }
+  },240);
+}
+$('historySearch').oninput=queueHistorySearch;
+$('history').addEventListener('close',()=>{++historySearchTicket;clearTimeout(historySearchTimer);$('threads').replaceChildren();});
 $('historyButton').onclick = () => run(async () => {
   state.chats = (await request('state')).chats;
-  historyList();
+  $('historySearch').value='';historySearchState();historyList();
   $('history').showModal();
 });
 $('closeHistory').onclick = () => $('history').close();

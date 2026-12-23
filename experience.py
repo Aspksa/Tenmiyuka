@@ -56,12 +56,12 @@ GROWTH_MIGRATION = (
 _POSITIVE = re.compile(r"(?:да[,!]? )?(?:(?:это|так|все|твой совет) )?(?:сработало|сработал|помогло|помог)"
                        r"(?:[,!]? спасибо)?")
 _DELAYED = re.compile(
-    r"(?:(?:вчера|сегодня) )?(?:я )?(?:попробовал[а]? )?"
+    r"(?:(?:вчера|сегодня) )?(?:я )?(?:(?:по твоему совету|последовал[а]? твоему совету[: —-]*) )?(?:попробовал[а]? )?"
     r"(?P<verb>перезапустил[а]?|перезапустить|открыл[а]?|открыть|обновил[а]?|обновить|"
     r"проверил[а]?|проверить|сократил[а]?|сократить) "
     r"(?P<object>программу|приложение|проект|браузер|журнал|настройки|список|абзац|главу)"
-    r"(?:[,.;!]? (?:и |это |и это |теперь |все )?|[ —–-]+)"
-    r"(?P<result>не помогло|не сработало|помогло|сработало|заработало|запускается)")
+    r"(?:[,.:;!]? (?:и |это |и это |теперь (?:все )?|все |но (?:все еще )?)?|[ —–-]+)"
+    r"(?P<result>не помогло|не сработало|не запускается|не работает|помогло|сработало|заработало|запускается|работает)")
 _ACTIONS = {
     "перезапус":r"(?:перезапусти(?:те)?|попробуй(?:те)? перезапустить)",
     "откр":r"(?:открой(?:те)?|попробуй(?:те)? открыть)",
@@ -82,13 +82,15 @@ _TOPIC = re.compile(r"(?:давай )?(?:вернемся (?:позже |зав�
                     r"(?:главе|проекту|книге|отчету|шрифтам|оформлению|чату|дизайну)(?: позже| завтра)?|"
                     r"(?:позже|завтра|потом) (?:обсудим|продолжим) (?:проект|главу|книгу|отчет|шрифты|оформление|чат|дизайн)|"
                     r"(?:обсудим|продолжим) (?:проект|главу|книгу|отчет|шрифты|оформление|чат|дизайн) (?:позже|завтра)|"
-                    r"оставим (?:проект|главу|книгу|отчет|шрифты|оформление|чат|дизайн) на (?:потом|завтра))")
+                    r"оставим (?:проект|главу|книгу|отчет|шрифты|оформление|чат|дизайн) на (?:потом|завтра)|"
+                    r"мы (?:пока|еще) не (?:выбрали название (?:книги|главы)|решили,? как (?:назвать книгу|закончить главу))|"
+                    r"вопрос (?:о названии книги|о концовке главы|об оформлении) (?:пока |еще )?открыт)")
 _MOMENT = re.compile(r"(?:это (?:наш |мой )?важный момент|для меня (?:это )?важно|важный момент)[:, —-]+(.+)")
 _JOKE_LABEL = re.compile(r"(?:это наша (?:общая )?шутка|наша (?:общая )?шутка)[:, —-]+(.+)")
 # Exit must be explicit; never strip an ambiguous qualifier or turn a
 # question about reality into an asserted fact.
 _EXIT_CUE = re.compile(r"^(?:вне (?:сцены|роли|игры)|в реальной жизни|в реальности|без отыгрыша)[:, —-]+")
-_PREF_CUE = re.compile(r"^(?:теперь |с этого момента |отныне )")
+_PREF_CUE = re.compile(r"^(?:(?:на будущее|с этого момента)[:, —-]+|теперь |отныне |впредь )")
 
 
 # Direct conversational feedback, not a change to the persona or permissions.
@@ -100,6 +102,10 @@ _CONVERSATION_STYLE = (
     (re.compile(r"не (?:задавай постоянно вопросы|задавай вопросы (?:постоянно|в каждом ответе)|"
                 r"заканчивай каждый ответ вопросом)"),("question-frequency","less")),
     (re.compile(r"не повторяй (?:постоянно )?одно и то же"),("repetition","less")),
+    (re.compile(r"(?:обычно |всегда )отвечай не (?:коротко|кратко),? а подробно"),("length","long")),
+    (re.compile(r"(?:обычно |всегда )отвечай не подробно,? а (?:коротко|кратко)"),("length","short")),
+    (re.compile(r"задавай (?:только )?один вопрос за раз"),("question-count","one")),
+    (re.compile(r"если (?:ты )?не согласна,? (?:спокойно )?(?:скажи|объясни)(?: мне)?,? почему"),("disagreement","explain")),
     (re.compile(r"мне нравится,? когда ты шутишь"),("humor","welcome")),
     (re.compile(r"мне не нравится,? когда ты шутишь"),("humor","avoid")),
 )
@@ -124,14 +130,21 @@ def _shared_expression(n):
     return 2 <= len(words) <= 8 and set(words) <= _EXPRESSION_WORDS
 
 
+def _preference_words(n):
+    now = _PREF_CUE.sub("",n)
+    return ("обычно "+now) if now != n and now.startswith("отвечай не ") else now
+
+
 def _pref(n):
-    n = _PREF_CUE.sub("",n)
+    n = _preference_words(n)
+    # A bare imperative to answer in a different way may concern this answer
+    # only. Contrast becomes persistent only with a full long-term marker.
     return _style(n) or _PREFERENCE.fullmatch(n)
 
 
 def _slot(n):
     """Only direct positive alternatives, not an inferred opposite of a dislike."""
-    n = _PREF_CUE.sub("", _EXIT_CUE.sub("",_norm(n),count=1))
+    n = _preference_words(_EXIT_CUE.sub("",_norm(n),count=1))
     direct = _style(n)
     if direct:
         return direct
@@ -171,6 +184,23 @@ def _joke(n):
     return bool(m and 2 <= len(m[1].split()) <= 8 and set(m[1].split()) <= _JOKE_WORDS)
 
 
+def _real_advice(con,cid,message_id):
+    # A literal instruction uttered by a fictional character isn't a real
+    # recommendation just because the user subsequently leaves the scene.
+    rows=con.execute("""SELECT role,content FROM messages WHERE conversation_id=? AND id<=?
+                        ORDER BY id DESC LIMIT 10""",(cid,message_id)).fetchall()
+    if len(rows)<2 or rows[0][0]!="assistant" or rows[1][0]!="user":
+        return False
+    prompt = _norm(rows[1][1])
+    exit_cue = _EXIT_CUE.match(prompt)
+    body = prompt[exit_cue.end():] if exit_cue else prompt
+    if _FICTION.search(body) or re.search(r"\b(?:повтори фразу|процитируй|скажи фразу|от лица)\b",body):
+        return False
+    if exit_cue:
+        return True
+    return not has_active_scene([{"role":r,"content":v} for r,v in reversed(rows)])
+
+
 def _delayed_reply(con,cid,uid,m,secret):
     # Count ALL matching advice in this thread (including ambiguous unsafe or
     # multi-action messages), but copy only one bounded, complete, safe source.
@@ -184,7 +214,10 @@ def _delayed_reply(con,cid,uid,m,secret):
     if len(matches)==1:
         pid,prior=matches[0]
         if (len(prior)<=300 and not _unsafe(prior,secret) and _plain_advice(prior)
-                and _IMPERATIVE.match(_norm(prior)) and not re.search(r"\b(?:не|если|или)\b",_norm(prior))):
+                and _IMPERATIVE.match(_norm(prior)) and not re.search(r"\b(?:не|если|или)\b",_norm(prior))
+                and _real_advice(con,cid,pid)
+                and not any(_IMPERATIVE.match(piece.strip()) for piece in
+                            re.split(r"[,;.!?]|\b(?:и|затем|потом)\b",_norm(prior))[1:])):
             return pid,prior
 
 
@@ -229,9 +262,15 @@ _EVENT = re.compile(
     r"сдал[аи]? (?:экзамен(?: по вождению)?|отчет|проект)|"
     r"гулял[аи]? с собакой|сходил[аи]? на (?:автодром|прогулку)|"
     r"(?:обновил[аи]?|запустил[аи]?|проверил[аи]?) (?:проект|программу|приложение|тесты))")
-_SCENE_EVENT = re.compile(
-    r"в нашей сцене (?:мы (?:обнялись|поцеловались|танцевали(?: на площади)?|гуляли в саду|пили чай)|"
-    r"королева (?:открыла (?:портал|тоннель)|вернулась во дворец))")
+# Only an author-declared, completed scene beat (or an explicitly ordered pair).
+# This is not a timeline of what happened to the author in the real world.
+_WE_BEAT = (r"(?:обнялись|поцеловались|танцевали(?: на площади)?|станцевали|гуляли в саду|пили чай|"
+            r"взялись за руки|зажгли фонарь|вышли на балкон|вернулись во дворец)")
+_BEAT = r"(?:мы "+_WE_BEAT+r"|королева (?:открыла (?:портал|тоннель)|вернулась во дворец))"
+_NEXT_BEAT = r",? (?:а )?(?:потом|затем) "
+_SCENE_EVENT = re.compile(r"в нашей сцене (?:"+_BEAT+r"|сначала (?:"+_BEAT+_NEXT_BEAT+_BEAT+
+                          r"|мы "+_WE_BEAT+_NEXT_BEAT+_WE_BEAT+r"))")
+
 
 _PROMISE = re.compile(
     r"(?:(?:да|хорошо|договорились|хозяин)[,.!]? )?(?:я )?(?:(?:завтра|позже|вечером|утром) )?"
@@ -311,7 +350,7 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
     # A fictional cue can be in the preceding user message even if the
     # assistant's answer was just «Хорошо». Do not promote the next in-role
     # line to a personal style preference/shared expression.
-    direct_style_or_expression = _style(_PREF_CUE.sub("",n)) or _shared_expression(n)
+    direct_style_or_expression = _style(_preference_words(n)) or _shared_expression(n)
     if not exit_cue and previous_assistant and direct_style_or_expression:
         before=con.execute("""SELECT content FROM messages WHERE conversation_id=? AND role='user'
                               AND id<? ORDER BY id DESC LIMIT 1""",(cid,previous_assistant[0])).fetchone()
@@ -335,13 +374,33 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
         if (len(tokens)<=30 and "королева" in tokens and ("я" in tokens or "тэнмиюка" in tokens)
                 and set(tokens)<=identity_words and not _GUARD.search(previous_assistant[1])):
             prior_role = False
-    if not in_scene and not exit_cue and not prior_joke and not _joke(n) and (_FICTION.search(text) or prior_role):
+    moment = _MOMENT.fullmatch(n)
+    # "Закончили сцену" can describe writing, not acting; require the explicit
+    # milestone label and an entire bounded real-event phrase, never override
+    # active role-play or fictional context from the previous turn.
+    author_moment = moment and _EVENT.fullmatch(moment[1])
+    if not in_scene and not exit_cue and not prior_joke and not _joke(n) and (
+            (_FICTION.search(text) and not author_moment) or prior_role):
         return
     candidates = []
     detail = None
     delayed = _DELAYED.fullmatch(n)
-    moment = _MOMENT.fullmatch(n)
-    if prior_joke:
+    prior_moment = None
+    if n in ("это был мой важный момент","это был наш важный момент","это был важный для меня момент") and previous_assistant:
+        # Only the preceding *user-reported real event*. A refusal, fictional
+        # event, arbitrary preceding chat or an invented assistant claim is not evidence.
+        if _norm(previous_assistant[1]) in {"поняла","понял","хорошо","здорово","поздравляю"}:
+            prior_moment=con.execute("""SELECT m.id,m.content FROM messages m JOIN experience_candidates e
+                ON e.message_id=m.id AND e.cid=m.conversation_id WHERE m.conversation_id=?
+                AND m.id=(SELECT MAX(id) FROM messages WHERE conversation_id=? AND role='user' AND id<?)
+                AND e.kind='event' AND e.detail IS NULL AND e.status!='dismissed'""",(cid,cid,user_id)).fetchone()
+            if prior_moment and not _EVENT.fullmatch(_norm(prior_moment[1])):
+                prior_moment=None
+    if prior_moment:
+        pid,prior=prior_moment
+        detail="moment"
+        candidates.append(("event",q,"Пользователь отметил свой рассказ как важный момент: "+prior,user_id,pid,prior))
+    elif prior_joke:
         pid,prior=previous_assistant
         row=con.execute("""SELECT id,content FROM messages WHERE conversation_id=? AND role='assistant'
                            AND id<? ORDER BY id DESC LIMIT 1""",(cid,user_id)).fetchone()
@@ -361,6 +420,7 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
         detail = "topic"
         candidates.append(("event", q, "Открытая тема разговора, не запланированное действие: " + q,user_id,None,None))
     elif in_scene:
+        detail = "scene"
         candidates.append(("event", q, "Вымышленное событие (только внутри сцены): " + q, user_id, None, None))
     elif _pref(n):
         candidates.append(("preference", q, "Пользователь о предпочтении: " + q, user_id, None, None))
@@ -378,7 +438,7 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
     elif (_FEEDBACK.fullmatch(n) or _POSITIVE.fullmatch(n)) and previous_assistant:
         pid, prior = previous_assistant
         if (not _unsafe(prior, secret) and len(prior) <= 300 and _plain_advice(prior)
-                and _IMPERATIVE.match(_norm(prior))):
+                and _IMPERATIVE.match(_norm(prior)) and _real_advice(con,cid,pid)):
             row = con.execute("""SELECT id,content FROM messages WHERE conversation_id=? AND role='assistant' AND id<?
                                  ORDER BY id DESC LIMIT 1""", (cid, user_id)).fetchone()
             if row == (pid, prior):
@@ -405,7 +465,7 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
                 day = stamp[0][:10]
                 content += "\nДата сообщения (UTC): " + day
                 key += "|" + day
-        if kind == "feedback":
+        if pid is not None:
             key += "|" + str(pid)
         con.execute("""INSERT INTO experience_candidates(id,cid,message_id,prior_id,kind,text,quote,prior_quote,dedup,detail,target_id,target_version)
                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
