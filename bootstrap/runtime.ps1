@@ -185,14 +185,17 @@ function Test-Node([string]$Exe) {
         return ($LASTEXITCODE -eq 0)
     } catch { return $false }
 }
-function Get-Node {
+function Get-Node([bool]$Required=$false) {
     $v='24.24.0'
     # Node.js LTS security release, checksums from official release page.
     $variants=@{
         AMD64=@('x64','97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc')
         ARM64=@('arm64','e182bd1026a6811c5ef22d8380dcc0bbb78006f752ee911f830f9b418e0da22f')
     }
-    if (-not $variants.ContainsKey($script:arch)) { throw "Node.js 24 has no official Windows $script:arch build. Use safe mode." }
+    if (-not $variants.ContainsKey($script:arch)) {
+        if ($Required) { throw "Requested Node.js 24 has no official Windows $script:arch build." }
+        return $null
+    }
     $p=$variants[$script:arch]; $base="node-v$v-win-$($p[0])"; $file="$base.zip"
     $spec=@{File=$file;Url="https://nodejs.org/dist/v$v/$file";Hash=$p[1];Target=$base;Prefix="$base/"}
     $cache=Join-Path $script:runtime "downloads\$file"
@@ -201,6 +204,8 @@ function Get-Node {
             if ($cmd -and (Test-Node $cmd.Source)) { Write-Log "Installed Node.js: $($cmd.Source)"; return $cmd.Source }
         }
     }
+    # An empty dependency manifest never triggers a Node.js download.
+    if (-not $Required -and -not (Test-Hash $cache $spec.Hash)) { return $null }
     $dir=Install-VerifiedRuntime $spec; $exe=Join-Path $dir 'node.exe'
     if (-not (Test-Node $exe)) { throw 'Verified Node.js or npm failed execution check.' }
     return $exe

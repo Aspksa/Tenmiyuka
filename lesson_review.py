@@ -69,7 +69,7 @@ EVOLUTION_MIGRATION=(
 )
 
 _ID=re.compile("[0-9a-f]{32}")
-_MODEL=re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,150}")
+from cloudru import MODEL_ID as _MODEL
 _LABELS={"length":"Длина ответа","address-frequency":"Частота обращения","question-count":"Один вопрос за раз",
          "question-frequency":"Частота вопросов","repetition":"Меньше повторов","disagreement":"Объяснять несогласие","humor":"Юмор в ответах","question-repeat":"Не повторять заданный вопрос","register":"Обычная речь без официоза"}
 _RATING={"мне понравился ответ":"like","мне понравился этот ответ":"like","мне понравился твой ответ":"like",

@@ -34,7 +34,9 @@
   actions.append(save, cancel);
   form.append(formCaption, kind, value, sourceLine, actions);
   const items = elem('div');
-  panel.append(elem('p','Записи доступны во всех диалогах на этом компьютере. В облако уходят только отмеченные записи после подтверждения.'), filter, selectedLine, items, form, notice);
+  let nextOffset=null;
+  const moreMemory=button('Показать ещё',()=>void refresh(true));moreMemory.hidden=true;moreMemory.className='memoryMore';
+  panel.append(elem('p','Записи доступны во всех диалогах на этом компьютере. В облако уходят только отмеченные записи после подтверждения.'), filter, selectedLine, items, moreMemory, form, notice);
   const srcLabel = () => current ? (state?.chats || []).find(c => c.id === current)?.title || 'текущий диалог' : '';
   function updateSource() {
     const name = editing ? editing.sourceTitle : srcLabel();
@@ -73,7 +75,7 @@
     finally { writing = false; }
   }
   function record(entry) {
-    const row = elem('section'); row.className = 'memoryRecord';
+    const row = elem('section'); row.className = 'memoryRecord';row.dataset.memoryId=entry.memoryId;
     const label = elem('label'), check = elem('input'); check.type = 'checkbox';
     check.checked = picked.get(entry.memoryId)?.version === entry.version;
     if (!check.checked) picked.delete(entry.memoryId);
@@ -420,12 +422,17 @@
     }
     return ids.length?'Основания: '+ids.map(x=>'№'+x).join(', '):'';
   }
+  function sourceControl(label,source){
+    const cid=source?.conversationId||source?.sourceId,mid=source?.messageId||source?.answerId;
+    if(typeof cid!=='string'||!Number.isSafeInteger(mid)||mid<=0||typeof window.TenChat?.openSource!=='function')return elem('small',label);
+    const link=button(label,()=>void window.TenChat.openSource(cid,mid));link.className='growthSource';link.title='Открыть исходное сообщение';return link;
+  }
   function growthCard(label,summary,detail,sources){
     const card=elem('article');card.className='ledgerCard';
     if(typeof label==='string')card.append(elem('strong',label));
     if(typeof summary==='string'&&summary)card.append(elem('small',summary));
     if(typeof detail==='string'&&detail)card.append(elem('p',detail));
-    const ids=evidenceIds(sources);if(ids)card.append(elem('small',ids));
+    const ids=evidenceIds(sources);if(ids){card.append(elem('small',ids));const ref=bounded(sources,8).find(r=>typeof (r?.conversationId||r?.sourceId)==='string'&&Number.isSafeInteger(r?.messageId||r?.answerId));if(ref)card.append(sourceControl('К сообщению №'+(ref.messageId||ref.answerId),ref));}
     return card;
   }
   function growthSection(key,label){
@@ -445,7 +452,7 @@
     return g;
   }
   const growthMetrics={turns:'Обмены',applications:'Применения',success:'Помогло',failure:'Не помогло',liked:'Понравилось',disliked:'Не понравилось'};
-  let shownModel='',shownDays=7,shownSeries='outcomes';
+  let shownModel='',shownDays=7,shownSeries='outcomes',chartSelection=new Map(),restoreGrowthFocus='';
   const datePattern=/^\d{4}-\d{2}-\d{2}$/;
   function localChart(p,host){
     if(!Array.isArray(p.series)||!p.series.length||!datePattern.test(p.currentFrom)||!datePattern.test(p.through))return;
@@ -471,7 +478,7 @@
         svg.append(growthSvg('rect',{x:x+.3,y:59-h,width:Math.max(.5,bar-.7),height:h,rx:1,
           class:j?'growthSeriesB':'growthSeriesA'}));
       }));
-      let index=days.findLastIndex(d=>actual.has(d));if(index<0)index=days.length-1;
+      const key=p.model+'|'+p.days+'|'+picker.value;const last=chartSelection.get(key);let index=last?days.indexOf(last):-1;const wasOpen=index>=0;if(index<0)index=days.findLastIndex(d=>actual.has(d));if(index<0)index=days.length-1;
       const cursor=growthSvg('line',{y1:2,y2:63,class:'growthCursor'});svg.append(cursor);
       const pick=(which,open=false)=>{
         index=Math.max(0,Math.min(days.length-1,which));const day=days[index],r=actual.get(day);
@@ -481,16 +488,17 @@
         cursor.setAttribute('visibility',open?'visible':'hidden');
         detail.replaceChildren();
         if(!open)return;
+        chartSelection.set(key,day);if(chartSelection.size>64)chartSelection.delete(chartSelection.keys().next().value);
         detail.append(elem('strong',day+' · UTC'),elem('p',summary));
         const refs=bounded(r?.sources,16).filter(src=>fields.includes(src?.metric)&&Number.isSafeInteger(src.messageId)&&src.messageId>0);
         for(const ref of refs){
-          detail.append(elem('small',growthMetrics[ref.metric]+': сообщение №'+ref.messageId+
-            (Number.isSafeInteger(ref.answerId)&&ref.answerId>0&&ref.answerId!==ref.messageId?' · ответ №'+ref.answerId:'')));
+          detail.append(sourceControl(growthMetrics[ref.metric]+': сообщение №'+ref.messageId+
+            (Number.isSafeInteger(ref.answerId)&&ref.answerId>0&&ref.answerId!==ref.messageId?' · ответ №'+ref.answerId:''),ref));
         }
         if(r?.moreSources&&refs.length)detail.append(elem('small','Показаны примеры источников.'));
         if(!refs.length)detail.append(elem('small','Для выбранного показателя нет доступного источника в этом срезе.'));
       };
-      pick(index);svg.addEventListener('click',e=>{const rect=svg.getBoundingClientRect();
+      pick(index,wasOpen);svg.addEventListener('click',e=>{const rect=svg.getBoundingClientRect();
         pick(e.detail===0?index:Math.floor((e.clientX-rect.left)*days.length/Math.max(1,rect.width)),true);
       });
       svg.addEventListener('keydown',e=>{const keys={ArrowLeft:index-1,ArrowRight:index+1,ArrowDown:index-1,ArrowUp:index+1,Home:0,End:days.length-1,Enter:index,' ':index};
@@ -606,7 +614,7 @@
     period.append(elem('p','Сопоставляются равные периоды UTC и одна модель. Числа отражают объём наблюдений, не уровень интеллекта.'));
     const counts=row=>['turns','applications','success','failure','liked','disliked'].every(k=>validCount(row?.[k]))?
       'обменов '+row.turns+' · применений '+row.applications+' · помогло '+row.success+' · не помогло '+row.failure+' · нравится '+row.liked+' · не нравится '+row.disliked:'Нет измерения';
-    growthPeriods(bounded(data.periods,24).filter(r=>[7,30].includes(r?.days)&&typeof r.model==='string'),period,counts);
+    growthPeriods(data.periods.filter(r=>[7,30].includes(r?.days)&&typeof r.model==='string'),period,counts);
     if(!data.periods.length)period.append(elem('small','Пока нет подтверждённых наблюдений в выбранных периодах.'));
     target.append(period);
     const stability=growthSection('stability','Устойчивость и незавершённый опыт');
@@ -656,7 +664,14 @@
   // Compare only two actual snapshots in the same open conversation. No timer
   // increments a count, and unchanged observations never animate on refresh.
   let previousBranchCounts=null,previousBranchScope=null;
+  function rememberGrowthFocus(){
+    const active=document.activeElement;
+    if(!evolutionList.contains(active))return;
+    if(active.matches('.growthPlot'))restoreGrowthFocus='.growthPlot';
+    else if(active.matches('.growthPlotControls select,.growthPlotBox select'))restoreGrowthFocus='select[aria-label="'+active.getAttribute('aria-label')+'"]';
+  }
   function drawEvolution(data){
+    rememberGrowthFocus();
     for(const old of evolutionList.querySelectorAll('details[data-growth]')){if(old.open)evolutionOpen.add(old.dataset.growth);else evolutionOpen.delete(old.dataset.growth);}
     evolutionList.replaceChildren();
     if(!data || !Array.isArray(data.patterns) || !Array.isArray(data.trials))return;
@@ -714,6 +729,7 @@
       evolutionList.append(expanded);
     }
     if(data.limited===true)evolutionList.append(elem('small','Показана ограниченная выборка локальных наблюдений.'));
+    if(restoreGrowthFocus){if(document.activeElement===document.body)evolutionList.querySelector(restoreGrowthFocus)?.focus({preventScroll:true});restoreGrowthFocus='';}
   }
   function drawTrials(data){
     trialsList.replaceChildren();
@@ -791,24 +807,42 @@
   vectorBox.addEventListener('toggle',()=>{if(!vectorBox.open){vectorRunning=false;}else void refreshVector();});
   panel.addEventListener('toggle',()=>{if(!panel.open)vectorRunning=false;});
   function refreshAll() { return Promise.all([refresh(),refreshProposals(),refreshShelf(),refreshGraph(),refreshCheckpoint(),refreshLedger(),refreshVector()]); }
-  async function refresh() {
+  async function refresh(append=false) {
     const ticket = ++generation;
     if (!panel.open || !state) return;
+    if(append && !Number.isSafeInteger(nextOffset))return;
+    const query=filter.value,offset=append?nextOffset:0;
+    const body=offset?{query,offset}:{query};
     form.hidden = Boolean(state.safe); updateSource();
     semanticInfo.textContent=state.semantic?.label || '';semanticInfo.hidden=!semanticInfo.textContent;
+    moreMemory.disabled=true;
     try {
-      const data = await request('memory-search', {query:filter.value});
-      if (ticket !== generation || !panel.open) return;
-      items.replaceChildren(...data.entries.map(record)); count();
-      if (!data.entries.length) items.append(elem('p',filter.value.trim() ? 'Совпадений нет.' : 'Записей пока нет.'));
-      if (data.more) items.append(elem('p','Показаны первые 25. Уточните поиск.'));
+      const data = await request('memory-search', body);
+      if (ticket !== generation || !panel.open || query!==filter.value) return;
+      if(!append){
+        // A selected row can disappear due to an edit/revocation in another tab.
+        // A fresh page must never preserve a hidden attachment.
+        const valid=new Map(data.entries.map(e=>[e.memoryId,e.version]));
+        const previous=picked.size;
+        for(const [id,e] of picked)if(valid.get(id)!==e.version)picked.delete(id);
+        if(picked.size<previous)notice.textContent='Изменённые или недоступные записи сняты с выбора.';
+        items.replaceChildren(...data.entries.map(record));
+      }else{
+        const existing=new Set([...items.querySelectorAll('.memoryRecord')].map(e=>e.dataset.memoryId));
+        items.append(...data.entries.filter(e=>!existing.has(e.memoryId)).map(record));
+      }
+      count();nextOffset=Number.isSafeInteger(data.nextOffset)&&data.nextOffset>offset?data.nextOffset:null;
+      moreMemory.hidden=nextOffset===null;
+      if (!append&&!data.entries.length) items.append(elem('p',filter.value.trim() ? 'Совпадений нет.' : 'Записей пока нет.'));
+      if (data.more&&nextOffset===null) items.append(elem('p','Есть ещё записи. Уточните поиск.'));
     } catch(e) { if (ticket === generation) notice.textContent = e.message; }
+    finally{if(ticket===generation)moreMemory.disabled=false;}
   }
   panel.addEventListener('toggle', refreshAll);
   filter.oninput = () => {
     generation++; clearTimeout(timer);
     // When the search changes, hidden results should never remain selected.
-    picked.clear(); count(); items.replaceChildren();
+    picked.clear(); count(); items.replaceChildren();nextOffset=null;moreMemory.hidden=true;
     timer = setTimeout(refresh, 150);
   };
   window.TenMemory = {
@@ -816,10 +850,10 @@
     preview: () => picked.size ? 'Выбранная локальная память (данные пользователя):\n' +
       [...picked.values()].map(e => title(e.kind)+': '+e.text).join('\n\n') : '',
     reset: () => {
-      picked.clear(); count(); resetForm(); filter.value = ''; notice.textContent = '';
-      lastDismissed=null; undo.hidden=true; proposalNotice.textContent=''; proposalItems.replaceChildren();
+      picked.clear(); count(); resetForm(); filter.value = ''; notice.textContent = '';nextOffset=null;moreMemory.hidden=true;
+      rememberGrowthFocus();lastDismissed=null; undo.hidden=true; proposalNotice.textContent=''; proposalItems.replaceChildren();
       shelfNotice.textContent=''; openItems.replaceChildren(); closedItems.replaceChildren();graphSelected=null;graphCanvas.replaceChildren();graphDetail.replaceChildren();checkpointText.textContent='';sceneLines.textContent='';ledgerList.replaceChildren();trialsList.replaceChildren();evolutionList.replaceChildren();ledgerNotice.textContent='';
       items.querySelectorAll('input:checked').forEach(el => {el.checked=false;}); void refreshAll();
-    }, refresh:refreshAll
+    }, refresh:refreshAll, openTree:()=>{panel.open=true;ledgerBox.open=true;void refreshLedger();ledgerCaption.scrollIntoView({block:'start'});ledgerCaption.focus({preventScroll:true});}
   };
 })();

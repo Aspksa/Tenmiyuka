@@ -19,7 +19,7 @@ main.DB.initialize()
 def cloud(key,payload=None):
     if payload is None: return {"data":[{"id":"fake/model","metadata":{"is_billable":False}}]}
     with (root/"calls").open("a") as out: out.write("x")
-    return {"choices":[{"message":{"content":"Ответ из локальной заглушки"}}]}
+    return {"choices":[{"finish_reason":"stop","message":{"content":"Ответ из локальной заглушки"}}]}
 cloudru.request=cloud
 def stream(key,model,messages,emit):
     answer=cloud(key,{"model":model,"messages":messages,"stream":True})["choices"][0]["message"]["content"]

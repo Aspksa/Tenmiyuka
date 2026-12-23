@@ -247,12 +247,54 @@ _REFUSAL = re.compile(r"\b(?:не хочу|не буду|не согласна|�
 _DIRECT_REFUSAL = re.compile(r'(?:^|\n)\s*(?:[—–-]\s*)?[«"“]\s*(?:нет[,!. ]+)?(?:не хочу|не буду|не согласна|остановимся|не сейчас|стоп|вне роли|в реальности)\b')
 
 
+# Dialogue is not stage evidence. Mask the complete spoken line, rather than
+# scanning its alternatives or mistaking another speaker's words for actions.
+_DASH_SPEECH = re.compile(r"(?m)^[ \t]*[—–]\s+[^\n]*")
+_ATTRIBUTED_QUOTE = re.compile(r"(?:королева|тэнмиюка|я|он|она|гость) (?:тихо )?(?:сказал[аи]?|ответил[аи]?|спросил[аи]?)\s*:\s*(?:«[^«»\n]+»|“[^“”\n]+”|\"[^\"\n]+\")[.!?…]?", re.I)
+_QUOTE_ONLY = re.compile(r"(?:«[^«»\n]+»|“[^“”\n]+”|\"[^\"\n]+\")[.!?…]?")
+_SPOKEN_BOUNDARY = re.compile(r"(?im)(?:^|:\s*)[ \t]*[«“\"—–]\s*(?:(?:нет|пожалуйста)[,!. ]+)?(?:не трогай меня|не обнимай меня|не хочу|не буду|не согласна|стоп|хватит|отпусти меня|вне роли)\b")
+
+
+def _speech_only(raw):
+    if not isinstance(raw,str) or not 0<len(raw)<=_MAX_LINE:
+        return False
+    s=raw.strip()
+    return bool(_ATTRIBUTED_QUOTE.fullmatch(s) or _QUOTE_ONLY.fullmatch(s) or _DASH_SPEECH.fullmatch(s))
+
+
+# An incomplete/ambiguous quotation cannot add stage facts or authorize
+# a transition. Preserve the existing local snapshot, not the quotation.
+_OPAQUE_QUOTE = re.compile(r"(?:(?:он|она|я|королева|тэнмиюка|гость) (?:сказал[аи]?|ответил[аи]?|спросил[аи]?)[,:]?\s+)?(?:«[^»\n]{1,400}»?|“[^”\n]{1,400}”?|\"[^\"\n]{1,400}\"?)[.!?…]?",re.I)
+
+
+def opaque_speech(raw):
+    return (isinstance(raw,str) and len(raw)<=460 and _OPAQUE_QUOTE.fullmatch(raw.strip()) is not None
+            and not _SPOKEN_BOUNDARY.search(raw) and not _speech_only(raw))
+
+
+# A guest's line is not the queen's refusal. Unattributed direct replies
+# and explicitly first-person refusals still stop the current interaction.
+_OTHER_SPEAKER = re.compile(r"[—–]\s*(?:(?:вдруг|тихо|громко) )?(?:(?:сказал[аи]?|ответил[аи]?|крикнул[аи]?|попросил[аи]?) (?:гость|стражник|слуга|гонец|гостья)|(?:гость|стражник|слуга|гонец|гостья) (?:сказал[аи]?|ответил[аи]?|крикнул[аи]?|попросил[аи]?))[.!…]*$",re.I)
+_SELF_REPORT = re.compile(r"(?:я|тэнмиюка|королева) (?:сказал[аи]?|ответил[аи]?|попросил[аи]?)\s*:",re.I)
+
+
+def _own_spoken_boundary(reply):
+    for line in reply.splitlines():
+        # No arbitrary colon: attribution to another character cannot
+        # supply consent or withdraw the speaker's own consent.
+        body=_SELF_REPORT.sub("",line.strip(),count=1).lstrip() if _SELF_REPORT.match(line.strip()) else line.strip()
+        if body.startswith(("—","–","«","“",'"')) and not _OTHER_SPEAKER.search(body):
+            if _DIRECT_REFUSAL.match(body.casefold()) or _SPOKEN_BOUNDARY.match(body):
+                return True
+    return False
+
+
 def _assistant_line(reply):
     if not isinstance(reply,str) or not reply.strip() or len(reply)>24000:
         return ""
-    if _DIRECT_REFUSAL.search(reply.casefold()):
+    if _own_spoken_boundary(reply):
         return ""
-    screened=_QUOTED_SPEECH.sub(" реплика ",reply)
+    screened=_QUOTED_SPEECH.sub(" реплика ",_DASH_SPEECH.sub(" реплика ",reply))
     unquoted=screened.casefold().replace("ё","е")
     if _RESET.search(unquoted) or _REFUSAL.search(unquoted) or _ALT.search(unquoted):
         return ""
@@ -327,9 +369,11 @@ def _stage(text, history, *, seed=None):
     empty_beats=0
     active=seed is not None
     recent=[]
+    current_line=None
 
     def clear():
-        nonlocal empty_beats
+        nonlocal empty_beats,current_line
+        current_line=None
         state.clear(); events.clear(); empty_beats=0
 
     def apply(markers, role):
@@ -424,20 +468,27 @@ def _stage(text, history, *, seed=None):
             else: state[kind]=value
 
     def user_turn(raw):
-        nonlocal active,empty_beats
+        nonlocal active,empty_beats,current_line
         line=_line(raw)
         intent=scene_intent(raw,recent) if line else ""
-        if intent=="stop" or not line or _RESET.search(line) or _BANNED_CLAUSE.search(line) or _ALT.search(line):
+        directing=line.rstrip(" .!?") in DIRECTOR
+        if active and _speech_only(raw) and not _SPOKEN_BOUNDARY.search(raw):
+            # Neither user nor assistant is made to perform a quoted gesture.
+            # Unquoted reset/exit and literal capability questions still win.
+            if not (line and (_RESET.search(line) or intent=="stop")):
+                return
+        if intent=="stop" or not line or _RESET.search(line) or (not directing and _BANNED_CLAUSE.search(line)) or _ALT.search(line):
             clear(); active=False; return
         cmd=line_command(line)
         if cmd:
-            action,_,framed,body=cmd
+            action,name,framed,body=cmd
+            if action=="close" and active and current_line and name!=current_line:
+                return "administrative"
             if action=="close" or not (active or framed):
                 clear(); active=False; return
             # Ephemeral transfer cannot consult/smuggle older saved lines. Their
             # anchors are available only in the separately confirmed checkpoint.
-            clear(); active=True; apply(_scan(body,"user"),"user"); return
-        directing=line.rstrip(" .!?") in DIRECTOR
+            clear(); active=True; current_line=name; apply(_scan(body,"user"),"user"); return
         if directing and not active:
             clear(); return
         start=None if directing else _START.match(line)
@@ -462,8 +513,8 @@ def _stage(text, history, *, seed=None):
             clear(); active=False
 
     for u,a in _pairs(history):
-        user_turn(u)
-        if active:
+        admin=user_turn(u)=="administrative"
+        if active and not admin:
             reply=_assistant_line(a)
             if not reply:
                 clear(); active=False

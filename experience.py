@@ -10,7 +10,7 @@ import unicodedata
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from cloudru import ChatError
+from cloudru import ChatError, valid_model_id
 from scene_continuity import has_active_scene
 from dialogue_context import scene_intent
 from memory import _terms
@@ -370,7 +370,7 @@ def _slot_matches(con,quote,prior=None):
         JOIN memory_notes n ON n.id=e.memory_id AND n.text=e.text AND n.source_id=e.cid
                           AND n.kind='fact' AND n.version=e.note_version
         WHERE (e.kind='preference' OR e.detail='knowledge') AND e.status='accepted' AND e.superseded=0"""
-        + " AND (coalesce(e.detail,'') NOT IN ('character','observed-habit') OR ("+_ACTIVE+"))")
+        + " AND "+_ACTIVE)
     return [(s,r[1],r[2]) for r in rows if (s:=_slot(r[0],r[3])) and s[0]==new[0]]
 
 
@@ -641,7 +641,7 @@ def _propose_habit(con,cid,uid,secret):
     rule=_correction(q)
     from local_retrieval import _private
     if (not rule or q.strip()!=quoted or _unsafe(q,secret) or not isinstance(model,str)
-            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,150}",model)
+            or not valid_model_id(model)
             or _private(model,secret)):
         return
     prefix=f"habit:{rule[0]}:{model}:"
@@ -862,7 +862,9 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
                 and _IMPERATIVE.match(_norm(prior)) and _real_advice(con,cid,pid)):
             row = con.execute("""SELECT id,content FROM messages WHERE conversation_id=? AND role='assistant' AND id<?
                                  ORDER BY id DESC LIMIT 1""", (cid, user_id)).fetchone()
-            if row == (pid, prior):
+            if row == (pid, prior) and con.execute(
+                    "SELECT 1 FROM messages a JOIN messages u ON u.model=a.model WHERE a.id=? AND u.id=?",
+                    (pid,user_id)).fetchone():
                 detail = "success" if _POSITIVE.fullmatch(n) else "failure"
                 candidates.append(("feedback", q, "Отзыв на конкретный ответ: " + q
                                    + "\nПредыдущий ответ: " + prior, user_id, pid, prior))
@@ -897,6 +899,17 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
                 key += "|" + day
         if pid is not None:
             key += "|" + str(pid)
+        if slotted:
+            # An edited primary quote permanently invalidates the old candidate.
+            # A fresh authored statement in this same chat deserves its own
+            # review; never relink a new receipt to the invalidated old note.
+            while (lost:=con.execute("""SELECT e.id FROM experience_candidates e
+                WHERE e.cid=? AND e.kind=? AND e.dedup=? AND e.status<>'dismissed'
+                  AND NOT EXISTS (SELECT 1 FROM experience_sources x JOIN messages m
+                    ON m.id=x.message_id AND m.conversation_id=e.cid AND m.role='user'
+                    WHERE x.candidate_id=e.id AND m.id=e.message_id
+                    AND trim(m.content,char(9,10,13,32))=e.quote)""",(cid,kind,key)).fetchone()):
+                key=_norm(quote)+"|reassert:"+lost[0]
         con.execute("""INSERT INTO experience_candidates(id,cid,message_id,prior_id,kind,text,quote,prior_quote,dedup,detail,target_id,target_version)
                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
                     (uuid4().hex, cid, mid, pid, kind, content, quote, prior, key,
@@ -909,14 +922,17 @@ def record_turn(con, cid, user_id, assistant_id, text, answer, previous_assistan
             AND status<>'dismissed' AND superseded=0""",(mid,cid,kind,key))
     if candidates and detail=="style-error":
         _propose_habit(con,cid,user_id,secret)
-    if candidates and con.execute("SELECT count(*) FROM experience_candidates").fetchone()[0]>_MAX_ROWS:
+    if candidates and con.execute("""SELECT 1 FROM experience_candidates WHERE status IN ('pending','dismissed')
+            AND memory_id IS NULL LIMIT 1 OFFSET ?""",(_MAX_ROWS,)).fetchone():
+        # Only the disposable review queue is bounded. Never charge retained
+        # active notes, superseded evidence or a reviewed habit's witnesses to its quota.
         con.execute("""DELETE FROM experience_candidates WHERE rowid IN
                        (SELECT rowid FROM experience_candidates
-                        WHERE memory_id IS NULL AND NOT EXISTS (
+                        WHERE status IN ('pending','dismissed') AND memory_id IS NULL AND NOT EXISTS (
                            SELECT 1 FROM habit_basis b JOIN experience_candidates h ON h.id=b.candidate_id
                            WHERE b.evidence_id=experience_candidates.id AND h.memory_id IS NOT NULL
                              AND h.status='accepted' AND h.superseded=0)
-                        ORDER BY rowid LIMIT (SELECT max(0,count(*)-?) FROM experience_candidates))""", (_MAX_ROWS,))
+                        ORDER BY rowid DESC LIMIT -1 OFFSET ?)""", (_MAX_ROWS,))
 
 
 _CLOSED = "Закрыто пользователем (это не подтверждение выполнения).\n"
@@ -1060,7 +1076,7 @@ class Experience:
                 sql += " AND cid=?"
                 params.append(cid)
             offset = body.get("offset", 0)
-            if type(offset) is not int or not 0 <= offset <= _MAX_ROWS:
+            if type(offset) is not int or not 0 <= offset <= 2**31-1:
                 raise ChatError("Некорректная страница наблюдений.")
             with self.db._connect() as con:
                 rows = con.execute(sql + " ORDER BY message_id DESC,id LIMIT ? OFFSET ?", (*params, _PAGE + 1, offset)).fetchall()

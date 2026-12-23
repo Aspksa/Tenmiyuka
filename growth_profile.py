@@ -23,11 +23,16 @@ _FACETS={
     "scene":("Художественная сцена","Учтены описанные автором события, а не качество прозы."),
     "initiative":("Инициатива","Не измерено: нет отдельного подтверждения, что именно инициатива была полезна."),
 }
-_FICTION={"preference":"Вкусы героини","interest":"Интересы героини","trait":"Черты героини",
+_FICTION={**BIOGRAPHY_FACETS,"preference":"Вкусы героини","interest":"Интересы героини","trait":"Черты героини",
           "habit":"Привычки героини","value":"Принципы героини"}
 # Only finite, demonstrably exclusive values of one slot. Two interests or
 # distinct reactions in two conversations do not contradict one another.
 _SLOTS={
+    # None values use literal, primary author quotes already validated by _ACTIVE;
+    # dynamic literary noun phrases cannot be mapped to a fixed lookup table.
+    **{"fictional-"+facet+":"+slot:(BIOGRAPHY_FACETS[facet],None)
+       for facet,slot in (("symbol","personal-emblem"),("belief","debate-belief"),
+                          ("favorite-place","dearest-place"),("biography","origin"),("biography","birthplace"))},
     "length":("Длина ответа",{"short":"Коротко","long":"Подробно"}),
     "theme":("Тема оформления",{"light":"Светлая","dark":"Тёмная"}),
     "address-frequency":("Частота обращения",{"each":"В каждом ответе","occasionally":"Не в каждом ответе"}),
@@ -136,12 +141,12 @@ def growth_profile(con,cid="",secret=None):
         slot=_slot(q,pq) if kind=="preference" else None
         if detail=="style-error" and (rule:=_correction(q)):
             slot=_slot(rule[2]) # same criterion, NOT evidence of a stable preference
-        observations.append((src,slot,refs,target,ver))
+        observations.append((src,slot,refs,target,ver,q))
     for f in facets.values():
         f["confidence"]="confirmed" if f["confirmed"] else "proposed" if f["pending"] else "none"
 
     conflicts=[];links=[];pairs=set();limited=len(rows)>_SCAN
-    for (a,sa,ra,ta,va),(b,sb,rb,tb,vb) in combinations(observations,2):
+    for (a,sa,ra,ta,va,qa),(b,sb,rb,tb,vb,qb) in combinations(observations,2):
         same_slot=sa is not None and sb is not None and sa[0]==sb[0]
         if (same_slot and sa!=sb and sa[0] in _SLOTS and {a["status"],b["status"]}=={"confirmed","pending"}
                 and not ({"style-feedback"} & {a["skill"],b["skill"]})):
@@ -150,10 +155,11 @@ def growth_profile(con,cid="",secret=None):
             # within the same source conversation. Never swap in a stale target.
             if (tar==cur["memoryId"] and tv==cur["version"]) or (tar is None and cur["conversationId"]==new["conversationId"]):
                 name,vals=_SLOTS[sa[0]]
-                if cs[1] in vals and ns[1] in vals:
+                if vals is None or cs[1] in vals and ns[1] in vals:
+                    current_value,proposed_value=((qa,qb) if cur is a else (qb,qa)) if vals is None else (vals[cs[1]],vals[ns[1]])
                     if len(conflicts)<4:
-                        conflicts.append(dict(slot=sa[0],label=name,current=dict(cur,value=vals[cs[1]]),
-                            proposed=dict(new,value=vals[ns[1]]),reason="Два разных значения одного правила; замена не принята."))
+                        conflicts.append(dict(slot=sa[0],label=name,current=dict(cur,value=current_value),
+                            proposed=dict(new,value=proposed_value),reason="Два разных значения одного правила; замена не принята."))
                     else:limited=True
             continue
         if a["conversationId"]!=b["conversationId"] or a["skill"]==b["skill"]:continue

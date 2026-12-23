@@ -12,6 +12,7 @@ from memory import MEMORY_MIGRATION
 from chat_drafts import DRAFT_MIGRATION
 from experience import EXPERIENCE_MIGRATION, GROWTH_MIGRATION, record_turn
 from local_retrieval import RETRIEVAL_MIGRATION, index_existing, index_pair, mark_index_pending, repair_pending
+from local_retrieval import SCOPE_REPAIR_MIGRATION, repair_fiction_scope
 from scene_checkpoints import CHECKPOINT_MIGRATION, SCENE_LINES_MIGRATION, record_checkpoint, backfill_checkpoints
 from persistent_vectors import VECTOR_MIGRATION
 from memory_ledger import LEDGER_MIGRATION, REACTION_SOURCE_MIGRATION, CHARACTER_REVISION_MIGRATION, HABIT_SOURCE_MIGRATION
@@ -74,6 +75,8 @@ MIGRATIONS = (
     LESSON_TRIAL_MIGRATION,
     EVOLUTION_MIGRATION,
     HABIT_SOURCE_MIGRATION,
+    SCOPE_REPAIR_MIGRATION,
+    ("ALTER TABLE chat_requests ADD COLUMN rejection_code INTEGER CHECK(rejection_code IN (400,401,402,403,404,422,429))",),
 )
 VERSION = len(MIGRATIONS)
 
@@ -124,7 +127,7 @@ class Database:
         db.execute("SELECT key,value_json,updated_utc FROM settings LIMIT 0")
         db.execute("SELECT conversation_id,role,content,model FROM messages LIMIT 0")
         db.execute("SELECT id,title,updated_utc FROM conversations LIMIT 0")
-        db.execute("SELECT request_id,fingerprint,owner,status,answer_id FROM chat_requests LIMIT 0")
+        db.execute("SELECT request_id,fingerprint,owner,status,answer_id,rejection_code FROM chat_requests LIMIT 0")
         db.execute("SELECT id,version,kind,text,source_id,updated_utc FROM memory_notes LIMIT 0")
         db.execute("SELECT word,note_id FROM memory_words LIMIT 0")
         db.execute("SELECT slot,cid,rev,text,request_id,sent_text,updated_utc FROM chat_drafts LIMIT 0")
@@ -166,6 +169,8 @@ class Database:
                         db.execute(statement)
                     if MIGRATIONS[index] is RETRIEVAL_MIGRATION:
                         index_existing(db)
+                    if MIGRATIONS[index] is SCOPE_REPAIR_MIGRATION:
+                        repair_fiction_scope(db)
                     if MIGRATIONS[index] is CHECKPOINT_MIGRATION:
                         backfill_checkpoints(db)
                     db.execute(f"PRAGMA user_version={index + 1}")
@@ -262,6 +267,41 @@ class Database:
                                ORDER BY id DESC LIMIT ?""", (cid, limit or -1)).fetchall()
             return [dict({"role": role, "content": content, "model": model}, **({"messageId": mid} if include_ids else {})) for role,content,model,mid in reversed(rows)]
 
+    def history_page(self, cid, limit, *, before=None, after=None, around=None, include_ids=False):
+        """Stable keyset windows. A source from another thread never resolves here."""
+        with self._connect() as db:
+            db.execute("BEGIN")
+            if not db.execute("SELECT 1 FROM conversations WHERE id=?",(cid,)).fetchone():
+                raise KeyError("Unknown conversation")
+            select = "SELECT id,role,content,model FROM messages WHERE conversation_id=?"
+            if around is not None:
+                if not db.execute(select+" AND id=?",(cid,around)).fetchone():
+                    raise KeyError("Unknown source")
+                bottom = db.execute(select+" AND id<? ORDER BY id DESC LIMIT ?",(cid,around,limit//2)).fetchall()
+                rows = bottom[::-1]+db.execute(select+" AND id>=? ORDER BY id LIMIT ?",(cid,around,limit-len(bottom))).fetchall()
+            elif after is not None:
+                rows = db.execute(select+" AND id>? ORDER BY id LIMIT ?",(cid,after,limit)).fetchall()
+            elif before is not None:
+                rows = db.execute(select+" AND id<? ORDER BY id DESC LIMIT ?",(cid,before,limit)).fetchall()[::-1]
+            else:
+                rows = db.execute(select+" ORDER BY id DESC LIMIT ?",(cid,limit)).fetchall()[::-1]
+            older = rows[0][0] if rows and db.execute("SELECT 1 FROM messages WHERE conversation_id=? AND id<? LIMIT 1",(cid,rows[0][0])).fetchone() else None
+            newer = rows[-1][0] if rows and db.execute("SELECT 1 FROM messages WHERE conversation_id=? AND id>? LIMIT 1",(cid,rows[-1][0])).fetchone() else None
+            return {"messages":[dict(role=r,content=c,model=m,**({"messageId":i} if include_ids else {})) for i,r,c,m in rows],
+                    "hasMore":older is not None,"nextBeforeId":older,"nextAfterId":newer}
+
+    def request_turn(self, rid):
+        """Exact pair for this durable request, even after later turns and restarts."""
+        with self._connect() as db:
+            rows=db.execute("""SELECT m.id,m.role,m.content,m.model FROM chat_requests r
+                JOIN messages a ON a.id=r.answer_id JOIN messages m ON m.conversation_id=a.conversation_id
+                AND m.id<=a.id WHERE r.request_id=? AND r.status='complete'
+                ORDER BY m.id DESC LIMIT 3""",(rid,)).fetchall()
+            if len(rows)<2 or rows[0][1]!="assistant" or rows[1][1]!="user": return None
+            def entry(row):
+                return {"messageId":row[0],"role":row[1],"content":row[2],"model":row[3]}
+            return {"assistant":entry(rows[0]),"user":entry(rows[1]),"previousId":rows[2][0] if len(rows)>2 else None}
+
     def last_message_time(self, cid):
         """One local timestamp for already-selected conversation continuity."""
         with self._connect() as db:
@@ -277,14 +317,14 @@ class Database:
 
     def request_record(self, rid):
         with self._connect() as db:
-            return db.execute("""SELECT r.fingerprint,r.owner,r.status,m.conversation_id,m.content
+            return db.execute("""SELECT r.fingerprint,r.owner,r.status,m.conversation_id,m.content,r.rejection_code
                 FROM chat_requests r LEFT JOIN messages m ON m.id=r.answer_id
                 WHERE r.request_id=?""", (rid,)).fetchone()
 
-    def mark_unknown(self, rid, owner):
+    def mark_unknown(self, rid, owner, rejection_code=None):
         with self._write() as db:
-            db.execute("""UPDATE chat_requests SET status='unknown'
-                          WHERE request_id=? AND owner=? AND status='pending'""", (rid, owner))
+            db.execute("""UPDATE chat_requests SET status='unknown',rejection_code=?
+                          WHERE request_id=? AND owner=? AND status='pending'""", (rejection_code,rid,owner))
 
     def append_turn(self, cid, text, answer, model, *, request_id=None, owner=None, secret=None, lesson_refs=()):
         now = utc_now()

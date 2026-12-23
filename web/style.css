@@ -279,3 +279,15 @@ dialog{background:#1b191a;border:1px solid #4b3b2b;border-radius:18px;box-shadow
 #memoryLedger .soulGroup>strong{display:block;color:#e3c28d;font-weight:600;line-height:1.55;font-size:.84rem}
 #memoryLedger .soulGroup>small{display:block;color:var(--muted);font-size:.72rem;line-height:1.5}
 #memoryLedger .soulGroup .ledgerCard:last-child{border-bottom:0}
+/* Audit improvements: readable labels, direct source links, quiet local paging. */
+#activeModel{display:block;min-width:0;flex:0 1 auto;padding:4px 5px;text-align:right;font-size:.78rem;line-height:1.3}
+#activeModel[hidden]{display:none!important}.quickGrowth{width:100%;margin:12px 0 0;padding:8px 10px;color:var(--gold);border:1px solid #55462f;justify-content:flex-start;font-size:.84rem}
+.historyPage{align-self:center;flex:none;color:var(--gold);margin:7px auto;border:1px solid #55462f;min-height:36px;font-size:.8rem}
+#memoryPanel .memoryMore{width:100%;border:1px solid #55462f;margin:6px 0;color:var(--gold)}
+#memoryLedger .growthSource{display:block;width:100%;text-align:left;color:#d9b786;white-space:normal;overflow-wrap:anywhere;font-size:.78rem;line-height:1.45;padding:5px 0;justify-content:flex-start;border-radius:4px}
+#memoryLedger .growthSource:hover{text-decoration:underline}#memoryLedger .evolutionBranch small{font-size:.82rem;line-height:1.45}
+#messages article.assistant .workMarkdown .mdHeading{font-weight:650;font-size:1.16em;color:var(--gold)}#messages article.assistant .workMarkdown strong{color:var(--paper)}
+#messages article.assistant .workMarkdown .mdMarker{font-size:0;line-height:0}.unavailableFile{font-size:.78rem;color:var(--muted);overflow-wrap:anywhere}
+@media (max-width:780px){#activeModel{font-size:.72rem;max-width:40%;min-height:32px}#memoryLedger .growthSource{min-height:36px}}
+/* Leave room for the floating jump-to-latest control above the composer. */
+#newerPage:not([hidden]){margin-bottom:52px}

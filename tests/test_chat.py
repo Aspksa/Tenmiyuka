@@ -22,7 +22,7 @@ from chat import Chat
 
 KEY = "dummy-secret-not-real"
 CATALOG = {"data": [
-    {"id": "test/model", "metadata": {"endpoints": [{"path": "/v1/chat/completions"}]}},
+    {"id": "test/model", "metadata": {"is_billable": False, "endpoints": [{"path": "/v1/chat/completions"}]}},
     {"id": "test/other", "metadata": {"is_billable": True}},
     {"id": "test/embedding", "metadata": {"endpoints": [{"path": "/v1/embeddings"}]}},
 ]}
@@ -53,7 +53,7 @@ class ChatTests(unittest.TestCase):
                 stream_emit("Тестовый ")
                 stream_emit("ответ")
                 return "Тестовый ответ"
-            return {"choices": [{"message": {"content": "Тестовый ответ"}}]}
+            return {"choices": [{"finish_reason":"stop","message": {"content": "Тестовый ответ"}}]}
         mock = patch.object(cloudru, "request", side_effect=fake)
         mock.start()
         self.addCleanup(mock.stop)

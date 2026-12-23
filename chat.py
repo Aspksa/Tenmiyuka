@@ -63,12 +63,37 @@ def chat_moment(offset, previous):
     return daypart, resumed
 
 
+def bounded_history(history, budget=24000):
+    """Newest complete same-model pairs; a single long exchange keeps its tails."""
+    kept=[]; remaining=budget
+    for end in range(len(history),1,-2):
+        pair=history[end-2:end]
+        n=sum(len(m["content"]) for m in pair)
+        if n>remaining:
+            if kept:
+                return kept,True
+            # Keep the whole question if it fits half the window. Give unused
+            # space to the long answer, not an unrelated or previous model.
+            left,right=pair
+            qlen,alen=len(left["content"]),len(right["content"])
+            q=min(qlen,max(remaining//2,remaining-alen)); a=min(alen,remaining-q)
+            mark="[… начало пропущено …]\n"
+            def tail(row,cap):
+                val=row["content"]
+                return row if len(val)<=cap else dict(row,content=mark+val[-(cap-len(mark)):])
+            return [tail(left,q),tail(right,a)],True
+        kept=pair+kept;remaining-=n
+    return kept,False
+
+
 class Chat:
     def __init__(self, root, database, safe, health):
         self.root, self.db, self.safe, self.health = root, database, safe, health
         self.offline = os.environ.get("TENMIYUKA_OFFLINE") == "1"
         self.keys = KeyStore(root)
         self.lock = threading.Lock()
+        self.activity_lock = threading.Lock()
+        self.active_route, self.active_cid = None, None
         # One provider send at a time; parts exist only for the active opted-in UUID.
         self.progress_lock = threading.Lock()
         self.progress_id, self.progress_parts = None, []
@@ -89,6 +114,23 @@ class Chat:
             raise ChatError("Файл слишком большой.")
         return path.read_text("utf-8")
 
+    def file_catalog(self):
+        files=[]; unavailable=[]
+        for name in FILES:
+            path=self.root/name
+            if not path.is_file(): continue
+            try:
+                capacity=48000-len(f"Исходный файл {name}:\n")
+                if path.is_symlink() or not path.resolve().is_relative_to(self.root.resolve()):
+                    raise ChatError("Файл недоступен.")
+                if path.stat().st_size>capacity and len(self.source(name))>capacity:
+                    raise ChatError("Не помещается в лимит контекста 48 000 символов.")
+            except (OSError,ValueError,ChatError) as err:
+                unavailable.append({"name":name,"reason":str(err) if isinstance(err,ChatError) else "Файл недоступен."})
+            else:
+                files.append(name)
+        return files,unavailable
+
     def catalog(self, key=None, remember=False):
         if key is not None:
             if not isinstance(key, str):
@@ -106,7 +148,7 @@ class Chat:
         self.models = models
         saved = self.db.get_setting("cloud.model")
         missing = bool(saved and not any(m["id"] == saved for m in models))
-        selected = ("" if missing else saved or next((m["id"] for m in models if m["billable"] is False), models[0]["id"]))
+        selected = ("" if missing else saved or next((m["id"] for m in models if m["billable"] is False), ""))
         return {"models": models, "selected": selected, "key": self.keys.mode(), "modelMissing": missing}
 
     @staticmethod
@@ -133,16 +175,21 @@ class Chat:
         row = self.db.request_record(rid)
         if row is None:
             return {"status": "not_found"}
-        previous, owner, status, cid, answer = row
+        previous, owner, status, cid, answer, rejection_code = row
         if fingerprint is not None and previous != fingerprint:
             raise ChatError("Этот идентификатор уже использован для другого запроса.", 409)
+        if rejection_code is not None:
+            return {"status":"rejected","reason":cloudru.REFUSALS.get(rejection_code,"Cloud.ru отклонил запрос.")}
         if status == "complete":
             if cid is None:
                 return {"status": "deleted"}
             if not include_result:
                 return {"status": "complete"}
+            turn=self.db.request_turn(rid)
+            if turn is None:  # Thread removed between the two read snapshots.
+                return {"status":"deleted"}
             return {"status": "complete", "result": {"id": cid, "answer": answer,
-                    "chats": self.db.conversations()}}
+                    "chats": self.db.conversations(),"turn":turn}}
         # Pending from an old service (shutdown, crash, restore) is never reissued.
         return {"status": "pending" if status == "pending" and owner == self.owner else "unknown"}
 
@@ -203,6 +250,8 @@ class Chat:
             return None
         if status == "pending":
             raise ChatError("Запрос ещё выполняется. Дождитесь сохранения результата.", 409)
+        if status == "rejected":
+            raise ChatError(record["reason"]+" Повторной отправки не было.",409)
         if status == "deleted":
             raise ChatError("Диалог удалён. Повторная генерация заблокирована.", 409)
         raise ChatError("Результат неизвестен. Повторная генерация не выполнялась.", 409)
@@ -212,11 +261,12 @@ class Chat:
         if not isinstance(cid, str) or len(cid) > 32:
             raise ChatError("Неверный диалог.")
         if route == "state":
+            files,unavailable=self.file_catalog()
             return {"key": self.keys.mode(), "windows": os.name == "nt", "streaming": True, "checkpoints": True, "ledger": True, "vectorIndex": True,
                     "semantic": semantic_status(self.root),
                     "storageId": self.db.get_setting("storage.identity"),
                     "safe": self.safe, "offline": self.offline,
-                    "chats": self.db.conversations(), "files": [p for p in FILES if (self.root / p).is_file()]}
+                    "chats": self.db.conversations(), "files":files,"unavailableFiles":unavailable,"historyPaging":True}
         if route == "semantic-index-status":
             return vector_status(self.db)
         if route == "semantic-index-step":
@@ -249,6 +299,15 @@ class Chat:
             result["lines"]=self.checkpoints.lines(cid)
             return result
         if route == "history":
+            if any(k in body for k in ("limit","beforeId","aroundId","afterId")):
+                limit=body.get("limit",40)
+                cursors={k:body[k] for k in ("beforeId","afterId","aroundId") if k in body}
+                if type(limit) is not int or not 1<=limit<=100 or len(cursors)>1 or any(
+                        type(v) is not int or not 1<=v<=2**63-1 for v in cursors.values()):
+                    raise ChatError("Некорректная страница переписки.")
+                return self.db.history_page(cid,limit,before=cursors.get("beforeId"),after=cursors.get("afterId"),
+                    around=cursors.get("aroundId"),include_ids=body.get("includeIds") is True)
+            # Original callers may explicitly fetch the full transcript. The current UI always pages.
             return {"messages": self.db.messages(cid, include_ids=body.get("includeIds") is True)}
         if route == "request-progress":
             return self.request_progress(self.request_id(body))
@@ -300,42 +359,55 @@ class Chat:
                 return cached
         if self.safe:
             raise ChatError("Резервный режим доступен только для чтения.", 403)
-        if not self.lock.acquire(blocking=False):
-            raise ChatError("Дождитесь завершения текущего запроса.", 409)
-        try:
+        # Serialize only provider lifecycle; simple local controls do not wait
+        # on the network. A send captures its key before forget can take effect.
+        with self.activity_lock:
             if route == "delete":
+                if self.active_route=="send" and cid==self.active_cid:
+                    raise ChatError("Этот диалог получает ответ. Дождитесь его завершения.",409)
                 self.db.delete_conversation(cid)
-                return {"chats": self.db.conversations()}
+                return {"chats":self.db.conversations()}
             if route == "forget":
+                if self.active_route in ("connect","models"):
+                    raise ChatError("Дождитесь завершения подключения.",409)
                 self.keys.forget()
                 self.models = []
-                return {"key": "none"}
+                return {"key":"none"}
+            if not self.lock.acquire(blocking=False):
+                raise ChatError("Дождитесь завершения текущего запроса.", 409)
+            self.active_route,self.active_cid=route,cid
+        try:
             if self.offline:
                 raise ChatError("Для Cloud.ru перезапустите без -Offline.", 403)
             if route == "connect":
                 return self.catalog(body.get("key", ""), body.get("remember") is True)
             if route == "models":
                 return self.catalog()
-            model = body.get("model")
-            if not any(row["id"] == model for row in self.models):
-                raise ChatError("Обновите список и выберите доступную модель.")
-            if route == "select":
-                self.db.set_setting("cloud.model", model)
-                return {"selected": model}
+            with self.activity_lock:
+                model = body.get("model")
+                if not any(row["id"] == model for row in self.models):
+                    raise ChatError("Обновите список и выберите доступную модель.")
+                if route == "select":
+                    self.db.set_setting("cloud.model", model)
+                    return {"selected": model}
+                if route=="send":
+                    key=self.keys.get()
             if route == "send":
-                return self.send(cid, model, body, rid, fingerprint)
+                return self.send(cid, model, body, rid, fingerprint, key=key)
             raise ChatError("Неизвестная команда.", 404)
         finally:
-            self.lock.release()
+            with self.activity_lock:
+                self.active_route,self.active_cid=None,None
+                self.lock.release()
 
-    def send(self, cid, model, body, rid=None, fingerprint=None):
+    def send(self, cid, model, body, rid=None, fingerprint=None, *, key=None):
         text = body.get("text")
         if not isinstance(text, str) or not text.strip() or len(text) > 12000:
             raise ChatError("Введите от 1 до 12 000 символов.")
         if body.get("confirmed") is not True:
             raise ChatError("Подтвердите отправку в Cloud.ru.", 403)
         text = text.strip()
-        key = self.keys.get()
+        key = self.keys.get() if key is None else key
         if key in text:
             raise ChatError("Уберите API-ключ из текста сообщения.")
         names = body.get("files", [])
@@ -372,21 +444,18 @@ class Chat:
                 "Предыдущий диалог остался на ПК и в этот запрос не включён автоматически. "
                 "Если короткая отсылка не ясна, опирайся только на явно приложенный контекст или коротко уточни тему. "
                 "Не изображай воспоминание, которого в запросе нет.")
-        size = 0
-        start = len(history)
-        while start >= 2:
-            size += sum(len(m["content"]) for m in history[start-2:start])
-            if size > 24000:
-                break
-            start -= 2
-        daypart, resumed = chat_moment(body.get("offsetMinutes"), self.db.last_message_time(cid) if cid and history[start:] else None)
-        hint = context_hint(text, history[start:], daypart=daypart, resumed=resumed)
+        history,truncated=bounded_history(history)
+        if truncated:
+            messages[0]["content"] += ("\n\nПредыдущая переписка включена частично из-за ограничения длины. "
+                "Не выдумывай пропущенные фрагменты; если они необходимы, попроси уточнить.")
+        daypart, resumed = chat_moment(body.get("offsetMinutes"), self.db.last_message_time(cid) if cid and history else None)
+        hint = context_hint(text, history, daypart=daypart, resumed=resumed)
         if hint:
             messages[0]["content"] += "\n\n" + hint
-        scene = scene_hint(text, history[start:])
+        scene = scene_hint(text, history)
         if scene:
             messages[0]["content"] += "\n\n" + scene
-        messages.extend({"role": m["role"], "content": m["content"]} for m in history[start:])
+        messages.extend({"role": m["role"], "content": m["content"]} for m in history)
         prompt = f"Материалы проекта:\n{context}\n\nВопрос пользователя:\n{text}" if context else text
         messages.append({"role": "user", "content": prompt})
         # A first explicitly sent model becomes the durable selection, too.
@@ -409,18 +478,21 @@ class Chat:
                 raw = cloudru.complete_stream(key, model, messages, emit)
             else:
                 raw = cloudru.complete(key, model, messages)
-            answer = review_reply(text, raw, history[start:])
-            cid = self.db.append_turn(cid, text, answer, model, request_id=rid, owner=self.owner, secret=key,
-                                      lesson_refs=body.get("memory", []) if body.get("memoryConfirmed") is True else ())
-        except Exception:
+            answer = review_reply(text, raw, history)
+            with self.activity_lock:
+                cid = self.db.append_turn(cid, text, answer, model, request_id=rid, owner=self.owner, secret=key,
+                                          lesson_refs=body.get("memory", []) if body.get("memoryConfirmed") is True else ())
+                self.active_cid=cid
+        except Exception as exc:
             if rid is not None:
-                self.db.mark_unknown(rid, self.owner)
+                self.db.mark_unknown(rid, self.owner, exc.provider_status if isinstance(exc,cloudru.ProviderRejected) else None)
             raise
         finally:
             if stream:
                 with self.progress_lock:
                     self.progress_id, self.progress_parts = None, []
         result={"id": cid, "answer": answer, "chats": self.db.conversations()}
+        if rid: result["turn"]=self.db.request_turn(rid)
         if body.get("visualize") is True:
             signals=self._fresh_turn_signals(rid,cid,
                 memory_count=len(body.get("memory",[])) if memory_context else 0,

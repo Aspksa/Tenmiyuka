@@ -68,7 +68,7 @@ def create_server(preferred: int = 0) -> ThreadingHTTPServer:
             return self.headers.get("Host") in {f"127.0.0.1:{port}", f"localhost:{port}"}
 
         def reply(self, body, status=200, mime="application/json"):
-            data = body if isinstance(body, bytes) else json.dumps(body).encode()
+            data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False, separators=(",",":")).encode("utf-8",errors="backslashreplace")
             try:
                 self.send_response(status)
                 self.send_header("Content-Type", mime + "; charset=utf-8")

@@ -6,6 +6,7 @@ from ctypes import wintypes
 import http.client
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 import time
@@ -17,6 +18,31 @@ class ChatError(Exception):
     def __init__(self, message, status=400):
         super().__init__(message)
         self.status = status
+
+
+# Only known definitive provider refusals are persisted, never provider text.
+REFUSALS = {
+    400: "Cloud.ru отклонил запрос. Уменьшите контекст или смените модель.",
+    401: "Cloud.ru отклонил ключ. Проверьте Key Secret и срок действия.",
+    402: "Проверьте баланс и бюджет Cloud.ru.",
+    403: "Нет доступа к ресурсу Cloud.ru. Проверьте права ключа.",
+    404: "Модель недоступна. Обновите список моделей.",
+    422: "Cloud.ru отклонил параметры запроса.",
+    429: "Достигнут лимит Cloud.ru. Повторите позже.",
+}
+
+
+class ProviderRejected(ChatError):
+    def __init__(self, code):
+        super().__init__(REFUSALS[code], 502)
+        self.provider_status = code
+
+
+MODEL_ID=re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:+@-]{0,299}")
+
+def valid_model_id(name):
+    """Same opaque ID vocabulary for catalog, history and local retrieval."""
+    return isinstance(name,str) and MODEL_ID.fullmatch(name) is not None
 
 
 class Blob(ctypes.Structure):
@@ -328,15 +354,9 @@ def request(key, payload=None, *, stream_emit=None):
         return result
     except urllib.error.HTTPError as error:
         error.close()
-        reason = {
-            401: "Cloud.ru отклонил ключ. Проверьте Key Secret и срок действия.",
-            403: "Нет доступа к ресурсу Cloud.ru. Проверьте права ключа.",
-            402: "Проверьте баланс и бюджет Cloud.ru.",
-            429: "Достигнут лимит Cloud.ru. Повторите позже.",
-            400: "Cloud.ru отклонил запрос. Уменьшите контекст или смените модель.",
-            404: "Модель недоступна. Обновите список моделей.",
-        }.get(error.code, f"Ошибка Cloud.ru (HTTP {error.code}).")
-        raise ChatError(reason, 502) from None
+        if error.code in REFUSALS:
+            raise ProviderRejected(error.code) from None
+        raise ChatError(f"Ошибка Cloud.ru (HTTP {error.code}).", 502) from None
     except (OSError, http.client.HTTPException, ValueError, IndexError, KeyError, TypeError, RecursionError, AttributeError):
         raise ChatError("Нет ответа Cloud.ru. Проверьте подключение. Автоповтора нет.", 502) from None
 
@@ -350,7 +370,7 @@ def list_models(key):
         if not isinstance(item, dict):
             continue
         name = item.get("id")
-        if not isinstance(name, str) or not name.strip() or len(name) > 300 or key in name:
+        if not valid_model_id(name) or key in name:
             continue
         meta = item.get("metadata")
         meta = meta if isinstance(meta, dict) else {}
@@ -371,10 +391,13 @@ def list_models(key):
 def complete(key, model, messages):
     response = request(key, {"model": model, "messages": messages, "stream": False})
     try:
-        text = response["choices"][0]["message"]["content"]
+        choice = response["choices"][0]
+        if not isinstance(choice, dict) or choice.get("finish_reason") != "stop":
+            raise ChatError("Cloud.ru не подтвердил завершение текста. Неполный ответ не сохранён; автоповтора нет.",502)
+        text = choice["message"]["content"]
     except (TypeError, IndexError, KeyError):
         text = None
-    if not isinstance(text, str) or not text.strip():
+    if not isinstance(text, str) or not text.strip() or len(text) > _MAX_TEXT:
         raise ChatError("Модель не вернула текст. Проверьте выбранную модель.", 502)
     return text.strip().replace(key, "[ключ скрыт]")
 

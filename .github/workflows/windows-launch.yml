@@ -35,3 +35,36 @@ jobs:
       - name: Check portable download, offline repair, long path and safe mode
         shell: powershell
         run: .\tests\windows-smoke.ps1
+
+  browser-ui:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install pinned browser test tools (CI only)
+        shell: powershell
+        run: |
+          $testTools = Join-Path $env:RUNNER_TEMP 'tenmiyuka-ui-tools'
+          npm --prefix $testTools install --ignore-scripts --no-audit --no-fund --no-save playwright@1.57.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node (Join-Path $testTools 'node_modules/playwright/cli.js') install chromium
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "NODE_PATH=$(Join-Path $testTools 'node_modules')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Run every Chromium UI fixture against local mock data
+        shell: powershell
+        env:
+          PYTHON: python
+        run: |
+          $files = @(Get-ChildItem -LiteralPath tests -Filter 'test_*.cjs' -File | Sort-Object Name)
+          if ($files.Count -lt 14) { throw 'Expected existing browser test suite.' }
+          foreach ($file in $files) {
+            Write-Host "Running $($file.Name)"
+            node $file.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

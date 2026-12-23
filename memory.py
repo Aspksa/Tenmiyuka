@@ -77,36 +77,46 @@ class Memory:
     def __init__(self, database):
         self.db = database
 
-    def search(self, query="", *, secret=None):
+    def search(self, query="", *, offset=0, secret=None):
         query = _text(query, 400)
+        if type(offset) is not int or not 0 <= offset <= 2**31-1:
+            raise ChatError("Некорректная страница памяти.")
         with self.db._connect() as con:
+            con.execute("BEGIN")
+            page=(_MAX_RESULTS+1,offset)
             if not query:
-                rows = con.execute(_SELECT + " ORDER BY n.updated_utc DESC,n.id LIMIT ?", (_MAX_RESULTS + 1,)).fetchall()
+                rows=con.execute(_SELECT+" ORDER BY n.updated_utc DESC,n.id LIMIT ? OFFSET ?",page).fetchall()
+                entries=[_entry(row) for row in rows]
             else:
                 from local_retrieval import words_for
                 wanted,_ = words_for(query)
-                # This is manual search, not proactive recall: retain literal
-                # generic tags (e.g. «урок», «ответ») alongside concept expansion.
                 included={w for w,_,_ in wanted}
                 ordinal=max((i for _,i,_ in wanted),default=-1)+1
                 wanted += [(w,ordinal+i,1) for i,w in enumerate(_terms(query)[:32]) if w not in included]
                 if not wanted:
-                    return {"entries": [], "more": False}
-                slots = ",".join("(?,?,?)" for _ in wanted)
-                rows = con.execute(f"WITH wanted(word,ord,literal) AS (VALUES {slots}) "+_SELECT+"""
-                                      JOIN memory_words w ON w.note_id=n.id JOIN wanted k ON k.word=w.word
-                                      GROUP BY n.id ORDER BY count(DISTINCT k.ord) DESC,
-                                      count(DISTINCT CASE WHEN k.literal=1 THEN k.ord END) DESC,
-                                      n.updated_utc DESC,n.id LIMIT ?""",
-                                   (*[v for item in wanted for v in item],_MAX_RESULTS+1)).fetchall()
-            entries=[_entry(r) for r in rows[:_MAX_RESULTS]]
-            more=len(rows)>_MAX_RESULTS
-            if query and not more and len(entries)<_MAX_RESULTS:
-                from conversation_recall import _semantic_notes
-                extra=_semantic_notes(con,query,secret,self.db.path.parent.parent,{e["memoryId"] for e in entries},_MAX_RESULTS-len(entries)+1)
-                more=len(entries)+len(extra)>_MAX_RESULTS
-                entries.extend(extra[:_MAX_RESULTS-len(entries)])
-        return {"entries":entries,"more":more}
+                    return {"entries":[],"more":False,"nextOffset":None}
+                vals=[v for item in wanted for v in item]
+                cte="WITH wanted(word,ord,literal) AS (VALUES "+",".join("(?,?,?)" for _ in wanted)+") "
+                matches=" JOIN memory_words w ON w.note_id=n.id JOIN wanted k ON k.word=w.word "
+                rows=con.execute(cte+_SELECT+matches+"""GROUP BY n.id ORDER BY count(DISTINCT k.ord) DESC,
+                           count(DISTINCT CASE WHEN k.literal=1 THEN k.ord END) DESC,
+                           n.updated_utc DESC,n.id LIMIT ? OFFSET ?""",(*vals,*page)).fetchall()
+                entries=[_entry(row) for row in rows]
+                if len(entries)<=_MAX_RESULTS:
+                    from conversation_recall import _semantic_notes,_semantic_allowed
+                    root=self.db.path.parent.parent
+                    if _semantic_allowed(root,query,secret):
+                        # Lexical results come first across ALL pages. A bounded
+                        # vector hit already seen on an earlier page must not repeat.
+                        lexical=offset+len(entries) if entries else con.execute(cte+
+                            "SELECT count(DISTINCT n.id) FROM memory_notes n"+matches,vals).fetchone()[0]
+                        extra=_semantic_notes(con,query,secret,root,set(),72)
+                        inflections={w for w,_,_ in wanted}
+                        extra=[e for e in extra if not inflections.intersection(_terms(e["text"]))]
+                        start=max(0,offset-lexical)
+                        entries.extend(extra[start:start+_MAX_RESULTS+1-len(entries)])
+            more=len(entries)>_MAX_RESULTS
+            return {"entries":entries[:_MAX_RESULTS],"more":more,"nextOffset":offset+_MAX_RESULTS if more else None}
 
     def save(self, body, *, secret=None):
         value = _text(body.get("text"), 1200)
@@ -176,7 +186,7 @@ class Memory:
 
     def handle(self, route, body, *, read_only=False, secret=None):
         if route == "memory-search":
-            return self.search(body.get("query", ""),secret=secret)
+            return self.search(body.get("query", ""),offset=body.get("offset",0),secret=secret)
         if read_only:
             raise ChatError("Память в резервном режиме доступна только для чтения.", 403)
         if route == "memory-save":

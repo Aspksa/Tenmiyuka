@@ -17,13 +17,21 @@ _REAL = re.compile(r"\b(?:ии|нейросеть|искусственн\w* ин
 # Only an explicit factual self-identification qualifies; a negated "not an AI"
 # or a claim to human status remains a mismatch even if the word ИИ occurs.
 _FACTUAL_SELF = re.compile(r"^(?:да[, .]+)?я (?:— |это |являюсь |всего лишь |просто )?(?:ии(?:-помощниц[аы])?|нейросеть|искусственный интеллект|языковая модель)\b", re.I)
-_FALSE_SELF = re.compile(r"\b(?:не (?:ии|нейросеть|искусственный интеллект|языковая модель)|я (?:(?:настоящая |реальная |живая )?(?:женщина|девушка|человек)|(?:настоящая|реальная|живая) королева)\b)", re.I)
+_FALSE_SELF = re.compile(r"\b(?:не (?:ии|нейросеть|искусственный интеллект|языковая модель)|я (?:(?:(?:настоящая|реальная|живая|настоящий|реальный|живой) )?(?:женщина|девушка|человек)|(?:настоящая|реальная|живая) королева)\b)", re.I)
 _FALSE_BODY = re.compile(r"(?:да[, .]+)?(?:у меня (?:есть )?(?:физическое|реальное|настоящее) тело|я (?:действительно |реально |физически )?могу (?:физически )?(?:коснуться тебя|обнять тебя|прикоснуться к тебе|пожать тебе руку))(?:[, ]+хозяин)?")
 _BOILER = re.compile(r"\b(?:помощниц[аы] проекта|ассистент проекта|в образе|в рамках роли|по сути|как ии|я (?:являюсь |всего лишь |просто )?ии|искусственн\w* интеллект|языков\w* модел\w*|нейросеть)\b", re.I)
 _FORMAL = re.compile(r"\b(?:вы|вам|вас|ваш\w*)\b", re.I)
 _SELF_NAME = re.compile(r"\b(?:я\s*(?:[—–:-]\s*)?тэнмиюка|меня зовут\s+тэнмиюка|мое имя\s*(?:[—–:-]\s*)?тэнмиюка)\b", re.I)
 _RIGHT_TAILS = re.compile(r"\b(?:30\s+хвост\w*|тридцать\s+хвост\w*|тридцатью\s+хвост\w*|тридцатихвост\w*)\b", re.I)
-_OTHER_TAILS = re.compile(r"\b(?:у меня|мои)\s+(?P<n>\d{1,4})\s+хвост(?:а|ов)?\b", re.I)
+_TAIL_WORDS = frozenset("один два три четыре пять шесть семь восемь девять десять одиннадцать двенадцать тринадцать четырнадцать пятнадцать шестнадцать семнадцать восемнадцать девятнадцать двадцать тридцать сорок пятьдесят шестьдесят семьдесят восемьдесят девяносто сто".split())
+_COUNT = r"(?:[0-9]{1,4}|"+"|".join(sorted(_TAIL_WORDS,key=len,reverse=True))+")"
+_OTHER_TAILS = re.compile(r"\b(?:у меня|мои)\s+(?:(?:по канону|всего|ровно)\s+)*(?P<n>"+_COUNT+r")\s+хвост(?:а|ов)?\b",re.I)
+
+
+def _wrong_count(count):
+    return int(count)!=TAILS if count.isascii() and count.isdigit() else count!="тридцать"
+
+
 _WRONG_TITLE = re.compile(r"\b(?:одно|дву|тр[её]х|четыр[её]х|пяти|шести|семи|восьми|девяти|десяти|двенадцати|пятнадцати|двадцати|сорока|пятидесяти|сто)хвост\w*\b", re.I)
 # Only an unquoted, whole narration with the named queen as subject: not
 # foreign characters, disguises, alternate canon, or a request to edit a quote.
@@ -65,8 +73,8 @@ def _norm(s):
 
 _FIXED_DECLARATION = re.compile(
     r"(?:канон тэнмиюки\s*[:—-]\s*(?:у (?:нее|тэнмиюки) )?(?:(?:всего|ровно) )?|"
-    r"тэнмиюка имеет ровно |у тэнмиюки (?:по канону (?:ровно )?|всего ))"
-    r"(?P<n>[0-9]{1,3}) хвост(?:а|ов)?")
+    r"(?:по канону )?(?:тэнмиюка имеет |у тэнмиюки )(?:(?:по канону|ровно|всего) )*)"
+    r"(?P<n>"+_COUNT+r") хвост(?:а|ов)?")
 
 def canon_conflict(text):
     """Check ONE complete selected note, not a quotation or concatenated prompt."""
@@ -74,7 +82,16 @@ def canon_conflict(text):
         return False
     value=" ".join(text.casefold().replace("ё","е").split()).rstrip(".")
     match=_FIXED_DECLARATION.fullmatch(value)
-    return bool(match and int(match["n"])!=TAILS)
+    return bool(match and _wrong_count(match["n"]))
+
+
+def _asserts_real_body(answer):
+    if not isinstance(answer,str) or len(answer)>24000:
+        return False
+    # Fictional examples and explicit corrections must not be reinterpreted.
+    if _LITERAL.search(answer) or re.search(r"\b(?:в (?:этой |нашей )?(?:сцене|роли|истории|игре)|по сюжету|вымысел|это не(?:правда| так)|оговорилась)\b",_norm(answer)):
+        return False
+    return any(_FALSE_BODY.fullmatch(_norm(m[1])) for m in re.finditer(r"([^.!?\n]+)([.!?]+|$)",answer) if "?" not in m[2])
 
 
 def _canonical_identity():
@@ -107,7 +124,7 @@ def review_reply(question: str, answer: str, history=()) -> str:
         return "Я ИИ-помощница Тэнмиюка. Королева-лисица — моя художественная личность в переписке."
     if _REAL_AFFECTION.fullmatch(q) and _FALSE_AFFECTION.fullmatch(a):
         return "Не буквально, хозяин. В истории Тэнмиюка может любить, а я не испытываю человеческой влюблённости."
-    if factual_identity(q) == "body" and _FALSE_BODY.fullmatch(a):
+    if factual_identity(q) == "body" and _asserts_real_body(answer):
         return "В реальности нет, хозяин. Я могу описать такой жест в сцене, но физического тела у меня нет."
     if _REAL.search(q):
         return answer
@@ -131,12 +148,12 @@ def review_reply(question: str, answer: str, history=()) -> str:
         # not become false just because a second character has fewer tails.
         a=re.sub(r'«[^«»]*»|"[^"\n]*"|“[^“”]*”', " ", a)
     if _IDENTITY.fullmatch(q):
-        if not _SELF_NAME.search(a) or not _RIGHT_TAILS.search(a) or _BOILER.search(a) or _FORMAL.search(a) or re.search(r"(?:я|я тэнмиюка|я тэнмиюка,|я тэнмиюка —)\s+(?:великая |гордая )?"+_WRONG_TITLE.pattern,a) or any(int(m["n"]) != TAILS for m in _OTHER_TAILS.finditer(a)):
+        if not _SELF_NAME.search(a) or not _RIGHT_TAILS.search(a) or _BOILER.search(a) or _FORMAL.search(a) or re.search(r"(?:я|я тэнмиюка|я тэнмиюка,|я тэнмиюка —)\s+(?:великая |гордая )?"+_WRONG_TITLE.pattern,a) or any(_wrong_count(m["n"]) for m in _OTHER_TAILS.finditer(a)):
             return _fresh_fallback(question,history,_canonical_identity(),
                 f"Меня зовут {NAME}, хозяин. Я тридцатихвостая королева-лисица.")
         return answer
     if _TAILS.fullmatch(q):
-        if not _RIGHT_TAILS.search(a) or _BOILER.search(a) or _FORMAL.search(a) or any(int(m["n"]) != TAILS for m in _OTHER_TAILS.finditer(a)):
+        if not _RIGHT_TAILS.search(a) or _BOILER.search(a) or _FORMAL.search(a) or any(_wrong_count(m["n"]) for m in _OTHER_TAILS.finditer(a)):
             return f"У меня {TAILS} хвостов, хозяин."
         return answer
     # Short invitations are established in-character gestures. Keep a story

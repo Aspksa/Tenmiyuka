@@ -28,6 +28,9 @@ try {
     Push-Location $testRoot
     try {
         Run-Check $first @('-ForcePortable','-CheckOnly')
+        if (@(Get-ChildItem -LiteralPath (Join-Path $first '.runtime') -Directory | Where-Object Name -Like 'node-v*').Count -ne 0) { throw 'Python-only startup downloaded Node.' }
+        if (-not (Select-String -Quiet -SimpleMatch 'Node.js: not needed; full Python server available.' (Join-Path $first 'logs/launch.log'))) { throw 'Node-free startup not recorded.' }
+        Run-Check $first @('-ForcePortable','-WithNode','-CheckOnly')
         $databaseHash=(Get-FileHash -LiteralPath (Join-Path $first 'data\tenmiyuka.sqlite3')).Hash
         Run-Check $first @('-ForcePortable','-Offline','-BackupDB')
         $copies=@(Get-ChildItem -LiteralPath (Join-Path $first 'data\backups') -Filter '*.sqlite3')
@@ -47,7 +50,7 @@ try {
         $nodeHash=(Get-FileHash -LiteralPath $nodeExe).Hash
         [IO.File]::WriteAllText($pythonExe,'broken')
         [IO.File]::WriteAllText($nodeExe,'broken')
-        Run-Check $second @('-ForcePortable','-Offline','-CheckOnly')
+        Run-Check $second @('-ForcePortable','-WithNode','-Offline','-CheckOnly')
         if ((Get-FileHash -LiteralPath (Join-Path $second 'main.py')).Hash -ne $expected) { throw 'Source recovery incorrect.' }
         if ((Get-FileHash -LiteralPath $pythonExe).Hash -ne $pythonHash) { throw 'Python recovery incorrect.' }
         if ((Get-FileHash -LiteralPath $nodeExe).Hash -ne $nodeHash) { throw 'Node recovery incorrect.' }

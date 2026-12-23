@@ -34,9 +34,11 @@
 <div class="persona-title">Тэнмиюка · Королева 30 хвостов</div>
 <h2>Чем помочь, хозяин?</h2>
 <p id="hint">Подключите Cloud.ru, чтобы начать диалог.</p>
-<button id="setup"><svg><use href="#cloud"/></svg>Подключить Cloud.ru</button>
+<button id="setup"><svg><use href="#cloud"/></svg><span id="setupLabel">Подключить Cloud.ru</span></button>
 </div>
+<button type="button" class="historyPage" id="olderPage" hidden>Загрузить предыдущие сообщения</button>
 <div id="messages" role="log" aria-live="polite"></div>
+<button type="button" class="historyPage" id="newerPage" hidden>Загрузить следующие сообщения</button>
 </div>
 <div class="compose">
 <button type="button" class="jumpLatest" id="jumpLatest" hidden aria-label="К последнему ответу"><svg aria-hidden="true"><use href="#down"/></svg>К последнему ответу</button>
@@ -45,7 +47,7 @@
 <form id="sendForm">
 <textarea rows="2" id="text" maxlength="12000" placeholder="Напишите сообщение…" title="Черновик хранится на этом компьютере. Не вставляйте секреты." aria-label="Сообщение"></textarea>
 <div class="row"><button id="attach" type="button" title="Выбрать файлы проекта" aria-label="Выбрать файлы проекта"><svg><use href="#plus"/></svg><span id="attached">Файлы</span></button>
-<span id="activeModel"></span>
+<button type="button" id="activeModel" title="Модель" aria-label="Выбрать модель" hidden></button>
 <button id="send" class="primary icon" title="Отправить" aria-label="Отправить" disabled><svg><use href="#up"/></svg></button></div>
 </form>
 <small id="draftStatus" role="status"></small>
@@ -54,6 +56,7 @@
 </section>
 <aside id="side" aria-label="Настройки, память и проект">
 <div class="row"><h2><svg><use href="#cloud"/></svg>Cloud.ru</h2><button id="closeSide" class="icon" aria-label="Закрыть"><svg><use href="#close"/></svg></button></div>
+<button id="openGrowth" type="button" class="quickGrowth">Дерево развития · Душа</button>
 <p id="connection" class="dot" role="status">Нет подключения</p>
 <form id="keys" autocomplete="off">
 <label for="key">API-ключ</label>

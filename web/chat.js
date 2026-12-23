@@ -1,7 +1,8 @@
 'use strict';
 const $ = id => document.getElementById(id);
 let token, state, models = [], selected = '', current = '', busy = false, connected = false;
-let permission = '', loading = false;
+let permission = '', loading = false, localBusy = false, sendInFlight = false;
+let historyPage={nextBeforeId:null,nextAfterId:null};
 // Drafts live beside the histories in the local database, not in this origin's
 // localStorage: the BAT may choose a new port on every launch.
 let draft = null, saveTask = null, saveTimer = 0, saveError = '', recoveryState = '';
@@ -80,30 +81,33 @@ function setup() {
 function controls() {
   const hasKey = state && state.key !== 'none';
   const ready = connected && selected && !blocked();
-  $('connect').disabled = busy || blocked() || !$('key').value.trim();
+  $('connect').disabled = busy || localBusy || blocked() || !$('key').value.trim();
   $('key').disabled = busy || blocked();
   $('remember').disabled = busy || blocked() || !state.windows;
-  $('models').disabled = busy || blocked() || !connected;
-  $('refresh').disabled = busy || blocked() || !hasKey;
+  $('models').disabled = busy || localBusy || blocked() || !connected;
+  $('refresh').disabled = busy || localBusy || blocked() || !hasKey;
   $('streamOption').hidden = state?.streaming!==true;
   $('streamAnswer').disabled = busy || blocked() || state?.streaming!==true;
-  $('send').disabled = busy || !draft || Boolean(draft.requestId) || !ready || !$('text').value.trim();
+  $('send').disabled = busy || localBusy || !draft || Boolean(draft.requestId) || !ready || !$('text').value.trim();
   $('text').disabled = !draft || !state || state.safe || busy;
   $('project').disabled = $('autoRecall').disabled = busy || blocked();
   $('attach').disabled = busy || blocked();
-  $('new').disabled = $('historyButton').disabled = busy || !state;
+  $('new').disabled = busy || localBusy || !state;
+  $('historyButton').disabled = localBusy || !state || (busy&&!sendInFlight);
   $('replace').disabled = busy || blocked();
-  $('forget').disabled = busy || !state || state.safe;
+  $('forget').disabled = localBusy || !state || state.safe || (busy&&!sendInFlight);
   $('activeModel').textContent = ready ? selected.split('/').pop() : '';
+  $('activeModel').title=ready?selected:'';$('activeModel').setAttribute('aria-label',ready?'Модель: '+selected+'. Открыть список моделей':'Выбрать модель');$('activeModel').hidden=!ready;$('activeModel').disabled=busy;
+  $('olderPage').disabled=$('newerPage').disabled=busy;
   $('attached').textContent = files().length ? 'Файлов ' + files().length : 'Файлы';
   $('setup').hidden = Boolean(ready || blocked());
-  $('setup').textContent = connected && !selected ? 'Выбрать модель' : hasKey ? 'Настроить Cloud.ru' : 'Подключить Cloud.ru';
+  $('setupLabel').textContent = connected && !selected ? 'Выбрать модель' : hasKey ? 'Настроить Cloud.ru' : 'Подключить Cloud.ru';
   $('hint').textContent = !state ? 'Запуск приложения…' : state.safe ? 'Резервный режим. История доступна для чтения.' :
     state.offline ? 'Офлайн-режим. Для чата перезапустите без -Offline.' :
     ready ? 'Задайте вопрос или выберите файлы проекта.' : connected ? 'Выберите модель в настройках, чтобы продолжить.' : 'Подключите Cloud.ru, чтобы начать диалог.';
   $('recoveryBar').hidden = !draft?.requestId;
   $('checkResult').disabled = $('releaseRequest').disabled = busy || !draft?.requestId;
-  $('releaseRequest').hidden = state?.safe || !['unknown','not_found','deleted'].includes(recoveryState);
+  $('releaseRequest').hidden = state?.safe || !['unknown','not_found','deleted','rejected'].includes(recoveryState);
   const info = models.find(m => m.id === selected);
   $('billing').textContent = ready ? (info?.billable === false ? 'По данным каталога модель бесплатная.' :
     'Cloud.ru может списать средства за генерацию ответа.') : connected ? 'Модель не выбрана. Запрос не будет отправлен.' : 'Модели загрузятся после подключения.';
@@ -140,6 +144,16 @@ async function run(fn, target = 'notice') {
     note(message, target);
     if (target === 'cloudError') panel(true);
   } finally { busy = false; loading = false; controls(); }
+}
+// These local operations don't start or replay a provider call. During an
+// in-flight turn the main send lock remains held; only the backend's safe
+// forget/delete-other paths are available, not switching/composing a chat.
+async function runLocal(fn,target='notice'){
+  if(!busy)return run(fn,target);
+  if(!sendInFlight||localBusy)return;
+  localBusy=true;controls();
+  try{await fn();}catch(e){note(e.message||'Локальная операция недоступна.',target);}
+  finally{localBusy=false;controls();}
 }
 function catalog(data) {
   models = data.models;
@@ -182,8 +196,8 @@ $('replace').onclick = () => {
   controls();
 };
 $('forget').onclick = () => {
-  if (!confirm('Удалить ключ Cloud.ru из приложения? История диалогов сохранится.')) return;
-  run(async () => {
+  if (!confirm('Удалить ключ Cloud.ru из приложения? История диалогов сохранится.'+(busy?' Уже отправленный запрос может завершиться; это не отмена генерации.':''))) return;
+  runLocal(async () => {
     await request('forget');
     permission = '';
     $('key').value = '';
@@ -315,12 +329,36 @@ function readingScene(prompt,previous) {
     /^(?:напиши|опиши|покажи) (?:новую|следующую) (?:сцену|главу)/u.test(cue);
   return {active:true,location,boundary};
 }
+// A restrained text-only Markdown presentation. Keep original characters in
+// textContent/native selection; never parse HTML, links, or arbitrary scripts.
+function renderWorkMarkdown(node,text){
+  if(text.length>200000||!/(?:^#{1,6}\s|\*\*[^*\n]+\*\*|^\s*[-+]\s)/m.test(text))return false;
+  const lines=text.match(/[^\r\n]*(?:\r\n|\r|\n|$)/g)||[];let fenced=false,count=0;
+  const fragment=document.createDocumentFragment();
+  const raw=(t)=>document.createTextNode(t);
+  function marked(t){const m=document.createElement('span');m.className='mdMarker';m.setAttribute('aria-hidden','true');m.textContent=t;return m;}
+  for(const entire of lines){
+    if(!entire)continue;if(++count>2048)return false;
+    const line=entire.replace(/[\r\n]+$/,'');const ending=entire.slice(line.length);
+    if(/^\s*(?:```|~~~)/.test(line)){fenced=!fenced;fragment.append(raw(entire));continue;}
+    if(fenced||/^\s{4}|^\s*>|`|<[^>]*>/.test(line)){fragment.append(raw(entire));continue;}
+    const head=/^(#{1,6}\s+)(.+)$/.exec(line);const target=document.createElement('span');
+    target.className=head?'mdHeading':'mdLine';if(head){target.setAttribute('role','heading');target.setAttribute('aria-level',String(Math.min(6,head[1].trim().length)));target.append(marked(head[1]));}
+    const body=head?head[2]:line;let last=0;
+    for(const hit of body.matchAll(/\*\*([^*\r\n]{1,300})\*\*/g)){
+      if(hit.index>0&&body[hit.index-1]==='\\')continue;
+      target.append(raw(body.slice(last,hit.index)),marked('**'));const b=document.createElement('strong');b.textContent=hit[1];target.append(b,marked('**'));last=hit.index+hit[0].length;
+    }
+    target.append(raw(body.slice(last)));fragment.append(target,raw(ending));
+  }
+  node.classList.add('workMarkdown');node.append(fragment);return true;
+}
 function renderAnswer(node,text,scene={}) {
   if(scene.literal){node.textContent=text;return;}
   const explicitScene=Boolean(scene.active);
   const ranges=actionRanges(text);
   const lines=bookLines(text,ranges.length,explicitScene);
-  if(!ranges.length && !lines){node.textContent=text;return;}
+  if(!ranges.length && !lines){if(!explicitScene&&renderWorkMarkdown(node,text))return;node.textContent=text;return;}
   if(lines)node.classList.add('bookProse');
   const fragment=document.createDocumentFragment();
   const marker=char=>{
@@ -353,10 +391,10 @@ function renderAnswer(node,text,scene={}) {
 }
 
 const nearBottom=()=>{const el=$('scroll');return el.scrollHeight-el.scrollTop-el.clientHeight<80;};
-function latestState(){ $('jumpLatest').hidden=!$('messages').children.length || nearBottom(); }
+function latestState(){ $('jumpLatest').hidden=!$('messages').children.length || (nearBottom()&&!historyPage.nextAfterId); }
 function toLatest(){ const el=$('scroll');el.scrollTop=el.scrollHeight;latestState(); }
 $('scroll').addEventListener('scroll',latestState,{passive:true});
-$('jumpLatest').onclick=()=>{toLatest();$('scroll').focus({preventScroll:true});};
+$('jumpLatest').onclick=()=>{if(historyPage.nextAfterId&&current){void run(async()=>{await openThread(current);$('scroll').focus({preventScroll:true});});}else{toLatest();$('scroll').focus({preventScroll:true});}};
 function message(role, text, model = '', follow=true) {
   $('welcome').hidden = true;
   const item = document.createElement('article');
@@ -478,17 +516,45 @@ async function setThread(id, messages = [], local = null, keepView=false) {
   if(readingTop===null)toLatest();else {$('scroll').scrollTop=readingTop;latestState();}
   window.dispatchEvent(new CustomEvent('tenmiyuka:thread',{detail:{id}}));
 }
+function setPage(data={}){
+  historyPage={nextBeforeId:Number.isSafeInteger(data.nextBeforeId)&&data.nextBeforeId>0?data.nextBeforeId:null,nextAfterId:Number.isSafeInteger(data.nextAfterId)&&data.nextAfterId>0?data.nextAfterId:null};
+  $('olderPage').hidden=!historyPage.nextBeforeId;$('newerPage').hidden=!historyPage.nextAfterId;
+}
+async function readHistory(id,anchor=null,withIds=false,extra={}){
+  if(!id)return {messages:[]};
+  const body=state?.historyPaging===true?{id,includeIds:true,limit:40,...(anchor!==null?{aroundId:anchor}:{}),...extra}:anchor===null&&!withIds?{id}:{id,includeIds:true};
+  return request('history',body);
+}
+function visibleHistory(){
+  return [...$('messages').children].map(el=>{
+    const row=renderedRows.get(el);const id=Number(el.dataset.messageId);
+    return row&&Number.isSafeInteger(id)&&id>0&&['assistant','user'].includes(row.role)?{messageId:id,role:row.role,model:row.model,content:row.text}:null;
+  }).filter(Boolean);
+}
 async function openThread(id, anchor = null, keepView=false, withIds=false) {
   await flushDraft();
-  const messages = id ? (await request('history',anchor===null && !withIds?{id}:{id,includeIds:true})).messages : [];
+  const data=await readHistory(id,anchor,withIds),messages=data.messages;
   if(anchor!==null && !messages.some(row=>row.messageId===anchor)) throw Error('Фрагмент больше недоступен.');
-  await setThread(id,messages,null,keepView);
+  setPage(data);await setThread(id,messages,null,keepView);
   if (draft.requestId) await checkResult();
   if(anchor!==null && current===id) {
     const target=[...$('messages').children].find(row=>row.dataset.messageId===String(anchor));
     if(target) { target.tabIndex=-1;target.focus({preventScroll:true});target.scrollIntoView({block:'start'}); }
   }
 }
+async function pageMore(direction){
+  const id=current;const cursor=direction==='older'?historyPage.nextBeforeId:historyPage.nextAfterId;
+  if(!id||!cursor||state?.historyPaging!==true)return;
+  const old=visibleHistory();const data=await readHistory(id,null,true,direction==='older'?{beforeId:cursor}:{afterId:cursor});
+  if(current!==id||!Array.isArray(data.messages))return;
+  const rows=[...new Map([...old,...data.messages].map(r=>[r.messageId,r])).values()].sort((a,b)=>a.messageId-b.messageId);
+  const scroll=$('scroll'),height=scroll.scrollHeight,top=scroll.scrollTop,previous={...historyPage};
+  $('messages').replaceChildren();for(const row of rows){const item=message(row.role,row.content,row.model,false);item.dataset.messageId=String(row.messageId);}
+  setPage(direction==='older'?{nextBeforeId:data.nextBeforeId,nextAfterId:previous.nextAfterId}:{nextBeforeId:previous.nextBeforeId,nextAfterId:data.nextAfterId});
+  scroll.scrollTop=direction==='older'?top+scroll.scrollHeight-height:top;latestState();
+}
+$('olderPage').onclick=()=>run(()=>pageMore('older'));$('newerPage').onclick=()=>run(()=>pageMore('newer'));
+window.TenChat={openSource:(cid,mid)=>run(async()=>{if(typeof cid!=='string'||!Number.isSafeInteger(mid)||mid<=0)throw Error('Источник недоступен.');if(mobile())panel(false);await openThread(cid,mid);})};
 // These are local receipts, never a guess about model reasoning or learning.
 // Only a fresh, successful send can attach them to one verified assistant turn.
 // Never infer use from checking a box, a preview, polling or reopened history.
@@ -537,7 +603,13 @@ async function applyResult(result, sent=null) {
     throw error;
   }
   state.chats = (await request('state')).chats;
-  await openThread(result.id,null,true,Boolean(labels));
+  const priorRows=visibleHistory(),turn=result.turn;
+  const validRow=(r,role)=>r?.role===role&&Number.isSafeInteger(r.messageId)&&r.messageId>0&&typeof r.content==='string'&&typeof r.model==='string';
+  const previous=priorRows.length?priorRows.at(-1).messageId:null;
+  if(state.historyPaging===true&&(!current||result.id===current)&&!historyPage.nextAfterId&&turn&&
+    validRow(turn.user,'user')&&validRow(turn.assistant,'assistant')&&turn.assistant.content===result.answer&&turn.previousId===previous&&turn.user.messageId>=(previous||0)+1&&turn.assistant.messageId>turn.user.messageId){
+    await setThread(result.id,[...priorRows,turn.user,turn.assistant],null,true);
+  }else await openThread(result.id,null,true,Boolean(labels));
   showTurnSignals(result.id,labels,result.answer);
   note('Ответ сохранён в истории.');
 }
@@ -552,6 +624,7 @@ async function checkResult() {
   }
   note(({pending:'Ответ ещё обрабатывается. Можно проверить позже.',
     unknown:'Исход отправки неизвестен. Запрос не повторялся.',
+    rejected:'Запрос отклонён. '+(typeof status.reason==='string'?status.reason:'')+' Запрос не повторялся.',
     not_found:'Запись запроса не найдена. Запрос не повторялся.',
     deleted:'Диалог с ответом был удалён. Запрос не повторялся.'})[status.status] ||
     'Не удалось определить результат. Запрос не повторялся.');
@@ -559,7 +632,7 @@ async function checkResult() {
 }
 $('checkResult').onclick = () => run(checkResult);
 $('releaseRequest').onclick = () => run(async () => {
-  if (!['unknown','not_found','deleted'].includes(recoveryState) ||
+  if (!['unknown','not_found','deleted','rejected'].includes(recoveryState) ||
       !confirm('Закрыть отслеживание? Если вы снова нажмёте отправку, это будет новый запрос с возможной оплатой.')) return;
   const prev = {...draft};
   draft.requestId = draft.sentText = '';
@@ -575,7 +648,7 @@ function historyList() {
     const row = document.createElement('div');
     row.className = 'row';
     const choose = document.createElement('button');
-    choose.textContent = thread.title;
+    choose.textContent = thread.title;choose.disabled=sendInFlight;
     choose.onclick = () => {
       $('history').close();
       run(() => openThread(thread.id));
@@ -583,11 +656,12 @@ function historyList() {
     row.append(choose);
     if (!state.safe) {
       const del = document.createElement('button');
-      del.textContent = 'Удалить';
+      del.textContent = 'Удалить';del.disabled=Boolean(sendInFlight&&thread.id===current);
       del.onclick = () => {
+        if (sendInFlight&&thread.id===current)return;
         if (!confirm('Удалить этот диалог из базы?')) return;
         $('history').close();
-        run(async () => {
+        runLocal(async () => {
           state.chats = (await request('delete', {id:thread.id})).chats;
           if (current === thread.id) { draft = saved = null; await openThread(''); }
         });
@@ -618,7 +692,7 @@ function queueHistorySearch(){
         const quote=document.createElement('span');quote.textContent=turn.text;result.append(quote);
         if(['related','concept','semantic'].includes(turn.matchType))result.title='Приблизительное тематическое или смысловое совпадение';
         else if(['lexical','exact'].includes(turn.matchType))result.title='Совпадение по словам';
-        result.onclick=()=>{ $('history').close();run(()=>openThread(turn.conversationId,turn.userId)); };
+        result.disabled=sendInFlight;result.onclick=()=>{ $('history').close();run(()=>openThread(turn.conversationId,turn.userId)); };
         return result;
       });
       $('threads').replaceChildren(...nodes);
@@ -628,7 +702,7 @@ function queueHistorySearch(){
 }
 $('historySearch').oninput=queueHistorySearch;
 $('history').addEventListener('close',()=>{++historySearchTicket;clearTimeout(historySearchTimer);$('threads').replaceChildren();});
-$('historyButton').onclick = () => run(async () => {
+$('historyButton').onclick = () => runLocal(async () => {
   state.chats = (await request('state')).chats;
   $('historySearch').value='';historySearchState();historyList();
   $('history').showModal();
@@ -751,6 +825,7 @@ $('sendForm').onsubmit = async event => {
     draft.sentText = $('text').value;
     // Never start paid work unless its recovery handle is durably saved.
     try { await flushDraft(); } catch (err) { draft=previous; throw err; }
+    sendInFlight=true;controls(); // Durable id: safe local-only actions can run.
     const follow=nearBottom();
     const own = message('user', text,'',follow);
     const pending = message('pending', 'Тэнмиюка отвечает…','',follow);
@@ -773,13 +848,15 @@ $('sendForm').onsubmit = async event => {
       } catch (_) {
         note(detail + ' Исход отправки неизвестен. Проверьте результат без повтора запроса.');
       }
-    }
+    } finally {sendInFlight=false;controls();}
   });
   $('text').focus({preventScroll:true});
 };
 $('panel').onclick = () => panel(!panelOpen);
 $('closeSide').onclick = () => panel(false);
 $('setup').onclick = setup;
+$('activeModel').onclick=()=>{panel(true);$('models').scrollIntoView({block:'center'});$('models').focus();};
+$('openGrowth').onclick=()=>{panel(true);memory()?.openTree();};
 $('attach').onclick = () => {
   panel(true);
   $('files').open = true;
@@ -818,10 +895,11 @@ async function start() {
     label.append(input, name);
     $('choices').append(label);
   }
+  for(const file of state.unavailableFiles||[]){const info=document.createElement('p');info.className='unavailableFile';info.textContent=file.name+': '+file.reason;$('choices').append(info);}
   keyView();
   const {draft:resume} = await request('draft-get');
   const id = resume?.id ?? state.chats[0]?.id ?? '';
-  await setThread(id,id ? (await request('history',{id})).messages : [],resume);
+  const data=await readHistory(id);setPage(data);await setThread(id,data.messages,resume);
   if (draft.requestId) await run(checkResult);
   controls();
   if (state.key !== 'none' && !blocked()) await run(refresh, 'cloudError');

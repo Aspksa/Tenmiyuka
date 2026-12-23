@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,38 @@ def smoke(base):
         str(ROOT),str(base)],check=False).returncode==0
 
 
+def publish_candidate(base, candidate):
+    """Publish a verified candidate, retaining the old installation if any move fails.
+
+    Backups live outside the disposable stage: even a failed rollback leaves
+    the old files for manual recovery rather than deleting them on cleanup.
+    Caller must close the running server first.
+    """
+    marker = "enabled-" + abi()
+    names = (marker, "assets", abi())
+    backup = Path(tempfile.mkdtemp(prefix="previous-", dir=base))
+    moved_old, installed = [], []
+    try:
+        for name in names:
+            if (base / name).exists():
+                (base / name).replace(backup / name)
+                moved_old.append(name)
+        for name in ("assets", abi(), marker):
+            (candidate / name).replace(base / name)
+            installed.append(name)
+    except BaseException:
+        try:
+            for name in reversed(installed):
+                (base / name).replace(candidate / name)
+            for name in reversed(moved_old):
+                (backup / name).replace(base / name)
+        except OSError:
+            raise RuntimeError(f"Не удалось вернуть предыдущую модель автоматически. Её копия: {backup}")
+        shutil.rmtree(backup, ignore_errors=True)
+        raise
+    shutil.rmtree(backup, ignore_errors=True)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--install",action="store_true",help="explicitly download and enable the local CPU model")
@@ -74,29 +107,28 @@ def main():
         download(PIP_URL,pipfile,4<<20)
         with pipfile.open("rb") as f:
             if hashlib.file_digest(f,"sha256").hexdigest()!=PIP_SHA: raise ValueError("pip verification failed")
+        candidate=stage/"candidate"
+        (candidate/"assets").mkdir(parents=True)
         lock=stage/"wheels.txt"
         lock.write_text("\n".join(k+" "+" ".join("--hash=sha256:"+h for h in values) for k,values in WHEELS.items()),"ascii")
         subprocess.run([sys.executable,"-I","-B","-c","import sys,runpy;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('pip',run_name='__main__')",
                         str(pipfile),"--isolated","--disable-pip-version-check","--no-input","install","--no-cache-dir",
                         "--index-url","https://pypi.org/simple","--no-deps","--only-binary=:all:","--require-hashes",
-                        "--target",str(stage/"libs"),"-r",str(lock)],check=True)
+                        "--target",str(candidate/abi()),"-r",str(lock)],check=True)
         for name,expected in ASSETS.items():
-            dest=stage/Path(name).name
+            dest=candidate/"assets"/Path(name).name
             installed=base/"assets"/dest.name
-            if installed.is_file() and verify_asset(installed,expected): continue
-            url=f"https://huggingface.co/{MODEL}/resolve/{REVISION}/{name}?download=true"
-            download(url,dest,expected[0])
+            if installed.is_file() and verify_asset(installed,expected):
+                shutil.copyfile(installed,dest)
+            else:
+                url=f"https://huggingface.co/{MODEL}/resolve/{REVISION}/{name}?download=true"
+                download(url,dest,expected[0])
             if not verify_asset(dest,expected): raise ValueError("Model verification failed")
-        enabled.unlink(missing_ok=True)
-        (base/"assets").mkdir(exist_ok=True)
-        for name in ASSETS:
-            f=stage/Path(name).name
-            if f.exists(): f.replace(base/"assets"/f.name)
-        if (base/abi()).exists(): (base/abi()).replace(stage/"previous")
-        (stage/"libs").replace(base/abi())
-        if not smoke(base):
-            raise SystemExit("Модель не запустилась на этом CPU или отсутствует системная библиотека. Поиск по словам сохранён.")
-        enabled.write_text(REVISION+"\n",encoding="ascii")
+        # Smoke-test the complete candidate before touching old files or marker.
+        if not smoke(candidate):
+            raise SystemExit("Новая модель не запустилась. Предыдущая установка не изменена; поиск по словам сохранён.")
+        (candidate/enabled.name).write_text(REVISION+"\n",encoding="ascii")
+        publish_candidate(base,candidate)
     print("Готово. Перезапустите Tenmiyuka.bat. Для отключения удалите файл "+enabled.name+" из .runtime/semantic.")
 
 

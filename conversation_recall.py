@@ -14,7 +14,7 @@ import persistent_vectors as persistent
 
 from cloudru import ChatError
 from memory import _ID, _SELECT as NOTES, _entry, _terms
-from local_retrieval import _private, words_for, aggregate, term_key, fiction_text, parse_archive, date_filter
+from local_retrieval import _private, words_for, aggregate, term_key, fiction_text, texts_fictional, parse_archive, date_filter
 
 
 def _now():
@@ -157,7 +157,7 @@ def _render(row, cid, secret, fiction=False):
     if any(_private(s,secret) for s in (title,user,answer)) or not _time(us) or not _time(ans):
         return None
     time_label = _time(ans).strftime("%Y-%m-%d %H:%M UTC")
-    label = "Цитата вымышленной сцены" if fiction or fiction_text(user) or fiction_text(answer) else "Фрагмент прошлого диалога"
+    label = "Цитата вымышленной сцены" if fiction or texts_fictional(user, answer) else "Фрагмент прошлого диалога"
     text = (f"{label} «{title}» · {time_label}\n"
             f"Пользователь: {user}\nТэнмиюка: {answer}")
     # Bind source, destination, timestamps, both raw contents and their exact display.
@@ -228,7 +228,8 @@ def _situated_lesson(con, text, model, secret):
     trials and revoked or stale sources are not attributable.
     """
     from local_retrieval import situation_key
-    if not isinstance(model,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,150}",model):
+    from cloudru import valid_model_id
+    if not valid_model_id(model):
         return None
     current=situation_key(text)
     if not current:

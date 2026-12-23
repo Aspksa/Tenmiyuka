@@ -91,8 +91,42 @@ _FICTION = re.compile(r"\b(?:в (?:нашей |этой )?(?:вымышленн�
                       r"вымышленное событие|внутри сцены|по сюжету|в роли|мы в тронном зале)\b",re.I)
 
 
+# This migration changes derived scope flags only, inside storage's backed-up
+# upgrade transaction. Its SQL entry is distinct from other migration tuples.
+SCOPE_REPAIR_MIGRATION=("SELECT 'tenmiyuka_history_scope_v2'",)
+_EXIT_FRAME=re.compile(r"^(?:(?:пожалуйста|давай)[, ]+)?(?:вне (?:сцены|роли|игры)|в реальной жизни|в реальности|без отыгрыша)\b",re.I)
+_AUTHOR_FRAME=re.compile(r"^(?:(?:по (?:авторскому )?замыслу|в (?:нашей истории|биографии героини))[:,]? "
+                         r"(?:(?:в детстве|в юности|перед коронацией|после коронации) )?(?:тэнмиюка|королева)\b|"
+                         r"(?:тэнмиюка|королева) (?:в нашей истории|по замыслу)\b|пусть (?:тэнмиюка|королева)\b)",re.I)
+_QUOTES=re.compile(r'«[^»]*(?:»|$)|“[^”]*(?:”|$)|„[^“”]*(?:[“”]|$)|"[^"]*(?:"|$)|`[^`]*(?:`|$)',re.S)
+
 def fiction_text(s):
-    return bool(_FICTION.search(s))
+    if not isinstance(s,str): return False
+    s=" ".join(_QUOTES.sub(" ",s).split())
+    if _EXIT_FRAME.match(s):return False
+    return bool(_AUTHOR_FRAME.match(s) or _FICTION.search(s))
+
+def texts_fictional(text,answer):
+    # The user's explicit real-world exit takes precedence even when the answer
+    # discusses the scene. The model cannot undo that boundary with a quotation.
+    return not _EXIT_FRAME.match(text.lstrip()) and (fiction_text(text) or fiction_text(answer))
+
+def repair_fiction_scope(con):
+    """Streaming one-time upgrade; only update flags changed by corrected framing.
+    Original history stays local; the vector invalidation trigger drops stale scopes.
+    Keep old valid inherited scene flags instead of recomputing from lost checkpoints.
+    """
+    for cid,uid,aid,flag,user,answer in con.execute("""SELECT h.cid,h.user_id,h.answer_id,h.fiction,u.content,a.content
+        FROM history_pair_index h JOIN messages u ON u.id=h.user_id JOIN messages a ON a.id=h.answer_id
+        ORDER BY h.answer_id"""):
+        if _EXIT_FRAME.match(user.lstrip()): corrected=0
+        elif texts_fictional(user,answer): corrected=1
+        elif flag and (_FICTION.search(user) or _FICTION.search(answer)):
+            # An old match only in quotes is not evidence the exchange was
+            # fictional. Retain its status if the same local scene was active.
+            corrected=int(_inherited_fiction(con,cid,uid,aid,user,answer))
+        else:continue
+        if corrected!=flag:con.execute("UPDATE history_pair_index SET fiction=? WHERE answer_id=?",(corrected,aid))
 
 
 def words_for(text):
@@ -123,23 +157,24 @@ def aggregate():
             "COUNT(DISTINCT CASE WHEN k.literal=1 THEN k.ord END) AS direct")
 
 
+def _inherited_fiction(con,cid,uid,aid,text,answer):
+    from scene_continuity import has_active_scene
+    from scene_checkpoints import locally_fictional
+    from dialogue_context import scene_intent
+    h=con.execute("""SELECT role,content FROM messages WHERE conversation_id=? AND id<?
+                     ORDER BY id DESC LIMIT 10""",(cid,uid)).fetchall()
+    history=[{"role":r,"content":c} for r,c in reversed(h)]
+    current=history+[{"role":"user","content":text},{"role":"assistant","content":answer}]
+    return (locally_fictional(con,cid,uid,aid,text) or has_active_scene(current) or has_active_scene(history)) and scene_intent(text,history)!="stop" and not re.search(
+        r"^(?:вне (?:сцены|роли)|в реальной жизни|в реальности|без отыгрыша)\b",text,re.I)
+
+
 def index_pair(con,cid,uid,aid,text,answer,*,secret=None):
     if (not text or not answer or len(text)>12000 or len(answer)>24000
             or _private(text,secret) or _private(answer,secret)):
         return
-    fictional=fiction_text(text) or fiction_text(answer)
-    if not fictional:
-        # A plain continuation in an already established fictional thread still
-        # is not evidence that the scene happened in the physical world.
-        from scene_continuity import has_active_scene
-        from scene_checkpoints import locally_fictional
-        from dialogue_context import scene_intent
-        h=con.execute("""SELECT role,content FROM messages WHERE conversation_id=? AND id<?
-                         ORDER BY id DESC LIMIT 10""",(cid,uid)).fetchall()
-        history=[{"role":r,"content":c} for r,c in reversed(h)]
-        current=history+[{"role":"user","content":text},{"role":"assistant","content":answer}]
-        fictional=(locally_fictional(con,cid,uid,aid,text) or has_active_scene(current) or has_active_scene(history)) and scene_intent(text,history)!="stop" and not re.search(
-            r"^(?:вне (?:сцены|роли)|в реальной жизни|в реальности|без отыгрыша)\b",text,re.I)
+    fictional=texts_fictional(text,answer) or (not _EXIT_FRAME.match(text.lstrip()) and
+                _inherited_fiction(con,cid,uid,aid,text,answer))
     terms=set(_terms(text)) | set(_terms(answer))
     keys={term_key(w) for w in terms if len(w)>=3 and w not in _GENERIC}
     if not keys: return
@@ -198,7 +233,8 @@ def repair_pending(con):
 # A provider model ID, not a local persona. Identical IDs can resume only a
 # contiguous run, not old turns from before an intervening model or bad pair.
 def model_history(rows, model):
-    if not isinstance(model,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,150}",model):
+    from cloudru import valid_model_id
+    if not valid_model_id(model):
         return []
     if not isinstance(rows,(list,tuple)):
         return []

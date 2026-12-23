@@ -172,18 +172,21 @@ def record_checkpoint(conn,cid,user_id,answer_id,text,answer,*,secret=None):
     if cmd and lines and (existing or (cmd[2] and cmd[0]=="open")):
         action,name,_,body=cmd
         target=conn.execute(_LINE_SELECT+" AND name=?",(cid,name)).fetchone()
-        if active_line:
+        preserve_active=(action=="close" and active_line and name!=active_line)
+        if active_line and not preserve_active:
             conn.execute("UPDATE scene_lines SET status='paused' WHERE cid=? AND name=?",(cid,active_line))
-        active_line=None
-        if action=="open":
+        if action=="close" and target:
+            conn.execute("UPDATE scene_lines SET status='closed',state_json='{}',events_json='[]',last_id=? WHERE cid=? AND name=?",(answer_id,cid,name))
+        if preserve_active:
+            # Administrative closure of another branch is not an event in the active one.
+            body,answer="","Хорошо."
+        elif action=="open":
             # A fresh opening never copies anchors, even when reusing a name.
             active_line,line_first,seed=name,user_id,None
         elif action=="resume" and target and _branch(target,row) is not None:
             active_line,line_first,seed=name,target[2],_branch(target,row)
         else:
-            seed=None
-            if action=="close" and target:
-                conn.execute("UPDATE scene_lines SET status='closed',state_json='{}',events_json='[]',last_id=? WHERE cid=? AND name=?",(answer_id,cid,name))
+            active_line,seed=None,None
         text=("В нашей сцене: "+body) if active_line else "В нашей сцене"
         if not active_line:
             # A closed/nonexistent branch must not take on model-generated evidence.
@@ -191,6 +194,10 @@ def record_checkpoint(conn,cid,user_id,answer_id,text,answer,*,secret=None):
                 conn.execute("DELETE FROM scene_checkpoints WHERE cid=?",(cid,))
                 return
             answer="Хорошо."
+    if existing and stage.opaque_speech(text):
+        # Ambiguous direct speech isn't positive evidence of an exit or
+        # permission to change props. Advance the source revision only.
+        text,answer="Продолжи нашу сцену","Хорошо."
     # Explicit recall is not itself a new story event.
     if seed is not None and _RECALL.fullmatch(line.rstrip(" .!?")):
         text="Продолжи нашу сцену"
@@ -230,7 +237,7 @@ def backfill_checkpoints(conn):
 
 def _suitable(text,count):
     line=stage._line(text).rstrip(" .!?")
-    if not line or stage._RESET.search(line) or stage._ALT.search(line) or stage._BANNED_CLAUSE.search(line):
+    if not line or stage._RESET.search(line) or stage._ALT.search(line) or (line not in DIRECTOR and stage._BANNED_CLAUSE.search(line)):
         return False
     if _RECALL.fullmatch(line):
         return True
