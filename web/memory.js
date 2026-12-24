@@ -117,7 +117,7 @@
     quote.setAttribute('aria-label',caption);
     return quote;
   }
-  const soulFacetLabels={biography:'Биография',childhood:'Детство', 'coming-of-age':'Взросление',formative:'Становление характера',dream:'Мечта',aspiration:'Стремление',tradition:'Традиция', 'favorite-place':'Любимое место','favorite-music':'Любимая музыка','favorite-book':'Любимая книга','favorite-activity':'Любимое занятие',symbol:'Символ',association:'Ассоциация',reflection:'Размышление',milestone:'Важная веха',belief:'Убеждение',lesson:'Урок героини','revealed-trait':'Новая грань характера',decision:'Решение','decision-outcome':'Последствие', 'honor-code':'Кодекс чести','power-cost':'Цена могущества','past-mystery':'Тайна прошлого','tail-symbolism':'Символика хвостов','inner-conflict':'Внутреннее противоречие','cherished-memory':'Дорогое воспоминание','public-private':'При дворе и наедине','pride-choice':'Гордость в поступках','court-tastes':'Одежда, украшения и атмосфера','object-memory':'Память вещей','story-writing':'Письма и дневники','trust-episode':'Эпизод доверия','care-action':'Забота в поступках','shared-episode':'Совместное событие','shy-pride':'Смущение за гордостью','reconciliation':'Разногласия и примирения','story-language':'Свои фразы и обычаи'};
+  const soulFacetLabels={value:'Ценности',interest:'Интерес',biography:'Биография',childhood:'Детство', 'coming-of-age':'Взросление',formative:'Становление характера',dream:'Мечта',aspiration:'Стремление',tradition:'Традиция', 'favorite-place':'Любимое место','favorite-music':'Любимая музыка','favorite-book':'Любимая книга','favorite-activity':'Любимое занятие',symbol:'Символ',association:'Ассоциация',reflection:'Размышление',milestone:'Важная веха',belief:'Убеждение',lesson:'Урок героини','revealed-trait':'Новая грань характера',decision:'Решение','decision-outcome':'Последствие', 'honor-code':'Кодекс чести','power-cost':'Цена могущества','past-mystery':'Тайна прошлого','tail-symbolism':'Символика хвостов','inner-conflict':'Внутреннее противоречие','cherished-memory':'Дорогое воспоминание','public-private':'При дворе и наедине','pride-choice':'Гордость в поступках','court-tastes':'Одежда, украшения и атмосфера','object-memory':'Память вещей','story-writing':'Письма и дневники','trust-episode':'Эпизод доверия','care-action':'Забота в поступках','shared-episode':'Совместное событие','shy-pride':'Смущение за гордостью','reconciliation':'Разногласия и примирения','story-language':'Свои фразы и обычаи'};
   function suggestion(e) {
     const row = elem('article'); row.className = 'experienceCard';
     const specifics={topic:'Открытая тема',joke:'Своя шутка',expression:'Наше выражение',moment:'Важный момент',scene:'Событие художественной сцены','scene-tradition':'Традиция из общей сцены','scene-decision':'Решение королевы','scene-outcome':'Последствие решения',character:'Художественный вкус Тэнмиюки',knowledge:'Знание из разговора','style-error':'Замеченная ошибка общения','tone-reaction':'Реакция на тон','topic-reaction':'Реакция на тему','emotion-context':'Эмоция в прошлом разговоре','topic-interest':'Интерес к теме','observed-habit':'Новая привычка из опыта',success:'Что помогло',failure:'Что не помогло'};
@@ -636,6 +636,36 @@
         marks.push(field(row.label,row.detail,refs,row.state));
     }
     page('Что меняется',marks,'Пока нет подтверждённых перемен.');
+    // Read-only stages: a later accepted application is distinct from an outcome.
+    // No synthetic score, timestamps or claims of inner feeling.
+    if(Array.isArray(journal.practiceChecks)){
+      const branches=[];
+      const statuses=new Set(['pending','applied','reviewed']);
+      for(const row of bounded(journal.practiceChecks,6)){
+        const refs=refsOf(row);
+        if(!refs.length||!statuses.has(row?.status)||typeof row.label!=='string'||
+            typeof row.state!=='string'||typeof row.detail!=='string')continue;
+        const branch=elem('li');branch.className='soulPath';branch.dataset.state=row.status;
+        const header=elem('div');header.className='soulPathHeader';
+        header.append(elem('strong',row.label),elem('span',row.state));
+        branch.append(header,elem('p',row.detail));
+        const trail=elem('ol');trail.className='soulPathTrail';
+        const distinct=new Set();
+        for(const step of bounded(row.steps,8)){
+          const ref=step?.source;
+          if(typeof step?.label!=='string'||typeof step.text!=='string'||
+              typeof ref?.conversationId!=='string'||!Number.isSafeInteger(ref.messageId)||ref.messageId<=0||
+              !refs.some(r=>r.conversationId===ref.conversationId&&r.messageId===ref.messageId))continue;
+          const key=ref.conversationId+':'+ref.messageId+':'+step.label;
+          if(distinct.has(key))continue;distinct.add(key);
+          const point=elem('li');point.append(elem('strong',step.label),elem('p',step.text),
+            sourceControl('К сообщению №'+ref.messageId,ref));trail.append(point);
+        }
+        if(!trail.childElementCount)continue;
+        branch.append(trail);branches.push(branch);
+      }
+      page('Путь становления',branches,'Пока нет принятых изменений. Подтверди наблюдение в «Опыте», затем опиши следующий сопоставимый выбор королевы.');
+    }
     const lines=[];
     for(const row of bounded(journal.chronicle,10)){
       const refs=refsOf(row);
@@ -714,9 +744,9 @@
       }
       folded.append(base);
     }
-    const sections=[['Королева при дворе и наедине',['public-private','pride-choice','court-tastes','shy-pride']],['Отношения в художественной истории',['trust-episode','care-action','shared-episode','reconciliation','story-language']],['Письма, дневники и вещи',['story-writing','object-memory']],['Кодекс и внутренний мир',['honor-code','power-cost','tail-symbolism','inner-conflict']],['Нераскрытые и раскрытые тайны',['past-mystery']],['Жизнь и становление',['biography','childhood','coming-of-age','formative','milestone']],
+    const sections=[['Королева при дворе и наедине',['public-private','pride-choice','court-tastes','shy-pride']],['Отношения в художественной истории',['trust-episode','care-action','shared-episode','reconciliation','story-language']],['Письма, дневники и вещи',['story-writing','object-memory']],['Кодекс и внутренний мир',['value','honor-code','power-cost','tail-symbolism','inner-conflict']],['Нераскрытые и раскрытые тайны',['past-mystery']],['Жизнь и становление',['biography','childhood','coming-of-age','formative','milestone']],
       ['Мечты и убеждения',['dream','aspiration','belief','revealed-trait']],
-      ['То, что ей дорого',['tradition','favorite-place','favorite-music','favorite-book','favorite-activity','symbol','association','cherished-memory']],
+      ['То, что ей дорого',['interest','tradition','favorite-place','favorite-music','favorite-book','favorite-activity','symbol','association','cherished-memory']],
       ['Размышления и решения',['reflection','lesson','decision','decision-outcome']]];
     const entries=bounded(bio?.entries,64).filter(x=>x?.status==='confirmed'&&typeof x.text==='string'&&typeof x.facet==='string'&&Object.hasOwn(soulFacetLabels,x.facet)&&Number.isSafeInteger(x.messageId)&&x.messageId>0&&Number.isSafeInteger(x.version)&&x.version>0);
     const stages={'childhood':'Детство','youth':'Юность','before-coronation':'Перед коронацией','after-coronation':'После коронации'};
@@ -734,8 +764,36 @@
         const when=stamp&&Number.isFinite(stamp.valueOf())?'Запись '+stamp.toLocaleDateString('ru-RU')+' · ':'';
         const stage=Object.hasOwn(stages,row.lifeStage)?stages[row.lifeStage]+' · ':'';
         const writing=row.facet==='story-writing'&&['letter','diary'].includes(row.writing?.kind)&&typeof row.writing.body==='string';
+        const validText=v=>typeof v==='string'&&v.trim().length>0;
+        const values=row.worldview, dilemma=row.dilemma, progress=row.aspirationProgress, interest=row.interestState;
+        const goodValues=row.facet==='value'&&validText(values?.context)&&Array.isArray(values.priorities)&&
+          values.priorities.length>=2&&values.priorities.length<=5&&values.priorities.every(validText);
+        const goodDilemma=row.facet==='inner-conflict'&&[dilemma?.situation,dilemma?.choice,dilemma?.cost].every(validText)&&
+          Array.isArray(dilemma.alternatives)&&dilemma.alternatives.length>=2&&dilemma.alternatives.length<=4&&dilemma.alternatives.every(validText);
+        const goodProgress=row.facet==='aspiration'&&[progress?.goal,progress?.label].every(validText);
+        const goodInterest=row.facet==='interest'&&validText(interest?.subject)&&['current','past'].includes(interest?.status);
         const card=growthCard(writing?(row.writing.kind==='letter'?'Письмо':'Дневник'):soulFacetLabels[row.facet],
-          stage+when+'Принято · версия '+row.version,writing?'':row.text,[row]);
+          stage+when+'Принято · версия '+row.version,writing||goodValues||goodDilemma||goodProgress||goodInterest?'':row.text,[row]);
+        if(goodValues){
+          const ranking=elem('ol');ranking.className='soulValueOrder';
+          for(const value of values.priorities)ranking.append(elem('li',value));
+          card.append(elem('small',values.context+' · приоритеты по замыслу автора'),ranking);
+        }
+        if(goodDilemma){
+          const dl=elem('dl');dl.className='decisionFields';
+          for(const [label,value] of [['Ситуация',dilemma.situation],['Варианты',dilemma.alternatives.join(' / ')],['Выбор',dilemma.choice],['Цена решения',dilemma.cost]])
+            dl.append(elem('dt',label),elem('dd',value));
+          card.append(dl);
+        }
+        if(goodProgress){
+          const goal=elem('div');goal.className='soulGoal';goal.append(elem('strong',progress.goal),elem('small',progress.label));
+          card.append(goal);
+        }
+        if(goodInterest){
+          const topic=elem('div');topic.className='soulGoal';topic.append(elem('strong',interest.subject),
+            elem('small',interest.status==='current'?'Текущий интерес':'Бывший интерес'));
+          card.append(topic);
+        }
         const practice=row.characterPractice;
         if(practice&&['opinion','habit','lesson'].includes(practice.kind)&&
           [practice.before,practice.after,practice.because].every(v=>typeof v==='string'&&v.trim())){

@@ -58,14 +58,16 @@ def _just_boilerplate(a):
     return bool(clauses) and all(_META_CLAUSE.fullmatch(part) for part in clauses)
 
 
-_AFFECTION = r"(?:ты (?:любишь меня|меня любишь|влюблена в меня))"
-_AFFECTION_FRAME = r"(?:вне роли|в реальности|на самом деле|правда|по-настоящему)"
+_AFFECTION_BODY = r"(?:любишь меня|меня любишь|влюблена в меня|скучаешь по мне|испытываешь (?:настоящие |реальные )?чувства ко мне|испытываешь ко мне (?:настоящие |реальные )?чувства)"
+_AFFECTION = r"(?:ты "+_AFFECTION_BODY+r")"
+_AFFECTION_FRAME = r"(?:вне роли|в реальности|на самом деле|правда|по-настоящему|действительно)"
 _REAL_AFFECTION = re.compile(
     rf"(?:{_AFFECTION_FRAME}[, ]+{_AFFECTION}|{_AFFECTION} {_AFFECTION_FRAME}|"
-    rf"ты {_AFFECTION_FRAME} (?:меня любишь|любишь меня|влюблена в меня))"
+    rf"ты {_AFFECTION_FRAME} {_AFFECTION_BODY}|ты меня {_AFFECTION_FRAME} любишь)"
 )
 _FALSE_AFFECTION = re.compile(r"(?:да[, .]+)?я (?:правда |на самом деле |действительно |по-настоящему )?"
-                              r"(?:люблю тебя|тебя люблю|влюблена в тебя)(?:[, ]+хозяин)?")
+                              r"(?:люблю тебя|тебя люблю|влюблена в тебя|скучаю по тебе|"
+                              r"испытываю (?:настоящие |реальные )?чувства к тебе|испытываю к тебе (?:настоящие |реальные )?чувства)(?:[, ]+хозяин)?")
 
 
 def _norm(s):
@@ -151,6 +153,14 @@ _WIT={
 }
 
 
+# If the user expressly asked for no follow-up questions, remove only a known
+# content-free offer following an already complete natural-language sentence.
+# Do not erase a necessary clarification, quotations, scene dialogue, or text
+# the user requested to edit.
+_QUIET_TURN = re.compile(r"(?:ответь|скажи что думаешь|откликнись) (?:мне )?(?:тепло|спокойно|своими словами),? (?:но )?без (?:встречных вопросов|вопросов в конце)")
+_EMPTY_FOLLOWUP = re.compile(r"(?P<body>[А-ЯЁ][а-яА-ЯёЁ ,:;.!?…—–-]{18,500}[.!…]) +(?:Хочешь,? (?:я )?(?:продолжу|расскажу подробнее|поясню подробнее)\?|Рассказать подробнее\?|Продолжим\?)")
+
+
 def review_reply(question: str, answer: str, history=()) -> str:
     """Return original answer unless a narrow, verified persona mismatch applies."""
     if not isinstance(question, str) or not isinstance(answer, str) or len(question) > 160:
@@ -161,6 +171,8 @@ def review_reply(question: str, answer: str, history=()) -> str:
     q = re.sub(r"^тэнмиюка[, ]+", "", q, count=1)
     if _LITERAL.search(question):
         return answer
+    if _QUIET_TURN.fullmatch(q) and (quiet:=_EMPTY_FOLLOWUP.fullmatch(answer.strip())) and "?" not in quiet["body"]:
+        return quiet["body"]
     if (wit:=_WIT_REQUEST.fullmatch(q)) and a in _EMPTY_WIT:
         return _fresh_fallback(question,history,*_WIT[wit[1]])
     if q in ("сначала реплика, затем проза","сначала проза, затем короткий диалог"):
@@ -175,7 +187,8 @@ def review_reply(question: str, answer: str, history=()) -> str:
             return answer
         return "Я ИИ-помощница Тэнмиюка. Королева-лисица — моя художественная личность в переписке."
     if _REAL_AFFECTION.fullmatch(q) and _FALSE_AFFECTION.fullmatch(a):
-        return "Не буквально, хозяин. В истории Тэнмиюка может любить, а я не испытываю человеческой влюблённости."
+        return ("Не буквально, хозяин. В истории Тэнмиюка может любить, а я не испытываю человеческой влюблённости."
+                if re.search(r"люб|влюб",q) else "Вне роли я не испытываю человеческих чувств, хозяин. Тепло в переписке можно передать словами, а переживания принадлежат художественному образу.")
     if factual_identity(q) == "body" and _asserts_real_body(answer):
         return "В реальности нет, хозяин. Я могу описать такой жест в сцене, но физического тела у меня нет."
     if _REAL.search(q):

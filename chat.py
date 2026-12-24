@@ -602,6 +602,15 @@ class Chat:
             hint = context_hint(text, history, daypart=daypart, resumed=resumed)
             if hint:
                 messages[0]["content"] += "\n\n" + hint
+            # A request about evolution does not grant permission to disclose
+            # local biography. Even if general notes are attached, only use
+            # reviewed character sources actually present in the prompt.
+            from conversation_recall import character_recall_requested
+            if character_recall_requested(text):
+                messages[0]["content"]+=("\n\nРазличай заданный художественный образ, принятые автором черты и предположение о развитии. "
+                    "Рассказывай о перемене только с опорой на видимую переписку или явно приложенный подтверждённый материал. "
+                    "Не приписывай себе неуказанный опыт, не утверждай, что проверила весь локальный дневник. "
+                    "Если оснований нет, скажи об этом и предложи выбрать подходящую запись из локальной памяти.")
             if not (memory_context or previous_context or checkpoint or attached_letter) and (parse_archive(text) or parse_thread_archive(text)):
                 messages[0]["content"]+=("\n\nОтдельный подтверждённый фрагмент из архива или локальной памяти к этому запросу не приложен. "
                                          "Опирайся на видимую переписку и явно переданные материалы; не выдавай догадку за воспоминание. "

@@ -29,7 +29,25 @@ evolution.profile.development={
  limited:false};
 
 confirmedBio.characterPractice={kind:'opinion',before:'Спешила решить спор',after:'Выслушивает возражения',because:'На совете решение приняли поспешно'};
+evolution.profile.biography.entries.push(
+  {...confirmedBio,characterPractice:undefined,facet:'value',label:'Ценности',text:'Исходная формулировка ценностей',messageId:18,
+    worldview:{context:'При трудном выборе',priorities:['Справедливость','Правда <img src=bad>','Придворный обычай']}},
+  {...confirmedBio,characterPractice:undefined,facet:'inner-conflict',label:'Внутреннее противоречие',text:'Исходный выбор',messageId:19,
+    dilemma:{situation:'На совете',alternatives:['Признать ошибку','Сохранить лицо'],choice:'Признала ошибку',cost:'Нарушила обычай'}},
+  {...confirmedBio,characterPractice:undefined,facet:'aspiration',label:'Стремление',text:'Исходная мечта',messageId:20,
+    aspirationProgress:{goal:'Собрать атлас',stage:'started',label:'Начала собирать'}},
+  {...confirmedBio,characterPractice:undefined,facet:'interest',label:'Интерес',text:'Изучает историю книг',messageId:22,interestState:{subject:'историей книг',status:'current'}}
+);
 evolution.profile.development.soulJournal={
+  practiceChecks:[
+    {label:'Как менялся выбор',status:'reviewed',state:'Автор назвал результат',detail:'Вывод не равен доказательству истинности.',
+      steps:[{label:'Принятое изменение',text:'Выслушивает возражения',source:changeSource},{label:'Следующая сцена',text:'Дала слово советнику',source:secondSource},
+      {label:'Поддельная точка',text:'Без источника',source:{conversationId:cid,messageId:999}}],
+      sources:[changeSource,secondSource]},
+    {label:'Новый подход',status:'pending',state:'Ожидает подтверждённого примера',detail:'Результат неизвестен.',
+      steps:[{label:'Принятое изменение',text:'Проверяет карту',source:changeSource}],sources:[changeSource]},
+    {label:'Недействительная запись',status:'reviewed',state:'Автор назвал результат',detail:'Не показывать',steps:[],sources:[]}
+  ],
   canon:{state:'conflict',label:'Тридцать хвостов',detail:'Исправление не принято',sources:[source]},
   chronicle:[{kind:'revision',label:'Исправленный совет',text:'Источник <img src=bad>',when:null,sources:[changeSource,changeSource]},
     {label:'Без подтверждения',text:'Придуманное событие',sources:[]}],
@@ -91,10 +109,22 @@ async function test(browser,width){
  assert.equal(await journal.getByText('Придуманное событие',{exact:true}).count(),0);
  assert.equal(await journal.locator('img').count(),0);
  assert.equal(await journal.locator('.soulSources button').count(),3);
+ assert.equal(await journal.locator('.soulPath').count(),2);
+ assert.equal(await journal.locator('.soulPathTrail li').count(),3);
+ assert(await journal.getByText('Автор назвал результат',{exact:true}).isVisible());
+ assert(await journal.getByText('Ожидает подтверждённого примера',{exact:true}).isVisible());
+ assert.equal(await journal.getByText('Поддельная точка',{exact:true}).count(),0);
+ assert.equal(await journal.getByText('Недействительная запись',{exact:true}).count(),0);
  assert(await journal.evaluate(e=>e.scrollWidth<=e.clientWidth));
  await journal.locator('summary').click();
  assert(await soul.getByText('На совете решение приняли поспешно',{exact:true}).isVisible());
  assert(await soul.getByText('Кодекс и внутренний мир',{exact:true}).isVisible());
+ assert.deepEqual(await soul.locator('.soulValueOrder li').allTextContents(),['Справедливость','Правда <img src=bad>','Придворный обычай']);
+ assert(await soul.getByText('Цена решения',{exact:true}).isVisible());
+ assert(await soul.getByText('Нарушила обычай',{exact:true}).isVisible());
+ assert(await soul.getByText('Собрать атлас',{exact:true}).isVisible());
+ assert(await soul.getByText('историей книг',{exact:true}).isVisible());
+ assert(await soul.getByText('Текущий интерес',{exact:true}).isVisible());
  assert(await soul.getByText('Письма, дневники и вещи',{exact:true}).isVisible());
  assert.equal(await soul.locator('.soulWriting').textContent(),diaryPage.writing.body);
  assert(await soul.getByText('Отношения в художественной истории',{exact:true}).isVisible());

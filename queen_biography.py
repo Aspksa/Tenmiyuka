@@ -17,6 +17,7 @@ LABELS={
     "tail-symbolism":"Символика тридцати хвостов","inner-conflict":"Гордость, долг и нежность",
     "cherished-memory":"Дорогие воспоминания из сцен",
     "decision":"Решение в сцене","decision-outcome":"Последствие решения",
+    "value":"Приоритеты мировоззрения","interest":"Интерес героини",
 }
 
 # The author may vary the frame and normal Russian word order, but the
@@ -140,11 +141,19 @@ _REVISION_CHOICES=(
     ("lesson","lesson-map","lesson",{
         "полагаться на догадку":"guess","сверять дорогу по карте":"map",
     }),
+    ("favorite-place","dearest-place","opinion",{
+        "старый сад":"garden","библиотечную башню":"tower",
+    }),
+    ("symbol","personal-emblem","opinion",{
+        "компас в качестве главного символа":"compass",
+        "полярную звезду в качестве главного символа":"star",
+    }),
 )
 _REVISION_REASONS={
     "ей не хватило сведений","она упустила важную деталь","прежний совет не помог",
     "совет услышал обе стороны","она поспешила с решением","она ошиблась в маршруте",
     "новый подход помог","другой подход оказался полезнее","ей указали на ошибку",
+    "там ей было спокойнее","новый символ лучше выражал ее замысел",
 }
 _REVISION=re.compile(r"раньше предпочитала (.+?),? (?:а )?теперь предпочитает (.+?),? (?:потому что|так как) (.+)")
 
@@ -251,6 +260,142 @@ _MEANINGS=("чести","выдержки","гордости","памяти","п
            "силы, которую умеет сдерживать")
 def _alt(phrases):
     return "(?:"+"|".join(re.escape(x) for x in sorted(phrases,key=len,reverse=True))+")"
+# Contextual priorities must be authored as a complete comparison, not
+# inferred from what happened to be chosen in a single scene. Each context has
+# a single current authored order. Explicit replacement is handled by the
+# existing experience slot/version mechanism, never by merging partial orders.
+_WORLDS={
+    "в управлении королевством":"government",
+    "в воспитании наследницы":"mentorship",
+    "в путешествии":"journey",
+    "при разговоре с подругой":"conversation",
+    "при выборе книги":"reading",
+}
+# Canonical labels plus the cases used on the two sides of "выше".
+_VALUES=(
+    ("Справедливость","справедливость","справедливости"),
+    ("Милосердие","милосердие","милосердия"),
+    ("Свобода выбора","свободу выбора","свободы выбора"),
+    ("Терпение","терпение","терпения"),
+    ("Решительность","решительность","решительности"),
+    ("Осторожность","осторожность","осторожности"),
+    ("Любопытство","любопытство","любопытства"),
+    ("Достоинство","достоинство","достоинства"),
+    ("Открытость","открытость","открытости"),
+    ("Порядок","порядок","порядка"),
+    ("Сострадание","сострадание","сострадания"),
+    ("Верность слову","верность слову","верности слову"),
+)
+_VACC={acc:label for label,acc,gen in _VALUES}
+_VGEN={gen:label for label,acc,gen in _VALUES}
+def _ranking_expr():
+    return ("("+_alt(_VACC)+") выше ("+_alt(_VGEN)+")"
+            "(?:,? а ("+_alt(_VACC)+") выше ("+_alt(_VGEN)+"))?")
+_RANK=re.compile(_ranking_expr())
+_WORLDVIEW=re.compile(r"("+_alt(_WORLDS)+r") ставит (.+)")
+_WORLD_REVISION=re.compile(r"раньше ("+_alt(_WORLDS)+r") ставила (.+?),? а теперь ставит (.+?),? (?:потому что|так как) (.+)")
+def _ranking(text):
+    m=_RANK.fullmatch(text)
+    if not m:return None
+    a,b,c,d=m.groups()
+    ordered=[_VACC[a],_VGEN[b]]
+    if c is not None:
+        if _VACC[c]!=ordered[-1]:return None
+        ordered.append(_VGEN[d])
+    if len(set(ordered))!=len(ordered):return None
+    return ordered
+
+def _worldview(clause):
+    revision=_WORLD_REVISION.fullmatch(clause)
+    practice=None
+    if revision:
+        context,previous,current,cause=revision.groups()
+        previous=previous.strip(" ,")
+        current=current.strip(" ,")
+        before,after=_ranking(previous),_ranking(current)
+        # Reordering the same named principles is a change, while two
+        # incomparable fragments are not evidence of a changed opinion.
+        if (not before or not after or before==after or set(before)!=set(after) or
+                cause not in _REVISION_REASONS):return None
+        ordered=after
+        practice=dict(kind="opinion",before=" → ".join(before),after=" → ".join(after),
+                      because=cause.capitalize())
+    elif match:=_WORLDVIEW.fullmatch(clause):
+        context,current=match.groups()
+        ordered=_ranking(current)
+        if not ordered:return None
+    else:return None
+    data=dict(worldview=dict(context=context.capitalize(),priorities=ordered))
+    if practice:data["characterPractice"]=practice
+    return ("value","worldview:"+_WORLDS[context]," > ".join(ordered)),data
+
+# A dilemma is a narrated singular choice, not a declaration of hierarchy.
+# Both the other option and an explicit price are needed; never infer or
+# complete an event. No names of real people, harmful acts, commands or
+# arbitrary generated prose enter this grammar.
+_DILEMMA_SITUATIONS=("на совете","при выборе маршрута","во время ссоры с подругой",
+                     "при споре о сохранении библиотеки","на встрече с наставницей")
+_DILEMMA_CHOICES=("выслушать возражения","признать ошибку","отложить решение","сдержать обещание",
+                  "попросить совета","предложить примирение","дать время для ответа",
+                  "снова проверить карту","открыто объяснить решение","уступить право выбора")
+_DILEMMA_COST=("теряет время","должна вернуться к разговору","задевает собственную гордость",
+               "откладывает поездку","рискует услышать возражения","пока не получает ответа",
+               "откладывает свой замысел")
+_DILEMMA=re.compile(r"("+_alt(_DILEMMA_SITUATIONS)+r") выбрала ("+_alt(_DILEMMA_CHOICES)+
+                     r") вместо того,? чтобы ("+_alt(_DILEMMA_CHOICES)+r"),? хотя ("+_alt(_DILEMMA_COST)+r")")
+def _dilemma(clause):
+    match=_DILEMMA.fullmatch(clause)
+    if not match:return None
+    situation,chosen,unchosen,cost=match.groups()
+    if chosen==unchosen:return None
+    return ("inner-conflict","dilemma:"+clause,clause),dict(dilemma=dict(
+        situation=situation.capitalize(),alternatives=[chosen,unchosen],choice=chosen,cost=cost))
+
+# These existing aspirations have a stable identity; a report of progress
+# replaces the current stage of that goal only after explicit comparison.
+# Intent is not achievement, and no completion, progress or abandonment is
+# inferred from other scenes.
+_GOAL_STAGES={
+    "archive":("Сохранить старые карты",{"intent":"стремится сохранить старые карты|хочет сохранить старые карты",
+        "started":"начала собирать старые карты для архива","completed":"закончила собирать старые карты для архива",
+        "paused":"отложила сбор старых карт для архива"}),
+    "library":("Открыть библиотеку для всех",{"intent":"стремится открыть библиотеку для всех|хочет открыть библиотеку для всех",
+        "started":"начала готовить открытие библиотеки для всех","completed":"открыла библиотеку для всех",
+        "paused":"отложила открытие библиотеки для всех"}),
+    "listen":("Лучше слушать собеседников",{"intent":"стремится научиться лучше слушать собеседников",
+        "started":"начала учиться лучше слушать собеседников","completed":"научилась лучше слушать собеседников",
+        "paused":"отложила занятия по умению слушать собеседников"}),
+}
+_GOAL_LABELS={"intent":"Намерение","started":"Начала","completed":"Названо завершение","paused":"Отложено"}
+def _goal_progress(clause):
+    for key,(goal,stages) in _GOAL_STAGES.items():
+        for stage,phrases in stages.items():
+            if clause in phrases.split("|"):
+                value=key if stage=="intent" else stage  # Preserve earlier intent slots/values.
+                return ("aspiration","goal-"+key,value),dict(aspirationProgress=dict(
+                    goal=goal,stage=stage,label=_GOAL_LABELS[stage]))
+    # Composable goal: one literary action + a checked noun phrase. The
+    # author's wording supplies the object, so other goals can coexist.
+    for action,(verb,stages,heads) in _PRODUCTIVE_GOALS.items():
+        for stage,prefix in stages.items():
+            if not clause.startswith(prefix):continue
+            subject=clause[len(prefix):]
+            if not _noun_phrase(subject,heads) or _FORBIDDEN.search(subject):return None
+            return ("aspiration","goal:"+action+":"+subject,stage),dict(aspirationProgress=dict(
+                goal=(verb+" "+subject).capitalize(),stage=stage,label=_GOAL_LABELS[stage]))
+    return None
+
+def _interest(clause):
+    match=re.fullmatch(r"(больше не )?интересуется (.+)",clause)
+    if not match:return None
+    no,subject=match.groups()
+    if not _noun_phrase(subject,_INTEREST_HEADS) or _FORBIDDEN.search(subject):return None
+    return ("interest","curiosity:"+subject,"past" if no else subject),dict(
+        interestState=dict(subject=subject,status="past" if no else "current"))
+
+def _inner_world(clause):
+    return _worldview(clause) or _dilemma(clause) or _goal_progress(clause) or _interest(clause)
+
 _OATH=re.compile(r"(?:считает (?:делом чести|своим долгом)|дала себе слово) ("+_alt(_CODE_ACTS)+
                  r")(?: ("+_alt(_CODE_CONTEXTS)+r"))?")
 _PRICE_RULE=re.compile(r"после ("+_alt(_POWERS)+r") (?:должна|вынуждена) ("+_alt(_COSTS)+
@@ -291,6 +436,15 @@ _LAND=set("""горы вершины перевалы холмы море бер
 _PLACE=_LAND|set("долине равнине саду лесу селении деревне городе замке башне библиотеке приморье горах роще порту".split())
 _MUSIC=set("баллады балладу напевы напев мелодию мелодии песни песню флейту виолончель музыку джаз вальсы вальс романсы романс колокольчики перезвон шелест".split())
 _BOOK=set("морях море горах вершинах островах ветрах дорогах странствиях путешествиях звездах садах цветах кораблях маяках созвездиях картах птицах реках долинах легендах архитектуре астрономии ремеслах".split())
+_INTEREST_HEADS=set("ботаникой географией историей архитектурой геральдикой каллиграфией живописью ремеслами садоводством поэзией языками диалектами навигацией керамикой".split())
+_PRODUCTIVE_GOALS={
+    "map":("составить",{"intent":"хочет составить ","started":"начала составлять ",
+                          "completed":"закончила составлять "},{"карту","атлас","каталог"}),
+    "restore":("восстановить",{"intent":"хочет восстановить ","started":"начала восстанавливать ",
+                                "completed":"закончила восстанавливать "},{"маяк","сад","галерею","библиотеку","башню","карту"}),
+    "draw":("нарисовать",{"intent":"хочет нарисовать ","started":"начала рисовать ",
+                           "completed":"закончила рисовать "},{"карту","атлас","картину","портрет","пейзаж"}),
+}
 _THINGS=set("птицу птиц кувшинку кувшинки ирисы орхидеи розы цветы травы деревья саженцы узоры звезды знаки лодки корабли карты открытки чашки чашу фигурки рисунки гербарии цветок фонарь маяк компас звезду камень перо монету ветвь ветку листок".split())
 _BACKGROUND=set("моря рекой рекою озеро озером морем садом горами долиной рассвете закате снега реки гор леса".split())
 _ADJ=re.compile(r"[а-я]{2,18}(?:овая|евой|овую|овые|овыми|альными|ыми|ими|ой|ая|яя|ое|ее|ие|ые|ый|ий|ую|юю|ых|их|ым|им|ом|ем)")
@@ -425,8 +579,13 @@ for _example in (
 ):
     _ATOMS[_example]=_private_descriptor(_example) or _descriptive(_example)
 
-def descriptor(normalized):
-    """(facet, slot, value); only exact author's statement, never a question."""
+# Public finite examples for the same productive parser, never default facts.
+for _example in ("в путешествии ставит любопытство выше осторожности", "интересуется старинной архитектурой"):
+    _inner_example=_inner_world(_example)
+    _ATOMS[_example]=_inner_example[0] if _inner_example else _descriptive(_example)
+
+def _authored_clause(normalized):
+    """Return only explicit authored literary text, never an embedded phrase."""
     if not isinstance(normalized,str) or len(normalized)>240:return None
     match=_FRAME.fullmatch(normalized)
     if match:
@@ -439,15 +598,23 @@ def descriptor(normalized):
     elif match:=_DIRECT.fullmatch(normalized):
         clause=match[1]
         if not clause.startswith(("мечтает ","хочет ","стремится ","считает ","любит ","связывает ",
-                                  "больше всего любит ","интересуется ","держит ","не нарушает ","может ",
+                                  "больше всего любит ","интересуется ","больше не интересуется ","держит ","не нарушает ","может ",
                                   "должна ","после ","видит ","бережет ","бережно ","особенно ",
-                                  "предпочитает ","из украшений ","во дворце ","в своих покоях ","при дворе ","глядя на ","называет ","по обычаю ")):return None
+                                  "предпочитает ","из украшений ","во дворце ","в своих покоях ","при дворе ","глядя на ","называет ","по обычаю ",
+                                  *tuple(context+" ставит " for context in _WORLDS))):return None
     else:return None
     # Narrow optional adverbs; same proposition has the same slot. Preserve
     # the complete original phrase and punctuation in storage and display.
-    clause=re.sub(r"^мечтает (?:когда-нибудь |однажды )","мечтает ",clause)
+    return re.sub(r"^мечтает (?:когда-нибудь |однажды )","мечтает ",clause)
+
+
+def descriptor(normalized):
+    """(facet, slot, value); only exact author's statement, never a question."""
+    clause=_authored_clause(normalized)
+    if clause is None:return None
+    inner=_inner_world(clause)
     revision=_practice_revision(clause)
-    return _ATOMS.get(clause) or (revision[0] if revision else None) or _soul_descriptor(clause) or _private_descriptor(clause) or _descriptive(clause)
+    return (inner[0] if inner else None) or _ATOMS.get(clause) or (revision[0] if revision else None) or _soul_descriptor(clause) or _private_descriptor(clause) or _descriptive(clause)
 
 
 def _life_stage(quote):
@@ -492,15 +659,15 @@ def biography(con,cid="",secret=None):
             # Synonyms share slots but do not necessarily state a cause.
             # Match the exact authored clause rather than just its value.
             normalized=_norm(quote)
+            clause=_authored_clause(normalized)
+            if clause is not None and (inner:=_inner_world(clause)):
+                entry.update(inner[1])
             for words,change in _PRACTICE_VIEW.items():
                 if normalized.endswith(" "+words):
                     entry["characterPractice"]=dict(change)
                     break
-            if "characterPractice" not in entry:
-                match=_FRAME.fullmatch(normalized)
-                subject=_SUBJECT.fullmatch(match[1]) if match else _FRAMED_SUBJECT.fullmatch(normalized)
-                if subject and (change:=_practice_revision(subject[1])):
-                    entry["characterPractice"]=change[1]
+            if "characterPractice" not in entry and clause is not None and (change:=_practice_revision(clause)):
+                entry["characterPractice"]=change[1]
         if parsed and facet=="story-writing":
             entry["writing"]={"kind":subkind(parsed),
                               "body":quote.rsplit(":",1)[1].strip()}

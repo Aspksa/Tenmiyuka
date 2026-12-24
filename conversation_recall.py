@@ -114,6 +114,12 @@ def _facet_cue(s):
         return "queen:development-profile"
     if re.fullmatch(r"(?:что составляет (?:твой внутренний мир|внутренний мир тэнмиюки)|расскажи о душе тэнмиюки|расскажи о своем внутреннем мире|какие (?:у тэнмиюки|у тебя) ценности и мечты)",s):
         return "queen:inner-profile"
+    if re.fullmatch(r"(?:какие поступки и события (?:изменили твое мнение|изменили характер тэнмиюки)|как опыт (?:изменил твои убеждения|изменил тэнмиюку)|чему (?:ты научилась|научилась тэнмиюка) по ходу нашей истории)",s):
+        return "queen:development-profile"
+    if re.fullmatch(r"(?:какие общие моменты (?:ты помнишь|помнит тэнмиюка) в нашей истории|какие (?:наши )?совместные моменты важны тэнмиюке в нашей истории|какие моменты нашей истории тэнмиюка особенно ценит)",s):
+        return "queen:shared-profile"
+    if re.fullmatch(r"(?:какие (?:твои|тэнмиюки) привычки общения (?:изменились|поменялись)|как менялась (?:твоя манера общения|манера общения тэнмиюки) в нашей истории)",s):
+        return "queen:voice-profile"
     for facet, pattern in _FACET_CUES.items():
         # No unnamed "какие принципы?" without an explicit person.
         if re.fullmatch(pattern,s) and re.search(r"тэнмиюк|\b(?:твои|тебя|своих)\b",s):
@@ -171,6 +177,14 @@ def _cue(text):
     if re.fullmatch(r"(?:на чем|где) (?:мы )?остановились|продолжим(?: наш (?:разговор|диалог))?", s):
         return "bare"
     return "last" if re.fullmatch(_LAST, s) else None
+
+
+def character_recall_requested(text):
+    """Same explicit cue as the local preview, usable without touching storage."""
+    if not isinstance(text,str) or not text.strip() or len(text)>1000:
+        return False
+    cue=_cue(text)
+    return bool(cue and cue.startswith("queen:"))
 
 
 # Same conversation plus immediately preceding message, not two convenient
@@ -397,17 +411,21 @@ def _queen_notes(con,facet,secret):
         persistent._ACTIVE+" ORDER BY n.updated_utc DESC,n.id LIMIT 512")
     found=[];used_facets=set()
     development={"belief","lesson","revealed-trait","reflection","habit"}
-    inner={"value","belief","inner-conflict","dream","aspiration","favorite-activity","tradition","habit"}
+    inner={"value","belief","inner-conflict","dream","aspiration","favorite-activity","tradition","habit","interest"}
+    profiles={"development-profile":development,"inner-profile":inner,
+              "shared-profile":{"cherished-memory","shared-episode","object-memory","trust-episode","reconciliation","care-action"},
+              "voice-profile":{"habit","story-language","lesson","revealed-trait","trait"}}
     for key,quote,prior in rows:
+        if _private(quote,secret) or (prior is not None and _private(prior,secret)):continue
         actual=character_facet(quote,prior)
         if specific and subkind(descriptor(_norm(quote)))!=specific:continue
-        allowed=(actual in development if facet=="development-profile" else actual in inner if facet=="inner-profile" else actual in _BIO_FACETS if facet=="life" else actual==facet)
-        if not allowed or facet in ("development-profile","inner-profile") and actual in used_facets:
+        allowed=(actual in profiles[facet] if facet in profiles else actual in _BIO_FACETS if facet=="life" else actual==facet)
+        if not allowed or facet in profiles and actual in used_facets:
             continue
         row=con.execute(NOTES+" WHERE n.id=?",(key,)).fetchone()
         item=_entry(row)
         if not _private(item["text"],secret) and not _private(item["sourceTitle"] or "",secret):
-            if facet in ("development-profile","inner-profile"):
+            if facet in profiles:
                 used_facets.add(actual)
                 item.update(matchType="character_profile")
             found.append(item)

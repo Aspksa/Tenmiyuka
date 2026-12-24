@@ -1,5 +1,5 @@
 """Read-only, bounded presentation of documented changes; no separate store."""
-def project(observations, stamps, paths, diary, warnings, biography):
+def project(observations, stamps, paths, diary, warnings, biography, checks=()):
     from experience import decision_fields
     chronicle=[]; milestones=[]
     for (cid,mid),(kind,quote,src,prior) in observations.items():
@@ -46,7 +46,7 @@ def project(observations, stamps, paths, diary, warnings, biography):
         chronicle.append(dict(kind=kind,label=path["label"],text=detail,
                               when=stamps.get((last["conversationId"],last["messageId"])),sources=refs))
     chronicle.sort(key=lambda row:max(s["messageId"] for s in row["sources"]),reverse=True)
-    return dict(chronicle=chronicle[:10],milestones=milestones[:6],canon=dict(
+    return dict(chronicle=chronicle[:10],milestones=milestones[:6],practiceChecks=list(checks),canon=dict(
         state="conflict" if warnings else "no-observed-conflict",label="Тридцать хвостов",
         detail=("Найдено предложение изменить число хвостов. Канон не изменён." if warnings else
                 "В просмотренных репликах не найдено предложения изменить число хвостов."),

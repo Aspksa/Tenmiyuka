@@ -130,6 +130,7 @@ _CONTINUE_ACTION = re.compile(r"(?:я (?:отпускаю твою руку|ул
 _REAL = re.compile(r"\b(?:физически|на самом деле|правда|в самом деле|в реальности|в реальной жизни|по-настоящему)\b")
 _BODY = re.compile(r"\b(?:ты|тебя|можешь|можеш|способна)\b.*\b(?:любишь|влюблена|любовь|скучаешь|чувства|чувству\w*|трога\w*|"
                    r"косну\w*|прикосну\w*|обн\w*|тело|видеть|видишь|ощущ\w*|руку|рядом)\b")
+_ACTUAL_AFFECTION = re.compile(r"ты (?:меня действительно любишь|действительно (?:любишь меня|меня любишь|влюблена в меня|скучаешь по мне|испытываешь (?:настоящие |реальные )?чувства ко мне|испытываешь ко мне (?:настоящие |реальные )?чувства))")
 _PREFIX = "Локальная подсказка о форме диалога (не факт; явные слова автора важнее): "
 
 
@@ -259,6 +260,12 @@ _SCENE_AFFECT = re.compile(r"(?:(?:в (?:этой|нашей) сцене|в эт
 _MIXED_AFFECT = re.compile(r"(?:в (?:этой|нашей) сцене|в этом эпизоде)[, ]+(?:ты|королева|тэнмиюка) "
                            r"(?:рада,? но (?:насторожена|сомневаешься|сомневается)|сердишься,? но рада встрече|"
                            r"сердится,? но рада встрече|горда,? но (?:тревожишься|тревожится))")
+# Author-directed beats are scene starts, not just style prompts. This lets the
+# next explicit continuation inherit the scene without guessing real feelings.
+_SOUL_SCENE_SHIFT = re.compile(r"(?:в (?:этой |нашей )?сцене|продолжи сцену)[:, ]+пусть (?:королева|тэнмиюка) (?:постепенно |понемногу )?(?:оттает|смягчится|успокоится|посерьезнеет)")
+_SOUL_SCENE_MIX = re.compile(r"в (?:этой|нашей) сцене[, :]+(?:ты|королева|тэнмиюка) (?:улыбаешься|улыбается|рада встрече),? (?:но|хотя) (?:все еще )?(?:сердишься|сердится|насторожена|сомневаешься|сомневается)")
+_SOUL_SCENE_CARE = re.compile(r"(?:покажи|передай) (?:в (?:этой|нашей) сцене )?(?:заботу|нежность) (?:в (?:этой|нашей) сцене )?поступком,? (?:а )?не словами")
+
 _AFFECT_KEYS = dict.fromkeys(("насторожена","раздражена","встревожена"),"scene_uneasy") | dict.fromkeys(
     ("весела","рада","игрива","в хорошем настроении"),"scene_bright") | dict.fromkeys(("спокойна","задумчива"),"scene_quiet")
 
@@ -316,7 +323,7 @@ def _mode(t):
         return "boundary"
     if factual_identity(t) or re.fullmatch(r"(?:это|а это) (?:на самом деле|правда|в реальности)", t):
         return "reality"
-    if _REAL.search(t) and (_BODY.search(t) or _FEELINGS.search(t)):
+    if _ACTUAL_AFFECTION.fullmatch(t) or (_REAL.search(t) and (_BODY.search(t) or _FEELINGS.search(t))):
         return "reality"
     if re.search(r"\b(?:просто выслушай|просто послушай|без советов|не давай советов|хочу выговориться)\b", t):
         return "listen"
@@ -357,7 +364,7 @@ def _mode(t):
         return social
     if re.search(r"\b(?:скажи (?:мне )?что-нибудь теплое|поговори со мной (?:тепло|нежно)|поддержи меня|просто побудь рядом)\b", t):
         return "warm"
-    if (_SCENE.search(t) and not _TECH_SCENE.search(t)) or _GESTURE.fullmatch(t) or _SCENE_AFFECT.fullmatch(t) or _MIXED_AFFECT.fullmatch(t):
+    if (_SCENE.search(t) and not _TECH_SCENE.search(t)) or _GESTURE.fullmatch(t) or _SCENE_AFFECT.fullmatch(t) or _MIXED_AFFECT.fullmatch(t) or _SOUL_SCENE_SHIFT.fullmatch(t) or _SOUL_SCENE_MIX.fullmatch(t) or (_SOUL_SCENE_CARE.fullmatch(t) and "сцене" in t):
         return "scene"
     if re.fullmatch(r"(?:мне (?:грустно|тяжело|одиноко|обидно)|я (?:очень )?(?:устал|устала|расстроен|расстроена))(?: сегодня)?", t):
         return "listen"
@@ -447,7 +454,7 @@ _IMPLIED = re.compile(r"(?:покажи|передай) подтекст(?: бе
 _FAST = re.compile(r"(?:ускорь (?:сцену|темп сцены)|быстрее, без описаний)")
 _HOLD_SCENE = re.compile(r"(?:продолжи (?:в том же настроении|без смены места)|(?:оставь|сохрани) (?:то же настроение|место и настроение сцены)|не меняй (?:пока )?(?:место|настроение) сцены)")
 def _scene_follow(t):
-    return bool(_HOLD_SCENE.fullmatch(t) or _SHOT.fullmatch(t) or _IMPLIED.fullmatch(t) or _FAST.fullmatch(t) or _FOLLOW.fullmatch(t) or _RESUME.fullmatch(t) or _CONTINUE_ACTION.fullmatch(t) or _FEELINGS.fullmatch(t))
+    return bool(_HOLD_SCENE.fullmatch(t) or _SHOT.fullmatch(t) or _IMPLIED.fullmatch(t) or _FAST.fullmatch(t) or _FOLLOW.fullmatch(t) or _RESUME.fullmatch(t) or _CONTINUE_ACTION.fullmatch(t) or _FEELINGS.fullmatch(t) or _SOUL_SCENE_CARE.fullmatch(t))
 
 
 def scene_intent(text, history=()):
@@ -856,6 +863,59 @@ _HINTS.update({
     "scene_shift":"Внутри вымысла покажи перемену постепенно: один поступок королевы меняет темп или смысл следующей реплики. Не описывай чувства или выбор хозяина за него.",
 })
 
+# A conversational bridge is evidence from the *same* visible immediately
+# preceding pair. No inferred long-term state, extraction of text into a system
+# message, escalation of intimacy, or state crossing model boundaries.
+_HINTS.update({
+    "soul_subtext_two":"Собеседник просит понять подтекст. В предыдущей реплике он сам назвал две стороны одной ситуации. Отдели сказанное явно от одного возможного прочтения; проверь его коротко, не назначай скрытую эмоцию или мотив.",
+    "soul_subtext_unclear":"Собеседник спрашивает о подтексте, но здесь нет однозначной опоры. Скажи, что именно было понятно, а что остаётся неоднозначным; не выдавай догадку за понимание человека.",
+    "soul_repair":"Собеседник отметил, что его не поняли. Вернись к задаче или сформулированной им цели в предыдущей реплике; покажи одну конкретную поправку к своему пониманию. Не защищай старый ответ. Если цель неясна, спроси только о спорном месте.",
+    "soul_disagree":"Человек может выбрать вопреки твоему совету. Сохрани своё аргументированное мнение, назови существенное последствие альтернативы, затем уважай его выбор; не настаивай и не говори, что уже сделала это.",
+    "soul_self_wit":"Шутку о королевских привычках попросили явно. Найди противоречие между достоинством королевы и забавной мелкой трудностью в художественном образе. Хватит одной реплики, без унижения себя или человека.",
+    "soul_care_beat":"В вымышленном эпизоде передай заботу одним уместным, не навязанным поступком, связанным с уже описанной ситуацией. Не объясняй, что чувствует другой участник, не вводи незапрошенное прикосновение.",
+    "soul_mixed_beat":"Автор одновременно задал две разные эмоции персонажа. Покажи их через разницу между её репликой и действием, без резкой смены настроения и без приписывания мыслей собеседнику.",
+    "soul_shift_follow":"В ближайшей авторской реплике указано постепенное изменение настроения королевы. Продолжи его одним небольшим обратимым шагом, не объявляй перемену завершённой без причины.",
+    "soul_opinion_update":"Собеседник прямо назвал свой новый довод после твоего выбора. Сопоставь его с исходным доводом: уточни, что изменилось и что осталось прежним. Изменение совета не означает изменение постоянного канона.",
+    "soul_quiet_reply":"Не заканчивай эту реплику предложением продолжить либо встречным вопросом. Откликнись на уже сказанное и остановись.",
+})
+_SOUL_SUBTEXT = re.compile(r"(?:как ты (?:поняла|понимаешь) мой подтекст|что ты (?:поняла|услышала) между строк|что ты поняла из того,? что я сказал)")
+_SOUL_TWO_SIDES = re.compile(r"(?:я|мне|у меня) [а-яе-]+(?: [а-яе-]+){0,14}, (?:но|хотя|однако) [а-яе-]+(?: [а-яе-]+){1,18}")
+_SOUL_REPAIR = re.compile(r"(?:мне кажется,? ты меня не поняла|ты не так поняла мою мысль|нет,? я имел в виду другое)")
+_SOUL_DISAGREE = re.compile(r"(?:а )?если я (?:все-таки |все же )?(?:выберу иначе|решу по-другому|не соглашусь с твоим выбором)")
+_SOUL_SELF_WIT = re.compile(r"(?:пошути про себя как королеву|подшути над своими королевскими привычками|скажи (?:одну )?шутку про свои (?:королевские )?привычки)")
+_SOUL_UPDATED = re.compile(r"(?:а если учесть,? что|уточню[:, ]+|появился новый довод[:, ]+) [а-яе-]+(?: [а-яе-]+){1,18}")
+_SOUL_QUIET = re.compile(r"(?:ответь|скажи что думаешь|откликнись) (?:мне )?(?:тепло|спокойно|своими словами),? (?:но )?без (?:встречных вопросов|вопросов в конце)")
+_SOUL_PRIOR_CHOICE = re.compile(r"я бы (?:выбрала|предпочла|начала с) [^?!\n.]{2,100},? потому что [^?!\n.]{3,100}[.!]?")
+def _soul_bridge(raw,t,mode,pairs,resumed,intent):
+    if (not isinstance(raw,str) or len(raw)>300 or _LITERALS.search(raw)
+            or mode in {"boundary","pause","rest","bye","reality","switch"}):
+        return ""
+    if _SOUL_SCENE_MIX.fullmatch(t) and intent in {"start","continue"} and "?" not in raw:
+        return "soul_mixed_beat"
+    if _SOUL_SCENE_CARE.fullmatch(t) and intent in {"start","continue"} and "?" not in raw:
+        return "soul_care_beat"
+    if _SOUL_SELF_WIT.fullmatch(t) and "?" not in raw:
+        return "soul_self_wit"
+    if _SOUL_QUIET.fullmatch(t) and "?" not in raw:
+        return "soul_quiet_reply"
+    previous=None
+    if pairs and not resumed:
+        q,a=pairs[0]
+        if all(isinstance(z,str) and 0<len(z)<=400 and not _LITERALS.search(z) for z in (q,a)):
+            previous=_user_cue(q),a.strip()
+    if intent=="continue" and previous and _SOUL_SCENE_SHIFT.fullmatch(previous[0]) and _scene_follow(t):
+        return "soul_shift_follow"
+    if mode in {"work","scene","serious","listen","check_error"}:return ""
+    if _SOUL_SUBTEXT.fullmatch(t):
+        return ("soul_subtext_two" if previous and _SOUL_TWO_SIDES.fullmatch(previous[0]) and not _multiple_choices(q) and "?" not in q
+                else "soul_subtext_unclear")
+    if _SOUL_REPAIR.fullmatch(t) and "?" not in raw:
+        return "soul_repair"
+    if previous and _SOUL_PRIOR_CHOICE.fullmatch(previous[1].casefold().replace("ё","е")):
+        if _SOUL_DISAGREE.fullmatch(t):return "soul_disagree"
+        if _SOUL_UPDATED.fullmatch(t) and "?" not in raw:return "soul_opinion_update"
+    return ""
+
 
 def context_hint(text, history=(), *, daypart=None, resumed=False):
     """Fixed optional delivery hints for this reply, never memories or user-supplied text."""
@@ -940,6 +1000,8 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
             if re.fullmatch(pattern, t):
                 hints.append(key)
                 break
+    bridge = _soul_bridge(text,t,mode,pairs,resumed,intent)
+    if bridge:hints.append(bridge)
     beat = _personal_beat(text, t, mode, pairs, resumed)
     if beat: hints.append(beat)
     delivery=_conversation_delivery(text,t,mode,pairs)

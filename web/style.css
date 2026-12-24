@@ -939,3 +939,24 @@ body>header::after{
 #memoryLedger .soulJournal li>strong,#memoryLedger .soulJournal li>small{display:block}
 #memoryLedger .soulJournal p{margin-block:4px;line-height:1.55;white-space:pre-wrap}
 #memoryLedger .soulJournal :is(button,summary):focus-visible{outline:2px solid #ebd5a5;outline-offset:2px}
+
+/* An evidence trail, not a progress meter: each point represents an accepted source. */
+#memoryLedger .soulJournal .soulPath{padding-block:12px}
+#memoryLedger .soulPathHeader{display:flex;align-items:baseline;justify-content:space-between;gap:6px;flex-wrap:wrap}
+#memoryLedger .soulPathHeader span{font-size:.77rem;line-height:1.35;color:#cbba9c;letter-spacing:.015em}
+#memoryLedger .soulPath[data-state=reviewed] .soulPathHeader span{color:#e5c984}
+#memoryLedger .soulPath[data-state=applied] .soulPathHeader span{color:#d8c49f}
+#memoryLedger .soulPathTrail{list-style:none;padding-inline-start:15px;margin-block:8px 5px}
+#memoryLedger .soulJournal .soulPathTrail li{padding:5px 0 11px 16px;position:relative;border-block-start:0;border-inline-start:1px solid #6c5838}
+#memoryLedger .soulPathTrail li::before{content:'';position:absolute;inset-inline-start:-4px;top:10px;width:7px;height:7px;border-radius:50%;background:#c9ab73;box-shadow:0 0 0 3px #2b261f}
+#memoryLedger .soulPathTrail li:last-child{padding-block-end:3px}
+#memoryLedger .soulPathTrail li strong{font-size:.86rem;color:#e5cca0}
+#memoryLedger .soulPathTrail li p{font-size:.9rem}
+#memoryLedger .soulPathTrail button{font-size:.78rem}
+@media (max-width:480px){#memoryLedger .soulJournal{padding-inline:7px}#memoryLedger .soulPathTrail{padding-inline-start:9px}#memoryLedger .soulPathTrail li{padding-inline-start:10px}}
+@media (forced-colors:active){#memoryLedger .soulPathTrail li{border-color:CanvasText}#memoryLedger .soulPathTrail li::before{background:CanvasText;box-shadow:none}}
+#memoryLedger .soulValueOrder{padding-inline-start:1.55rem;margin:5px 0;color:#e4d3b5}
+#memoryLedger .soulValueOrder li{padding-block:3px;overflow-wrap:anywhere}
+#memoryLedger .soulValueOrder li::marker{font-size:.77em;color:#d9b477}
+#memoryLedger .soulGoal{border-inline-start:2px solid #9a7c48;padding-inline-start:9px;margin-block:7px;overflow-wrap:anywhere}
+#memoryLedger .soulGoal>*{display:block}

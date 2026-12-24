@@ -339,5 +339,174 @@ def development(con,cid="",secret=None,*,biography_view=None):
     limited|=any(len(v)>6 for v in result.values())
     from soul_journal import project
     warnings=_warnings(con,cid,secret)
-    return dict({k:values[:6] for k,values in result.items()},canonWarnings=warnings,limited=limited,
-                soulJournal=project(observations,stamps,paths,diary,warnings,biography_view))
+    checks,more_checks=_checks(con,cid,secret,observations,biography_view,practices,habits)
+    return dict({k:values[:6] for k,values in result.items()},canonWarnings=warnings,limited=limited or more_checks,
+                soulJournal=project(observations,stamps,paths,diary,warnings,biography_view,checks))
+
+
+# Closed, independently specified action vocabulary. A declaration and a later
+# accepted episode are different records. Matching the stated approach does not
+# prove the declaration caused a choice, nor that any model gained intelligence.
+# Grouping opposite choices lets the latest relevant event contradict a trait;
+# an unrelated scene or a previous scene cannot silently "verify" it.
+_PRACTICE_AFTER={
+    "выслушать возражения":("council","listen"),
+    "выслушивать возражения":("council","listen"),
+    "быстро завершать спор":("council","speed"),
+    "спросить, нужна ли помощь":("advice","ask"),
+    "спросить нужна ли помощь":("advice","ask"),
+    "сначала спрашивать, нужна ли помощь":("advice","ask"),
+    "сначала спрашивать нужна ли помощь":("advice","ask"),
+    "сразу давать совет":("advice","direct"),
+    "сверить дорогу по карте":("map","map"),
+    "сверять дорогу по карте":("map","map"),
+    "полагаться на догадку":("map","guess"),
+}
+_PRACTICE_ACTIONS={
+    "сначала выслушать обе стороны":("council","listen"),
+    "выслушать возражения":("council","listen"),
+    "быстро завершить спор":("council","speed"),
+    "сразу дать совет":("advice","direct"),
+    "спросить, нужна ли помощь":("advice","ask"),
+    "спросить нужна ли помощь":("advice","ask"),
+    "сначала спросить, нужна ли помощь":("advice","ask"),
+    "сначала спросить нужна ли помощь":("advice","ask"),
+    "сверить дорогу по карте":("map","map"),
+    "проверить карту":("map","map"),
+    "положиться на догадку":("map","guess"),
+}
+_PRACTICE_OUTCOMES={
+    "council":{"совет нашел ошибку","совет не пришел к согласию",
+               "совет услышал обе стороны","обсуждение затянулось"},
+    "map":{"путники нашли дорогу","они не забыли детали","они пропустили деталь"},
+    "advice":{"собеседник попросил совета","собеседник хотел выговориться",
+              "собеседник отверг совет"},
+}
+_PENDING="Ожидает подтверждённого примера"
+_APPLIED="Есть пример применения"
+_REVIEWED="Автор назвал результат"
+
+
+def _checks(con,cid,secret,observations,bio,practices,habits):
+    """Bounded read-only verification of latest *separate* accepted sources.
+
+    Fictional episodes are kept within the same conversation as the character
+    change. Trial evidence is limited to the exact selected and current rule
+    with independently valid correction witnesses and same-conversation source.
+    Never promote an assistant's unreviewed scene, a missing response, or a
+    rating to author-confirmed success.
+    """
+    from experience import _norm,decision_fields
+    from local_retrieval import _private
+    from lesson_review import _trial_entries
+
+    decisions={}; outcomes={}
+    for (tid,mid),(kind,q,source,prior_id) in observations.items():
+        fields=decision_fields(q) if kind in {"scene-decision","scene-outcome"} else None
+        if not fields:continue
+        choice=_norm(fields["choice"])
+        if kind=="scene-decision":
+            domain=_PRACTICE_ACTIONS.get(choice)
+            if domain:
+                decisions[tid,mid]=(domain,fields,source)
+                if fields["outcome"]:
+                    outcomes[tid,mid]=(fields["outcome"],source)
+        elif (old:=decisions.get((tid,prior_id))) and old[2]["messageId"]<mid and not old[1]["outcome"]:
+            if choice==_norm(old[1]["choice"]):
+                # Multiple accepted contradictory retellings of an outcome
+                # should never make a decision count as reviewed.
+                if (tid,prior_id) in outcomes:
+                    outcomes[tid,prior_id]=None
+                else:
+                    outcomes[tid,prior_id]=(fields["outcome"],source)
+
+    checks=[]
+    for entry in bio["entries"]:
+        practice=entry.get("characterPractice")
+        if not practice:continue
+        target=_PRACTICE_AFTER.get(_norm(practice["after"]))
+        origin={k:entry[k] for k in ("conversationId","messageId","memoryId","version")}
+        seed=observations.get((origin["conversationId"],origin["messageId"]))
+        if not seed or seed[2]!=origin:continue
+        steps=[("Изменение характера",practice["before"]+" → "+practice["after"],origin),
+               ("Названная причина",practice["because"],origin)]
+        status,state="pending",_PENDING
+        # The newest comparable choice, rather than a favorable cherry-picked
+        # scene, is displayed. Ordering is author message order, not plot time.
+        for (tid,mid),(domain,fields,source) in reversed(tuple(decisions.items())):
+            if not target or tid!=origin["conversationId"] or mid<=origin["messageId"] or domain[0]!=target[0]:
+                continue
+            found=outcomes.get((tid,mid))
+            # «Проверить карту» can mean auditing a drawing, not navigating.
+            # Accept that short variant only when route context was authored.
+            if (_norm(fields["choice"])=="проверить карту"
+                and _norm(fields["reason"] or "")!="дорога была незнакомой"
+                and not (found and _norm(found[0] or "")=="путники нашли дорогу")):
+                continue
+            steps.append(("Позднее описанный выбор",fields["choice"],source))
+            if domain==target:
+                status,state="applied",_APPLIED
+                if found:=outcomes.get((tid,mid)):
+                    outcome,ref=found
+                    if outcome and _norm(outcome) in _PRACTICE_OUTCOMES[target[0]]:
+                        steps.append(("Итог со слов автора",outcome,ref))
+                        status,state="reviewed",_REVIEWED
+            else:
+                state="Пример не подтверждает новый подход"
+                if found:=outcomes.get((tid,mid)):
+                    outcome,ref=found
+                    if outcome and _norm(outcome) in _PRACTICE_OUTCOMES[target[0]]:
+                        steps.append(("Итог другого выбора со слов автора",outcome,ref))
+            break
+        detail="Сопоставление по порядку принятых автором реплик, не по времени сюжета. Причинная связь не доказана."
+        if status=="pending" and state==_PENDING:
+            detail=("В просмотренных принятых репликах этого диалога пока нет позднего сопоставимого выбора." if target else
+                    "Для этой позиции автоматическое сопоставление поступков не предусмотрено; изменение принято, применение не оценено.")
+        path=_path("character-check","Проверка изменения характера",detail,steps)
+        path.update(status=status,state=state)
+        checks.append(path)
+
+    # Communication practice evidence is the same verified trial ledger used
+    # elsewhere, not an appraisal based on free-form replies or likes.
+    limit=False
+    if practices:
+        trials=_trial_entries(con,cid,secret);limit=trials["more"]
+        habit_refs={(h["sources"][0]["conversationId"],h["sources"][0]["memoryId"],
+                     h["sources"][0]["version"]):h["sources"][1:] for h in habits}
+        for key,(label,origin) in practices.items():
+            steps=[("Принятое правило",label,origin)]
+            for ref in habit_refs.get(key,()):
+                steps.append(("Поправка, ставшая основанием","Независимый исходный отзыв.",ref))
+            status,state="pending",_PENDING
+            detail="Нет подтверждённой поздней пробы с единственным выбранным правилом в этом диалоге."
+            for row in trials["entries"]:
+                if ((row["conversationId"],row["memoryId"],row["version"])!=key or not row["singleSelection"]
+                    or row["sourceId"]!=origin["conversationId"] or row["sourceMessageId"]!=origin["messageId"]
+                    or row["promptId"]<=origin["messageId"]):continue
+                title=con.execute("SELECT title FROM conversations WHERE id=?",(row["conversationId"],)).fetchone()
+                if not title or _private(title[0],secret):continue
+                ref=dict(conversationId=row["conversationId"],messageId=row["answerId"])
+                format_check={
+                    "one_question_limit_met":"Не больше одного вопроса.",
+                    "one_question_limit_exceeded":"Больше одного вопроса.",
+                }.get(row["formatCheck"])
+                steps.append(("Проба с выбранным правилом",format_check or "Проверка формы не выполнялась.",ref))
+                status,state="applied","Правило выбрано для пробы"
+                if row["formatCheck"]=="one_question_limit_met":state="Формат соблюдён"
+                elif row["formatCheck"]=="one_question_limit_exceeded":state="Формат не соблюдён"
+                outcome={
+                    "reported_success":"Автор сообщил, что совет помог.",
+                    "reported_failure":"Автор сообщил, что совет не помог.",
+                }.get(row["outcome"])
+                rating={"like":"Ответ понравился.","dislike":"Ответ не понравился."}.get(row["rating"])
+                if row["feedbackId"] and (outcome or rating):
+                    steps.append(("Отзыв со слов автора",outcome or rating,
+                                  dict(conversationId=row["conversationId"],messageId=row["feedbackId"])))
+                    status,state="reviewed",_REVIEWED if outcome else "Автор оценил ответ, не результат"
+                detail="Модель: "+row["model"]+". Наблюдения относятся к одному ответу, не к переобучению модели."
+                break
+            path=_path("habit-check","Проверка привычки общения",detail,steps)
+            path.update(status=status,state=state)
+            checks.append(path)
+    checks.sort(key=lambda i:max(s["messageId"] for s in i["sources"]),reverse=True)
+    return checks[:6],len(checks)>6 or limit
