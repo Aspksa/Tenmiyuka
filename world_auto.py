@@ -22,10 +22,29 @@ _CITY={'владивосток':'Vladivostok','владивостока':'Vladiv
 
 def make_plan(body, raw, *, endpoint, query_check, now):
     query=query_check(body.get('query',raw)); lang=body.get('language','ru'); cat=body.get('category','auto')
+    from world_research import _host, _safe_url
+    site=body.get('site',''); city=body.get('city',''); feed=body.get('feedUrl','')
+    if not all(isinstance(v,str) for v in (site,city,feed)):raise ChatError('Проверьте область поиска.')
+    site=site.strip().lower();city=city.strip()
+    # Do not silently drop malformed user restrictions or broaden to another domain.
+    scope=re.search(r'(?:^|\s)(?:site:|на сайте\s+)([^\s]+)',query,re.I)
+    if scope:
+        supplied=scope[1].rstrip('?!,').lower()
+        if site and site!=supplied:raise ChatError('Выберите один сайт.')
+        site=supplied
+    if site:
+        if not _host(site):raise ChatError('Нужен один открытый домен, без пути или порта.')
+        query_check(site)
+    if city:
+        if not re.fullmatch(r"[^\W\d_]+(?:[ -][^\W\d_]+){0,4}",city) or not 2<=len(city)<=60:raise ChatError('Укажите только название города.')
+        query_check(city)
+    if feed and (_safe_url(feed)!=feed or urlsplit(feed).query):raise ChatError('RSS: нужна точная открытая HTTPS-ссылка без параметров.')
     if lang not in LANGUAGES or cat not in CATEGORIES:raise ChatError('Проверьте тему и язык поиска.')
     if cat=='auto':cat=next((key for key,pattern in _RULES if re.search(pattern,query,re.I)),'general')
     # Only remove question scaffolding (not named entities). No silent correction of proper names.
     seed=re.sub(r'^(?:пожалуйста[, ]+)?(?:найди|наиди|поищи|поиши|посмотри|проверь|погугли)(?:\s+в (?:интернете|сети))?\s*','',query,flags=re.I).strip(' ?!.,') or query
+    if scope:seed=re.sub(r'(?:^|\s)(?:site:|на сайте\s+)[^\s]+',' ',seed,flags=re.I).strip()
+    if city and city.casefold() not in seed.casefold():seed=(seed+' '+city).strip()
     span='day' if re.search(r'\b(?:сегодня|за сутки|today)\b',seed,re.I) else 'month' if re.search(r'\b(?:за месяц|this month)\b',seed,re.I) else ''
     if cat=='news':
         seed=re.sub(r'^\s*(?:(?:каки[ея]|какая|какие|что за|свежие|последние|сегодня|сейчас|сегодняшние)\s+)*(?:новос[тд](?:и|ей|ь|ии)|новсоти|новсти|news)\s*(?:в\s+|по\s+)?','',seed,flags=re.I)
@@ -36,10 +55,11 @@ def make_plan(body, raw, *, endpoint, query_check, now):
     def add(provider,q,*,category='',domain='',language=lang,time_range='',conditional=False,note=''):
         q=query_check(q)
         dest=endpoint if provider=='searxng' else world_providers.PROVIDERS.get(provider) or world_feeds.FEEDS.get(provider) or 'https://'+provider[5:]+'.wikipedia.org/w/api.php'
+        if provider=='selected-rss':dest=feed
         if not dest:return
         if len(steps)>=6:return
         item=dict(provider=provider,destination=dest,query=q,language=language,category=category,timeRange=time_range,domain=domain,conditional=conditional,note=note)
-        if provider in world_feeds.FEEDS:item['parameters']={}
+        if provider in world_feeds.FEEDS or provider=='selected-rss':item['parameters']={}
         elif provider in world_providers.PROVIDERS:
             item['parameters']=world_providers.build_params(provider,q,now,language,time_range)
         elif provider=='searxng':
@@ -55,11 +75,37 @@ def make_plan(body, raw, *, endpoint, query_check, now):
         warnings.append('SearXNG передаёт запрос включённым у владельца поисковым системам; их состав, тарифы и полнота не контролируются Тэнмиюкой.')
     else:
         warnings.append('Для общего веб-поиска, ВК, Telegram, магазинов и YouTube укажи свой SearXNG с JSON. Без него доступны только открытые специализированные каталоги.')
-    if cat=='news':
+    # A same-host advertised RSS URL may be offered after reading a selected page.
+    # Choosing it creates a fresh exact preview, never a background subscription.
+    if not site and not feed and endpoint and cat in ('code','news','general','science') and re.search(r'\b(?:документац\w*|релиз\w*|первоисточник\w*|официальн\w*|release|official|documentation)\b',seed,re.I):
+        from world_research import _PROJECT_DOCS
+        origin=next((domains[0] for pattern,domains in _PROJECT_DOCS if re.search(pattern,seed,re.I)),None)
+        if origin:domain_search(origin)
+    if feed:
+        host=urlsplit(feed).hostname
+        if site and host!=site and not host.endswith('.'+site):raise ChatError('Лента не принадлежит выбранному сайту.')
+        add('selected-rss',seed,domain=host,time_range=span or 'day',note='Выбранная RSS-лента; запрос фильтруется на ПК и в ленту не отправляется.')
+    if feed:
+        pass  # The explicitly chosen feed is the whole scope.
+    elif site:
+        domain_search(site)
+        # Without a general web engine the directly supported subset is explicit.
+        for key,dest in world_feeds.FEEDS.items():
+            h=urlsplit(dest).hostname
+            if (h==site or h.endswith('.'+site)) and dest!=feed:
+                add(key,seed,domain=site,time_range=span or 'day',note='Прямая публичная RSS-лента на выбранном сайте.')
+        if site=='github.com':
+            add('github',seed,domain=site,time_range=span,note='Только открытые карточки репозиториев.')
+        if site in ('ru.wikipedia.org','en.wikipedia.org','zh.wikipedia.org'):
+            add('wiki-'+site.split('.')[0],seed,domain=site,note='Поиск на указанном языковом сайте Wikipedia.')
+        if not steps:warnings.append('Без SearXNG этот сайт недоступен. Поиск не расширен на другие сайты.')
+    elif cat=='news':
         sx(seed,'news',time_range=span or 'day')
         if re.search(r'\b(?:владивосток\w*|приморь\w*|приморск\w+ край)\b',seed,re.I):
             add('vlnews',seed,time_range=span or 'day',note='Новости VL.ru: открытая лента города, фильтрация на ПК. Поисковый текст не передаётся.')
             add('deita',seed,time_range=span or 'day',note='DEITA.RU: открытая лента, на ПК отбираются упоминания Владивостока. Текст запроса не передаётся.')
+        if re.search(r'\b(?:asteroids?|астероид\w*|cneos)\b',seed,re.I):
+            add('cneos',seed,time_range=span or 'day',note='Официальная лента CNEOS/JPL NASA об астероидах, на английском. Поисковый текст не отправляется.')
         translated=' '.join(_CITY.get(w.casefold(),w) for w in seed.split())
         add('gdelt',translated,time_range=span or 'day',note='Индекс мировых СМИ, не вся местная пресса; GDELT ищет английские переводы, даты публикации могут отсутствовать.')
         sx(seed,'',time_range=span or 'day',conditional=True,note='Резервная выдача только если первых источников мало.')
@@ -88,10 +134,18 @@ def make_plan(body, raw, *, endpoint, query_check, now):
         sx(seed,'general');add(wiki,seed,note='Энциклопедия не заменяет свежие новости.')
         sx(seed+' источники' if lang=='ru' and len(seed)<=188 else seed,'',conditional=True)
     if not steps:warnings.append('Для этого направления нужен адрес SearXNG. Сейчас отправлять запрос некуда.')
-    return dict(query=query,category=cat,language=lang,steps=steps,warnings=warnings,asOf=now)
+    if city:
+        for step in steps:step['city']=city
+    return dict(query=query,seed=seed,scope=dict(site=site,city=city,feedUrl=feed),category=cat,language=lang,steps=steps,warnings=warnings,asOf=now)
 
 
 def matching(row,step):
     host=urlsplit(row['url']).hostname or ''
     domain=step['domain']
-    return not domain or host==domain or host.endswith('.'+domain)
+    if domain and host!=domain and not host.endswith('.'+domain):return False
+    city=step.get('city','').casefold().replace('ё','е')
+    if not city:return True
+    hay=(row.get('title','')+' '+row.get('excerpt','')).casefold().replace('ё','е')
+    forms={city,*[w.casefold().replace('ё','е') for w,e in _CITY.items() if e==_CITY.get(city,'-')]}
+    if city in _CITY:forms.add(_CITY[city].casefold())
+    return any(re.search(r'(?<!\w)'+re.escape(word)+r'(?!\w)',hay) for word in forms)

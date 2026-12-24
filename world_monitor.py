@@ -122,19 +122,19 @@ def record_auto(db,result,secret=None):
         if attempt['status']=='skipped':continue
         q=wr._query(step['query'],secret);d=step['destination']
         if not _safe_scope(q,d,secret):raise ChatError('Закрытые данные.')
-        public.append(dict(query=q,provider=step['provider'],destination=d,language=step['language'],category=step['category'],domain=step['domain'],timeRange=step['timeRange'],status=attempt['status']))
+        public.append(dict(query=q,provider=step['provider'],destination=d,language=step['language'],category=step['category'],domain=step['domain'],timeRange=step['timeRange'],status=attempt['status'],**({'city':step['city']} if step.get('city') else {})))
         complete=complete and attempt['status']=='ok'
     if not public:raise ChatError('Нет выполненных запросов.')
     q=' / '.join(dict.fromkeys(x['query'] for x in public));spec=dict(category=plan['category'],steps=public)
     # Scope is the planned set, not status; a failed check must not replace the previous complete baseline.
-    scope=wr._hash('multi',plan['language'],plan['category'],[{k:st[k] for k in ('query','provider','destination','language','category','domain','timeRange')} for st in steps])
+    scope=wr._hash('multi',plan['language'],plan['category'],[dict({k:st[k] for k in ('query','provider','destination','language','category','domain','timeRange')},**({'city':st['city']} if st.get('city') else {})) for st in steps])
     with db._write() as con:
         return _insert(con,scope,q,'multi','multiple',plan['language'],result['checkedAt'],'manual',_sources(result['results'],secret),False,plan=spec,complete=complete)
 
 def record_read(db,result,source_id,secret=None):
     """Only the one article actually read; don't re-label other search
     snippets or send its address to a provider. Shallow/deep are separate."""
-    selected=next((r for r in result['results'] if r['id']==source_id and r['kind']=='page-extract'),None)
+    selected=next((r for r in result['results'] if r['id']==source_id and r['kind'] in ('page-extract','pdf-extract')),None)
     if not selected:raise ChatError("Нет подтверждённого отрывка страницы.")
     rows=_sources([selected],secret)
     if not rows:raise ChatError("В отрывке закрытые данные.")

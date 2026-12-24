@@ -57,7 +57,7 @@ def _rows(rows,secret):
         if dk not in ("revision","reported-publication","page-publication"):date=None
         urls.add(url);ids.add(ident)
         out.append(dict(id=ident,url=url,publisher=_publisher(url),title=title,excerpt=quote,
-                        sourceDate=date,dateKind=dk if date else "unknown",accessedAt=_source_date(r.get("accessedAt"))))
+                        deep=r.get("deep") is True,sourceDate=date,dateKind=dk if date else "unknown",accessedAt=_source_date(r.get("accessedAt"))))
     return out
 
 
@@ -142,8 +142,11 @@ def analyze(rows,query,*,span="",secret=None):
     warnings=["Тип и пометки определены по адресу и буквальным признакам, а не проверкой репутации."]
     if agreements or conflicts:warnings.append(_CAVEAT)
     if prices:warnings.append(_PRICES)
-    return dict(sources=sources,agreements=agreements,conflicts=conflicts,prices=prices,priceComparisons=comparisons,warnings=warnings,
+    from world_quality import enrich
+    summary=dict(sources=sources,agreements=agreements,conflicts=conflicts,prices=prices,priceComparisons=comparisons,warnings=warnings,
                 limits=dict(maxSources=12,priceComparison="exact-label-same-currency",domainIsNotIndependence=True))
+    summary.update(enrich(rows,summary))
+    return summary
 
 
 def local_advice(db,query,secret=None,*,provider=None):

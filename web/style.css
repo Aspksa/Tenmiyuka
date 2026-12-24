@@ -911,3 +911,20 @@ body>header::after{
 .worldInsights{padding:7px 0}.worldInsights summary{cursor:pointer;color:#ecd1a3}
 .worldFinding{border-inline-start:2px solid #826f4c;padding-inline-start:10px;margin-block:8px;overflow-wrap:anywhere}
 .worldFinding a{margin-inline-end:12px}
+
+/* Quiet research trail: current position comes from completed UI actions. */
+.worldTrail:not([hidden]){display:flex;flex-wrap:wrap;gap:.45rem 1rem;margin:.9rem 0;color:var(--muted,#aaa);font-size:.79rem}
+.worldTrail span::before{content:'○';margin-inline-end:.4rem}
+.worldTrail span[data-done=true]::before{content:'✓'}
+.worldTrail [aria-current=step]{color:var(--gold,#ebc989);font-weight:600}
+.worldTrail [aria-current=step]::before{content:'●'}
+.worldEvidenceGroup,.worldNavigation section{margin-block:1rem}
+.worldNavigation h4,.worldEvidenceGroup h4{margin:.5rem 0}
+#worldDialog .worldCitation{display:inline-block;max-width:100%;margin-inline-end:.6rem;overflow-wrap:anywhere;font-size:.84em;text-underline-offset:.2em}
+#worldDialog .worldNext{display:block;text-align:start;white-space:normal;overflow-wrap:anywhere}
+#worldScope:not([hidden]),.worldToolkit section{display:grid;gap:.45rem;min-width:0}
+.worldToolkit section{margin-block:1rem}
+.worldToolkit summary,.worldNavigation summary{color:#d9bd8f;cursor:pointer}
+.worldToolkit input{min-width:0;max-width:100%;width:100%;box-sizing:border-box}
+.worldToolkit section>button{justify-self:start}
+.worldToolkit .worldEvidenceNote{overflow-wrap:anywhere}
