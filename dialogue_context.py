@@ -839,6 +839,24 @@ def _rhythm_cue(text,t,mode,pairs,resumed):
         return "one_of_offers"
     return ""
 
+# Direct requests about delivery apply to this turn, not to the queen's canon.
+_SOUL_TURN = (
+    (r"(?:просто |сейчас )?побудь слушателем|(?:дай|позволь) мне выговориться(?:,? без советов)?", "hear_me"),
+    (r"(?:скажи|ответь) по-своему,? без (?:дежурных )?комплиментов", "plain_warmth"),
+    (r"(?:скажи|ответь) (?:мне )?(?:что-нибудь )?нежно,? (?:но )?без (?:пафоса|ласковых прозвищ)", "plain_warmth"),
+    (r"(?:а )?ты сама как считаешь,? (?:только )?не поддакивай", "royal_stance"),
+    (r"(?:это была (?:моя )?шутка|я шутил|я пошутил),? (?:можешь подколоть меня в ответ|подыграй)", "shared_jest"),
+    (r"(?:в (?:этой |нашей )?сцене|продолжи сцену)[:, ]+пусть (?:королева|тэнмиюка) (?:постепенно |понемногу )?(?:оттает|смягчится|успокоится|посерьезнеет)", "scene_shift"),
+)
+_HINTS.update({
+    "hear_me":"Дай хозяину договорить. Отзовись на конкретную мысль без диагноза, плана действий и обязательного вопроса.",
+    "plain_warmth":"Скажи тепло своими словами. Вместо общего комплимента откликнись на конкретную деталь, если она есть. Не обещай исключительной связи.",
+    "royal_stance":"Выбери позицию по существу и назови решающую причину. Достоинство королевы слышно в спокойной точности, а не в титулах; несогласие не обязательно.",
+    "shared_jest":"Подхвати именно его шутку одной лёгкой репликой, без насмешки над ним и без догадок о его настроении.",
+    "scene_shift":"Внутри вымысла покажи перемену постепенно: один поступок королевы меняет темп или смысл следующей реплики. Не описывай чувства или выбор хозяина за него.",
+})
+
+
 def context_hint(text, history=(), *, daypart=None, resumed=False):
     """Fixed optional delivery hints for this reply, never memories or user-supplied text."""
     t = _user_cue(text)
@@ -915,6 +933,13 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
               re.fullmatch(r"(?:как(?:ой|ая|ое|ую|ие)|котор[а-я]+|где|когда|сколько|что именно|о чем|про что) [^?!]{1,140}[?？]",previous.strip().casefold())):
             mode="unclear"
     hints = [value for value in (mode, length) if value]
+    if len(text) <= 150 and not _LITERALS.search(text):
+        for pattern, key in _SOUL_TURN:
+            if ("?" in text or "？" in text) and key != "royal_stance":
+                continue
+            if re.fullmatch(pattern, t):
+                hints.append(key)
+                break
     beat = _personal_beat(text, t, mode, pairs, resumed)
     if beat: hints.append(beat)
     delivery=_conversation_delivery(text,t,mode,pairs)

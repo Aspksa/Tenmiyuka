@@ -104,6 +104,74 @@ _entries("revealed-trait","revealed",{
 })
 
 
+# An author can name both sides of a change and the hinge in one sentence.
+# These fixtures are vocabulary, not events. Do not join neighboring messages
+# to invent a cause. An approved statement is about the fictional queen only.
+_PRACTICES=(
+    ("belief","debate-belief","listen","opinion",
+     "после поспешного решения на совете вместо быстроты в споре ценит умение слушать",
+     "Быстрее завершить спор","Выслушать возражения","На совете решение приняли поспешно"),
+    ("revealed-trait","advice-habit","ask","habit",
+     "после неуместного совета вместо готового ответа сначала спрашивает нужна ли помощь",
+     "Сразу давать совет","Спросить, нужна ли помощь","Прежний совет оказался неуместным"),
+    ("lesson","lesson-map","map","lesson",
+     "после ошибки в маршруте вместо догадки сверяет дорогу по карте",
+     "Положиться на догадку","Сверить дорогу по карте","В прежнем маршруте была ошибка"),
+)
+_PRACTICE_VIEW={}
+for facet,slot,value,kind,words,before,after,because in _PRACTICES:
+    _entries(facet,slot,{value:words},exclusive=True)
+    variants={words,words.replace("спрашивает нужна","спрашивает, нужна")}
+    for phrase in variants:
+        _ATOMS[phrase]=(facet,slot,value)
+        _PRACTICE_VIEW[phrase]=dict(kind=kind,before=before,after=after,because=because)
+
+# Productive author-declared revisions: two choices in one named subject
+# plus one stated reason. Combinations are not prewritten diary entries.
+# No guessing missing reasons or importing arbitrary instructions as a trait.
+_REVISION_CHOICES=(
+    ("belief","debate-belief","opinion",{
+        "быстро завершать спор":"speed","выслушивать возражения":"listen",
+    }),
+    ("revealed-trait","advice-habit","habit",{
+        "сразу давать совет":"direct","сначала спрашивать нужна ли помощь":"ask",
+        "сначала спрашивать, нужна ли помощь":"ask",
+    }),
+    ("lesson","lesson-map","lesson",{
+        "полагаться на догадку":"guess","сверять дорогу по карте":"map",
+    }),
+)
+_REVISION_REASONS={
+    "ей не хватило сведений","она упустила важную деталь","прежний совет не помог",
+    "совет услышал обе стороны","она поспешила с решением","она ошиблась в маршруте",
+    "новый подход помог","другой подход оказался полезнее","ей указали на ошибку",
+}
+_REVISION=re.compile(r"раньше предпочитала (.+?),? (?:а )?теперь предпочитает (.+?),? (?:потому что|так как) (.+)")
+
+
+def _practice_revision(clause):
+    match=_REVISION.fullmatch(clause)
+    if not match:return None
+    before,after,cause=(v.strip(" ,") for v in match.groups())
+    if cause not in _REVISION_REASONS:return None
+    for facet,slot,kind,choices in _REVISION_CHOICES:
+        if before in choices and after in choices and choices[before]!=choices[after]:
+            return (facet,slot,choices[after]),dict(kind=kind,before=before.capitalize(),after=after.capitalize(),because=cause.capitalize())
+    return None
+
+_entries("inner-conflict","tension",{
+    "authority":"колеблется между верностью данному слову и правом подруги отказаться",
+})
+_entries("favorite-activity","pastime",{
+    "margins":"любит оставлять на полях книг маленькие рисунки",
+})
+_entries("dream","wish",{
+    "voices":"мечтает собрать атлас исчезающих говоров",
+})
+_entries("tradition","ritual",{
+    "decisions":"по традиции после совета записывает один вопрос, который остался без ответа|по традиции после совета записывает один вопрос который остался без ответа",
+})
+
 # Every entry in this vocabulary is a possible AUTHOR utterance, not canon.
 # Never put these possible events or the answers to mysteries in a model prompt.
 _entries("honor-code","code",{
@@ -378,7 +446,8 @@ def descriptor(normalized):
     # Narrow optional adverbs; same proposition has the same slot. Preserve
     # the complete original phrase and punctuation in storage and display.
     clause=re.sub(r"^мечтает (?:когда-нибудь |однажды )","мечтает ",clause)
-    return _ATOMS.get(clause) or _soul_descriptor(clause) or _private_descriptor(clause) or _descriptive(clause)
+    revision=_practice_revision(clause)
+    return _ATOMS.get(clause) or (revision[0] if revision else None) or _soul_descriptor(clause) or _private_descriptor(clause) or _descriptive(clause)
 
 
 def _life_stage(quote):
@@ -419,6 +488,19 @@ def biography(con,cid="",secret=None):
         if not facet:continue
         entry=dict(facet=facet,label=LABELS[facet],text=quote,status="confirmed",
                     conversationId=tid,messageId=mid,memoryId=nid,version=version,observedAt=utc,lifeStage=_life_stage(quote))
+        if parsed:
+            # Synonyms share slots but do not necessarily state a cause.
+            # Match the exact authored clause rather than just its value.
+            normalized=_norm(quote)
+            for words,change in _PRACTICE_VIEW.items():
+                if normalized.endswith(" "+words):
+                    entry["characterPractice"]=dict(change)
+                    break
+            if "characterPractice" not in entry:
+                match=_FRAME.fullmatch(normalized)
+                subject=_SUBJECT.fullmatch(match[1]) if match else _FRAMED_SUBJECT.fullmatch(normalized)
+                if subject and (change:=_practice_revision(subject[1])):
+                    entry["characterPractice"]=change[1]
         if parsed and facet=="story-writing":
             entry["writing"]={"kind":subkind(parsed),
                               "body":quote.rsplit(":",1)[1].strip()}

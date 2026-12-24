@@ -13,7 +13,7 @@ import semantic_embeddings as embeddings
 import persistent_vectors as persistent
 
 from cloudru import ChatError
-from memory import _ID, _SELECT as NOTES, _entry, _terms, current_statement_slot, contradicts_slot
+from memory import _ID, _SELECT as NOTES, _entry, _terms, current_statement_slot, contradicts_slot, current_character_slot, character_slot_conflict
 from local_retrieval import _private, words_for, aggregate, term_key, fiction_text, texts_fictional, parse_archive, parse_thread_archive, archive_window
 
 
@@ -110,6 +110,10 @@ _BIO_FACETS=frozenset({"biography","childhood","coming-of-age","formative","mile
 
 def _facet_cue(s):
     s=re.sub(r"^вспомни[, ]+", "", s)
+    if re.fullmatch(r"(?:как (?:ты изменилась|изменилась тэнмиюка) в нашей истории|что изменилось в характере тэнмиюки|как менялся характер тэнмиюки|какие (?:уроки и перемены|изменения) были у тэнмиюки в нашей истории)",s):
+        return "queen:development-profile"
+    if re.fullmatch(r"(?:что составляет (?:твой внутренний мир|внутренний мир тэнмиюки)|расскажи о душе тэнмиюки|расскажи о своем внутреннем мире|какие (?:у тэнмиюки|у тебя) ценности и мечты)",s):
+        return "queen:inner-profile"
     for facet, pattern in _FACET_CUES.items():
         # No unnamed "какие принципы?" without an explicit person.
         if re.fullmatch(pattern,s) and re.search(r"тэнмиюк|\b(?:твои|тебя|своих)\b",s):
@@ -391,15 +395,21 @@ def _queen_notes(con,facet,secret):
         AND e.status='accepted' AND e.closed=0 AND e.superseded=0
         AND e.note_version=n.version AND e.cid=n.source_id AND e.text=n.text AND """+
         persistent._ACTIVE+" ORDER BY n.updated_utc DESC,n.id LIMIT 512")
-    found=[]
+    found=[];used_facets=set()
+    development={"belief","lesson","revealed-trait","reflection","habit"}
+    inner={"value","belief","inner-conflict","dream","aspiration","favorite-activity","tradition","habit"}
     for key,quote,prior in rows:
         actual=character_facet(quote,prior)
         if specific and subkind(descriptor(_norm(quote)))!=specific:continue
-        if not (actual in _BIO_FACETS if facet=="life" else actual==facet):
+        allowed=(actual in development if facet=="development-profile" else actual in inner if facet=="inner-profile" else actual in _BIO_FACETS if facet=="life" else actual==facet)
+        if not allowed or facet in ("development-profile","inner-profile") and actual in used_facets:
             continue
         row=con.execute(NOTES+" WHERE n.id=?",(key,)).fetchone()
         item=_entry(row)
         if not _private(item["text"],secret) and not _private(item["sourceTitle"] or "",secret):
+            if facet in ("development-profile","inner-profile"):
+                used_facets.add(actual)
+                item.update(matchType="character_profile")
             found.append(item)
             if len(found)==3:
                 break
@@ -658,6 +668,20 @@ class Recall:
                     conflicts=_current_conflicts(con,text,slot,secret,ordinary)
                     if conflicts:result["conflicts"]=conflicts
                     ordinary=[r for r in ordinary if not contradicts_slot(slot,r["text"])]
+                charslot=current_character_slot(text)
+                if charslot:
+                    rows=con.execute(NOTES+""" WHERE n.id IN (SELECT e.memory_id FROM experience_candidates e
+                        WHERE e.detail='character' AND e.status='accepted' AND e.superseded=0 AND e.closed=0)
+                        AND """+persistent._ACTIVE+" ORDER BY n.updated_utc DESC,n.id LIMIT 96").fetchall()
+                    conflicts=[]
+                    for row in rows:
+                        item=_entry(row)
+                        if (character_slot_conflict(con,charslot,item["memoryId"],item["version"]) and
+                                not _private(item["text"],secret) and not _private(item.get("sourceTitle") or "",secret)):
+                            conflicts.append({k:item.get(k) for k in ("memoryId","version","text","sourceId","sourceTitle")})
+                            if len(conflicts)==4:break
+                    if conflicts:result["conflicts"]=conflicts
+                    ordinary=[r for r in ordinary if not character_slot_conflict(con,charslot,r["memoryId"],r["version"])]
                 result["memories"]=ordinary[:3]
                 return result
             args = [cid]

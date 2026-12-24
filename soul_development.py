@@ -337,4 +337,7 @@ def development(con,cid="",secret=None,*,biography_view=None):
     result=dict(reflections=_reflections(observations,stamps),paths=paths,diary=sorted(diary,key=lambda x:x["when"],reverse=True),habits=habits[::-1],
                 comparisons=comparisons[::-1],arcs=arcs[::-1],traditions=rituals[::-1])
     limited|=any(len(v)>6 for v in result.values())
-    return dict({k:values[:6] for k,values in result.items()},canonWarnings=_warnings(con,cid,secret),limited=limited)
+    from soul_journal import project
+    warnings=_warnings(con,cid,secret)
+    return dict({k:values[:6] for k,values in result.items()},canonWarnings=warnings,limited=limited,
+                soulJournal=project(observations,stamps,paths,diary,warnings,biography_view))

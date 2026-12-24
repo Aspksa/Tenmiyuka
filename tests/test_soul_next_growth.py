@@ -35,6 +35,26 @@ class DevelopmentTests(unittest.TestCase):
             con.execute("PRAGMA query_only=ON");con.execute("BEGIN")
             return growth_profile(con,cid,secret)["development"]
 
+    def test_journal_requires_approved_source_and_retracts_after_undo(self):
+        q="В нашей сцене королева решила дать советнику слово, потому что не хватало сведений."
+        c=self.put(q)
+        self.assertEqual(self.view(c)["soulJournal"]["chronicle"],[])
+        src=self.review(c,q)
+        journal=self.view(c)["soulJournal"]
+        self.assertEqual(journal["chronicle"][0]["sources"][0]["memoryId"],src["memoryId"])
+        self.assertFalse(journal["milestones"])  # Choice alone is not progress.
+        self.assertFalse(self.view(c,secret="советнику")["soulJournal"]["chronicle"])
+        self.m.revoke(dict(memoryId=src["memoryId"],version=1))
+        self.assertFalse(self.view(c)["soulJournal"]["chronicle"])
+
+    def test_journal_conflict_separate_from_growth(self):
+        c=self.put("Канон Тэнмиюки: 25 хвостов.")
+        journal=self.view(c)["soulJournal"]
+        self.assertEqual(journal["canon"]["state"],"conflict")
+        self.assertTrue(journal["canon"]["sources"])
+        self.assertFalse(journal["milestones"])
+        self.assertFalse(journal["chronicle"])
+
     def test_change_needs_two_reviewed_adjacent_versions_and_private_source(self):
         q1="По замыслу Тэнмиюка в споре прежде всего ценит такт."
         q2="По замыслу Тэнмиюка теперь в споре прежде всего ценит ясность."

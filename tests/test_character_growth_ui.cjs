@@ -28,6 +28,12 @@ evolution.profile.development={
  canonWarnings:[{label:'Постоянный канон',detail:'Предложено изменить число хвостов. Канон не изменён: 30.',sources:[source]}],
  limited:false};
 
+confirmedBio.characterPractice={kind:'opinion',before:'Спешила решить спор',after:'Выслушивает возражения',because:'На совете решение приняли поспешно'};
+evolution.profile.development.soulJournal={
+  canon:{state:'conflict',label:'Тридцать хвостов',detail:'Исправление не принято',sources:[source]},
+  chronicle:[{kind:'revision',label:'Исправленный совет',text:'Источник <img src=bad>',when:null,sources:[changeSource,changeSource]},
+    {label:'Без подтверждения',text:'Придуманное событие',sources:[]}],
+  milestones:[{kind:'decision-reflection',label:'Проверка карты',state:'Вывод назван',detail:'Сверила дорогу',sources:[secondSource]}]};
 const totals={turns:6,applications:4,success:3,failure:2,liked:1,disliked:0};
 evolution.timeline={periods:[{model:'fake/model',days:7,current:totals,previous:{...totals,turns:0},currentFrom:'2026-12-17',through:'2026-12-23'}],pendingOutcomes:[{...source,label:'Один вопрос за ответ',answerId:24,when:'2026-12-23'}],durability:[{label:'Пробная привычка',state:'insufficient',reason:'Нужен подтверждённый результат',distinctDays:1,sources:[source]}],history:[{...source,label:'Пробная привычка',kind:'applied',when:'2026-12-23',model:'fake/model'}],nextSteps:[{...source,kind:'await',model:'fake/model',label:'Уточнить итог совета'}]};
 const point={day:'2026-12-23',turns:2,applications:1,success:1,failure:1,liked:1,disliked:0,moreSources:false,sources:[
@@ -76,6 +82,18 @@ async function test(browser,width){
  const models=page.locator('[data-growth=model-comparison]');assert(await models.getByText('Наблюдались разные результаты',{exact:true}).isVisible());assert.equal(await models.locator('.modelComparisonRow').count(),2);assert(await models.getByText('Со слов автора: помогло 1 · не помогло 0 · неизвестно 0',{exact:true}).isVisible());assert(await models.getByText('Повторная попытка <img src=bad>',{exact:true}).isVisible());assert.equal(await models.locator('img').count(),0);assert.equal(await models.locator('.modelComparisonRow button').count(),2);await models.getByText('Проверки сопоставимости',{exact:true}).click();assert(await models.getByText('Одинаковая исходная подготовка',{exact:true}).isVisible());
  // The chart never calls history/search/send. Empty dates remain gaps rather than zero quality.
  const soul=page.locator('[data-growth=soul]');
+ const journal=soul.locator('[data-growth=soul-journal]');
+ assert(!(await journal.evaluate(e=>e.open)));
+ await journal.locator('summary').focus();await page.keyboard.press('Enter');
+ assert(await journal.getByText('Источник <img src=bad>',{exact:true}).isVisible());
+ assert(await journal.getByText('Вывод назван',{exact:true}).isVisible());
+ assert(await journal.getByText('Предложение не принято',{exact:true}).isVisible());
+ assert.equal(await journal.getByText('Придуманное событие',{exact:true}).count(),0);
+ assert.equal(await journal.locator('img').count(),0);
+ assert.equal(await journal.locator('.soulSources button').count(),3);
+ assert(await journal.evaluate(e=>e.scrollWidth<=e.clientWidth));
+ await journal.locator('summary').click();
+ assert(await soul.getByText('На совете решение приняли поспешно',{exact:true}).isVisible());
  assert(await soul.getByText('Кодекс и внутренний мир',{exact:true}).isVisible());
  assert(await soul.getByText('Письма, дневники и вещи',{exact:true}).isVisible());
  assert.equal(await soul.locator('.soulWriting').textContent(),diaryPage.writing.body);
@@ -92,7 +110,7 @@ async function test(browser,width){
  assert.deepEqual(await soul.locator('[data-development=arcs] .soulArcStages li strong').allTextContents(),['Начало','Перемена']);
  assert.equal(await soul.locator('[data-development=comparisons]').count(),0);
  assert(await soul.getByText('Зажигает фонарь в саду',{exact:true}).isVisible());
- assert(await soul.getByText('Предложение не принято',{exact:true}).isVisible());
+ assert(await soul.locator('.ledgerWarning').getByText('Предложение не принято',{exact:true}).isVisible());
  assert(await page.getByText('Опора характера',{exact:true}).isVisible());assert(await page.getByText('Жизнь и становление',{exact:true}).isVisible());assert.equal(await page.getByText('Непринятая мечта',{exact:true}).count(),0);assert.equal(await page.locator('[data-growth=soul] img').count(),0);
  const localCalls=calls.length;const section=page.locator('[data-growth=periods]'),plot=section.getByRole('slider');
  assert.equal(await page.locator('.evolutionBranch .growthBar').count(),4);

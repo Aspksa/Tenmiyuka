@@ -86,6 +86,26 @@ def current_statement_slot(text):
     return slot if slot and not slot[0].startswith("fictional-") else None
 
 
+def current_character_slot(text):
+    """Only explicit recognized author statements, never a scene or a real preference."""
+    from experience import _slot
+    if not isinstance(text,str) or len(text)>240 or re.search(r'[«»“”"`?;\n\r]',text):
+        return None
+    slot=_slot(text)
+    return slot if slot and slot[0].startswith("fictional-") else None
+
+
+def character_slot_conflict(con, slot, ident, version):
+    """Check exact accepted note provenance; do not infer a trait from loose text."""
+    if not slot:return False
+    from experience import _slot
+    row=con.execute("""SELECT e.quote,e.prior_quote FROM experience_candidates e
+        JOIN memory_notes n ON n.id=e.memory_id AND n.version=e.note_version AND n.text=e.text AND n.source_id=e.cid
+        WHERE n.id=? AND n.version=? AND e.detail='character' AND e.status='accepted' AND e.superseded=0 AND e.closed=0""",(ident,version)).fetchone()
+    old=_slot(*row) if row else None
+    return bool(old and old[0]==slot[0] and old[1]!=slot[1])
+
+
 def contradicts_slot(slot,text):
     if not slot:return False
     # Strip only machine-created, explicit labels; arbitrary matching words in
@@ -193,6 +213,7 @@ class Memory:
         from experience import _CLOSED
         from persona_reply import canon_conflict
         slot=current_statement_slot(current_text)
+        character_slot=current_character_slot(current_text)
         lines, seen = [], set()
         with self.db._connect() as con:
             con.execute("BEGIN")
@@ -205,6 +226,8 @@ class Memory:
                                   SENDABLE_NOTE,(ident,version,_CLOSED)).fetchone()
                 if row is None:
                     raise ChatError("Запись или её источник изменились. Проверьте и подтвердите актуальный текст заново.", 409)
+                if character_slot_conflict(con,character_slot,ident,version):
+                    raise ChatError("Запись характера расходится с текущим авторским указанием. Снимите её выбор; канон и память не изменены.",409)
                 if contradicts_slot(slot,row[1]):
                     raise ChatError("Запись расходится с текущим указанием. Снимите её выбор; память не изменена.",409)
                 if canon_conflict(row[1]):

@@ -594,6 +594,58 @@
     if(profile.limited===true)folded.append(elem('small','Показана ограниченная выборка текущих источников.'));
     target.append(folded);
   }
+  // A read-only opening spread inside the existing tree. Never turn evidence counts into levels.
+  function drawSoulJournal(journal,host){
+    if(!journal||!Array.isArray(journal.chronicle)||!Array.isArray(journal.milestones))return;
+    const spread=growthSection('soul-journal','Дневник души');spread.classList.add('soulJournal');
+    const refsOf=row=>{
+      const refs=new Map();
+      for(const src of bounded(row?.sources,8)){
+        if(typeof src?.conversationId==='string'&&src.conversationId&&Number.isSafeInteger(src.messageId)&&src.messageId>0)
+          refs.set(src.conversationId+':'+src.messageId,src);
+      }
+      return [...refs.values()];
+    };
+    const field=(title,text,refs=[],meta='')=>{
+      const item=elem('li');item.append(elem('strong',title));
+      if(meta)item.append(elem('small',meta));
+      if(text)item.append(elem('p',text));
+      if(refs.length){
+        const links=elem('div');links.className='soulSources';
+        for(const ref of refs)links.append(sourceControl('Источник №'+ref.messageId,ref));
+        item.append(links);
+      }
+      return item;
+    };
+    const page=(name,rows,empty)=>{
+      const section=elem('section');section.append(elem('h4',name));
+      if(rows.length){const list=elem('ul');for(const row of rows)list.append(row);section.append(list);}
+      else section.append(elem('small',empty));
+      spread.append(section);
+    };
+    const canon=journal.canon;
+    if(canon&&typeof canon.label==='string'&&typeof canon.detail==='string'){
+      const conflict=canon.state==='conflict';
+      page('Основа образа',[field(canon.label,canon.detail,conflict?refsOf(canon):[],
+        conflict?'Предложение не принято':'Постоянный канон')]);
+    }
+    const marks=[];
+    for(const row of bounded(journal.milestones,6)){
+      const refs=refsOf(row);
+      if(refs.length&&typeof row.label==='string'&&typeof row.state==='string'&&typeof row.detail==='string')
+        marks.push(field(row.label,row.detail,refs,row.state));
+    }
+    page('Что меняется',marks,'Пока нет подтверждённых перемен.');
+    const lines=[];
+    for(const row of bounded(journal.chronicle,10)){
+      const refs=refsOf(row);
+      if(!refs.length||typeof row.label!=='string'||typeof row.text!=='string')continue;
+      const date=typeof row.when==='string'?new Date(row.when):null;
+      lines.push(field(row.label,row.text,refs,date&&Number.isFinite(date.valueOf())?date.toLocaleDateString('ru-RU'):''));
+    }
+    page('Хроника',lines,'Принятые сцены и решения появятся здесь со ссылкой на переписку.');
+    host.append(spread);
+  }
   function drawPersonalDevelopment(data,target){
     if(!data)return;
     const groups=[
@@ -651,9 +703,10 @@
   }
   function drawBiography(profile,target){
     const bio=profile?.biography,compass=profile?.compass;
-    if(!Array.isArray(bio?.entries)&&!Array.isArray(compass))return;
+    if(!Array.isArray(bio?.entries)&&!Array.isArray(compass)&&!profile?.development?.soulJournal)return;
     const folded=growthSection('soul','Душа · внутренний мир');
     folded.append(elem('p','Художественная личность Тэнмиюки. Основу образа, принятый канон и предложения не смешиваем с фактами о реальном мире.'));
+    drawSoulJournal(profile?.development?.soulJournal,folded);
     if(Array.isArray(compass)&&compass.length){
       const base=elem('div');base.className='ledgerCard';base.append(elem('strong','Опора характера'),elem('small','Заданные принципы образа, не воспоминания.'));
       for(const row of bounded(compass,10))if(typeof row?.label==='string'&&typeof row.text==='string'){
@@ -683,6 +736,14 @@
         const writing=row.facet==='story-writing'&&['letter','diary'].includes(row.writing?.kind)&&typeof row.writing.body==='string';
         const card=growthCard(writing?(row.writing.kind==='letter'?'Письмо':'Дневник'):soulFacetLabels[row.facet],
           stage+when+'Принято · версия '+row.version,writing?'':row.text,[row]);
+        const practice=row.characterPractice;
+        if(practice&&['opinion','habit','lesson'].includes(practice.kind)&&
+          [practice.before,practice.after,practice.because].every(v=>typeof v==='string'&&v.trim())){
+          const dl=elem('dl');dl.className='decisionFields';
+          for(const [key,label] of [['before','Прежде'],['after','Теперь'],['because','Причина со слов автора']])
+            dl.append(elem('dt',label),elem('dd',practice[key]));
+          card.append(dl);
+        }
         if(writing){const page=elem('blockquote',row.writing.body);page.className='soulWriting';card.append(page);}
         if(row.episode?.previousSource&&Number.isSafeInteger(row.episode.previousSource.messageId)&&row.episode.previousSource.messageId>0)
           card.append(sourceControl('Ранее подтверждённый эпизод · №'+row.episode.previousSource.messageId,row.episode.previousSource));
