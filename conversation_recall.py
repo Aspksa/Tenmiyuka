@@ -317,6 +317,64 @@ def _situated_lesson(con, text, model, secret):
     return None
 
 
+def _transfer_lead(con,text,model,secret):
+    """Offer one exact current note for an explicitly named objective.
+
+    No matching by guessed topic, no prompt from another conversation in the
+    response. Positive evidence in two other named conditions is a lead only;
+    the new condition is not proven. Consent and normal memory validation
+    still govern sending the selected note.
+    """
+    from cloudru import valid_model_id
+    from growth_lab import _transfer_task,transfer_lab
+    from lesson_review import _trial_entries
+    if not valid_model_id(model) or _private(text,secret) or fiction_text(text):return None
+    parsed=_transfer_task(text)
+    if not parsed or parsed[0]!="condition":return None
+    # Incomplete observation sets cannot establish that all sound retained
+    # trials were positive. Avoid scanning the entire archive at chat time.
+    if con.execute("SELECT COUNT(*) FROM (SELECT 1 FROM lesson_trials LIMIT 97)").fetchone()[0]>96:return None
+    selected=_trial_entries(con,"",secret)
+    if selected["more"]:return None
+    evidence=transfer_lab(con,selected,secret)
+    if evidence["limited"]:return None
+    leads=[]
+    for group in evidence["groups"]:
+        if (group["model"]!=model or group["kind"]!="condition"
+                or group["metric"]!="reported_outcome" or group["status"]!="consistent_positive"):continue
+        ident,version=group["memoryId"],group["version"]
+        # Competing retained negative or unresolved practical uses suppress
+        # a transfer recommendation rather than cherry-picking successes.
+        related=[r for r in selected["entries"] if r["memoryId"]==ident and r["version"]==version and r["model"]==model]
+        if any(not r["singleSelection"] or r["outcome"]!="reported_success" for r in related):continue
+        conditions=set();answers=set();feedback=set();valid=True
+        for bucket in group["contexts"]:
+            if bucket["negative"] or bucket["unknown"] or len(bucket["sources"])!=bucket["positive"]:
+                valid=False;break
+            for src in bucket["sources"]:
+                aid,mid=src["answerId"],src["messageId"]
+                if aid in answers or mid in feedback or mid<=aid or src.get("observation")!="positive":
+                    valid=False;break
+                row=con.execute("SELECT content FROM messages WHERE id=? AND conversation_id=? AND role='user' AND model=?",
+                    (src["promptId"],src["conversationId"],model)).fetchone()
+                sample=_transfer_task(row[0]) if row else None
+                if not sample or sample[:2]!=parsed[:2]:
+                    valid=False;break
+                conditions.add(sample[2]);answers.add(aid);feedback.add(mid)
+            if not valid:break
+        if not valid or len(conditions-{parsed[2]})<2:continue
+        row=con.execute(NOTES+" WHERE n.id=? AND n.version=? AND "+persistent._ACTIVE,(ident,version)).fetchone()
+        if not row:continue
+        item=_entry(row)
+        if not _current_note(item) or _private(item["text"],secret) or _private(item["sourceTitle"] or "",secret):continue
+        leads.append(item)
+    # No guessing when two different approaches fit the same objective.
+    unique={(r["memoryId"],r["version"]):r for r in leads}
+    if len(unique)!=1:return None
+    return dict(next(iter(unique.values())),matchType="transfer_lead",
+                matchReason="Есть положительные отзывы в двух других явно названных условиях; применимость здесь ещё не проверена.")
+
+
 def _current_note(item):
     """Date-labeled history remains findable deliberately, not current facts."""
     return item.get("freshness",{}).get("state") not in {"expired","dated","invalid-date"}
@@ -685,7 +743,7 @@ class Recall:
             if not cue:
                 ordinary=_notes(con,text,secret,self.db.path.parent.parent,model)
                 explicit=bool(_NOTE_SEARCH.fullmatch(text.strip().rstrip(".?!")))
-                suggestion=None if explicit else _situated_lesson(con,text,model,secret)
+                suggestion=None if explicit else (_situated_lesson(con,text,model,secret) or _transfer_lead(con,text,model,secret))
                 if suggestion:
                     ordinary=[suggestion]+[r for r in ordinary if r["memoryId"]!=suggestion["memoryId"]]
                 slot=current_statement_slot(text)

@@ -38,7 +38,7 @@ async function go(browser,width){
     if(u.pathname==='/api/select'){picks.push(body.model);return r.fulfill({json:{selected:body.model}});}
     if(u.pathname==='/api/draft-save'){draft={...body,rev:draft.rev+1};return r.fulfill({json:{draft}});}
     if(u.pathname==='/api/recall-preview'){lookups.push(body);return r.fulfill({json:{memories:[{kind:'lesson',memoryId:'b'.repeat(32),version:1,
-      matchType:'reported_result',text:'Сначала один проверяемый шаг.'}],turns:[]}});}
+      matchType:width<780?'transfer_lead':'reported_result',text:'Сначала один проверяемый шаг.'}],turns:[]}});}
     if(u.pathname==='/api/send'){sent.push(body);return r.fulfill({status:400,json:{error:'No provider in fixture'}});}
     const fixtures={'/health':{database:{status:'ready'},instance:'fixture'},'/api/state':{safe:false,offline:false,key:'session',files:[],chats:[{id:'now',title:'Сцена'}]},
       '/api/models':{selected:'',key:'session',models:[{id:'fixture/new'},{id:'fixture/spare'}]},'/api/history':{messages:rows},'/api/draft-get':{draft},
@@ -83,7 +83,7 @@ async function go(browser,width){
   assert.deepEqual(picks,['fixture/spare']);await page.locator('#send').click();
   await page.locator('#recallDialog[open]').waitFor();
   assert.equal(lookups[0].model,'fixture/spare');
-  assert((await page.locator('#recallProof').textContent()).includes('с этой моделью вы отметили, что совет помог'));
+  assert((await page.locator('#recallProof').textContent()).includes(width<780?'применимость здесь ещё не проверена':'с этой моделью вы отметили, что совет помог'));
   await page.keyboard.press('Escape');assert.equal(sent.length,0);assert.deepEqual(errors,[]);
  }finally{await context.close();}
 }

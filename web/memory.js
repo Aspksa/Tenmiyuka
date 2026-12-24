@@ -1014,6 +1014,84 @@
     }
     target.append(folded);
   }
+  // Map derived from the same local evidence, without another store or model request.
+  function drawWisdom(data,target){
+    if(data?.scope!=='local_observations'||!Array.isArray(data.skills)||!Array.isArray(data.gaps)||!Array.isArray(data.plan))return;
+    const folded=growthSection('wisdom-4','Мудрость · карта навыков');folded.classList.add('wisdomMap');
+    folded.append(elem('p','Навыки, пробелы и следующие проверки выведены из текущих источников. Это не баллы интеллекта, не доказательство причинности и не переобучение модели.'));
+    const metrics={reported_outcome:'Результат со слов автора',question_limit:'Проверка формы ответа'};
+    const states={supported_contexts:'Поддержан в разных условиях',positive:'Положительное наблюдение',negative:'Отрицательное наблюдение',unknown:'Результат неизвестен',consistent_positive:'Устойчивые положительные наблюдения',consistent_negative:'Повторились отрицательные наблюдения',mixed:'Разные результаты',insufficient:'Недостаточно данных',positive_shift:'Наблюдается улучшение',negative_shift:'Наблюдается ухудшение',unchanged:'Разницы не видно',supported:'Поддержан наблюдениями',review:'Требует пересмотра',candidate:'В процессе проверки'};
+    const countsOk=s=>['positive','negative','unknown'].every(k=>validCount(s?.[k]));
+    const countText=(s,m)=>countsOk(s)?(m==='question_limit'?'Выполнено ':'Помогло ')+s.positive+' · '+(m==='question_limit'?'нарушено ':'не помогло ')+s.negative+' · неизвестно '+s.unknown:'Нет сопоставимых данных';
+    const refs=(node,sources)=>{
+      const box=elem('div');box.className='soulSources';const seen=new Set();
+      for(const src of bounded(sources,8)){
+        if(typeof src?.conversationId!=='string')continue;
+        const id=src.messageId??src.answerId;
+        if(!Number.isSafeInteger(id)||id<=0||seen.has(src.conversationId+':'+id))continue;
+        seen.add(src.conversationId+':'+id);box.append(sourceControl('Источник №'+id,{...src,messageId:id}));
+      }
+      if(box.childElementCount)node.append(box);
+    };
+    const skills=bounded(data.skills,12).filter(x=>typeof x?.key==='string'&&typeof x.label==='string'&&Object.hasOwn(metrics,x.metric)&&countsOk(x)&&Object.hasOwn(states,x.state));
+    const gaps=bounded(data.gaps,12).filter(x=>typeof x?.key==='string'&&typeof x.label==='string'&&typeof x.detail==='string');
+    const plan=bounded(data.plan,12).filter(x=>typeof x?.key==='string'&&typeof x.label==='string'&&typeof x.detail==='string');
+    const graph=elem('section');graph.className='wisdomGraph';graph.setAttribute('aria-label','Карта наблюдений и следующих проверок');
+    const root=elem('div','Путь мудрости');root.className='wisdomRoot';root.append(elem('small','Тэнмиюка · локальная память'));
+    const forks=elem('div');forks.className='wisdomForks';
+    for(const [label,rows] of [['Навыки',skills],['Пробелы',gaps],['Шаги обучения',plan]]){
+      const article=elem('article');article.className='wisdomFork';article.append(elem('strong',label),elem('span',String(rows.length)),elem('small','В этой выборке'));forks.append(article);
+    }
+    graph.append(root,forks);folded.append(graph);
+    const section=(name)=>{const s=elem('section');s.className='wisdomSection';s.append(elem('h4',name));folded.append(s);return s;};
+    const skillList=section('Навыки на основании опыта');
+    const scale=Math.max(1,...skills.map(r=>r.positive+r.negative+r.unknown));
+    for(const row of skills){
+      const card=growthCard(row.label,states[row.state],metrics[row.metric]+(typeof row.model==='string'?' · '+row.model:''));
+      const chart=growthSvg('svg',{viewBox:'0 0 160 7',preserveAspectRatio:'none','aria-hidden':'true',class:'wisdomEvidence'});
+      chart.append(growthSvg('rect',{width:160,height:7,rx:2,class:'growthTrack'}));
+      let start=0;
+      for(const [key,cls] of [['positive','wisdomPositive'],['negative','wisdomNegative'],['unknown','wisdomUnknown']]){
+        const w=160*row[key]/scale;if(w)chart.append(growthSvg('rect',{x:start,width:w,height:7,rx:1,class:cls}));start+=w;
+      }
+      card.append(chart,elem('small',countText(row,row.metric)));
+      if(typeof row.detail==='string')card.append(elem('small',row.detail));
+      if(validCount(row.contextsCount))card.append(elem('small','Различимых условий: '+row.contextsCount));
+      else if(validCount(row.contexts))card.append(elem('small','Различимых условий: '+row.contexts));
+      if(row.ruleSource)refs(card,[row.ruleSource]);
+      refs(card,row.sources);
+      const detailContexts=Array.isArray(row.contextDetails)?row.contextDetails:row.contexts;
+      if(Array.isArray(detailContexts)&&detailContexts.length){
+        const contexts=elem('ul');contexts.className='wisdomContexts';
+        for(const ctx of bounded(detailContexts,8)){if(typeof ctx?.label!=='string'||!countsOk(ctx))continue;const li=elem('li',ctx.label);li.append(elem('small',countText(ctx,row.metric)));refs(li,ctx.sources);contexts.append(li);}
+        if(contexts.childElementCount)card.append(contexts);
+      }
+      skillList.append(card);
+    }
+    if(!skills.length)skillList.append(elem('small','Пока нет подтверждённых проб навыков. Для вывода нужны отдельные проверяемые задачи.'));
+    const gapList=section('Карта пробелов');
+    for(const row of gaps){const card=growthCard(row.label,'Нужно уточнить',row.detail);refs(card,row.sources);gapList.append(card);}
+    if(!gaps.length)gapList.append(elem('small','В доступной выборке пробелы не выделены. Это не означает, что все знания проверены.'));
+    const planList=section('Учебный план');
+    const ordered=elem('ol');ordered.className='wisdomPlan';
+    const controls=new Map(bounded(data.controls,40).filter(c=>typeof c?.key==='string'&&typeof c.label==='string'&&typeof c.passed==='boolean').map(c=>[c.key,c]));
+    for(const row of plan){
+      const li=elem('li');li.append(elem('strong',row.label),elem('p',row.detail));
+      const matched=bounded(row.checkKeys,8).map(k=>controls.get(k)).filter(Boolean);
+      if(matched.length){const checks=elem('ul');checks.className='wisdomControl';for(const c of matched){const item=elem('li',c.label+' · '+(c.passed?'локальная проверка прошла':'локальная проверка не прошла'));if(!c.passed)item.classList.add('ledgerWarning');checks.append(item);}li.append(checks);}
+      refs(li,row.sources);ordered.append(li);
+    }
+    if(ordered.childElementCount)planList.append(ordered);else planList.append(elem('small','Нет доказательных следующих шагов.'));
+    const names=new Map([...skills,...gaps,...plan].map(row=>[row.key,row.label]));
+    const edges=bounded(data.links,24).filter(r=>names.has(r?.from)&&names.has(r?.to)&&typeof r.label==='string'&&r.from!==r.to);
+    if(edges.length){const links=elem('ul');links.className='wisdomLinks';for(const e of edges){const li=elem('li');li.append(elem('strong',names.get(e.from)),elem('span','→ '+names.get(e.to)),elem('small',e.label));links.append(li);}planList.append(elem('h4','Связи навыков и обучения'),links);}
+    const compared=bounded(data.comparisons,8).filter(x=>typeof x?.label==='string'&&Object.hasOwn(metrics,x.metric)&&Object.hasOwn(states,x.state)&&countsOk(x.before)&&countsOk(x.after));
+    if(compared.length){const comparisons=section('До и после · одинаковая задача');for(const row of compared){const card=growthCard(row.label,states[row.state],metrics[row.metric]);card.append(elem('p','До: '+countText(row.before,row.metric)),elem('p','После: '+countText(row.after,row.metric)));refs(card,Array.isArray(row.sources)?row.sources:[...bounded(row.sources?.before,4),...bounded(row.sources?.after,4)]);comparisons.append(card);}}
+    const history=bounded(data.history,12).filter(x=>typeof x?.label==='string'&&typeof x.state==='string'&&Array.isArray(x.sources)&&x.sources.length);
+    if(history.length){const timeline=section('Хроника наблюдений');timeline.classList.add('wisdomHistory');for(const row of history){const stamp=typeof row.when==='string'?new Date(row.when):null;const detail=(stamp&&Number.isFinite(stamp.valueOf())?stamp.toLocaleDateString('ru-RU'):Number.isSafeInteger(row.order)?'Ответ №'+row.order:'');const card=growthCard(row.label,states[row.state]||'Сохранённое наблюдение',[detail,row.model].filter(v=>typeof v==='string'&&v).join(' · '));refs(card,row.sources);timeline.append(card);}}
+    if(data.limited===true)folded.append(elem('small','Показана ограниченная выборка локального опыта.'));
+    target.append(folded);
+  }
   function drawGrowthChecks(data,target){
     if(!Array.isArray(data?.checks))return;
     const folded=growthSection('local-checks','Контрольные диалоги');
@@ -1087,9 +1165,9 @@
       folded.append(elem('small','Сравнение формы и отзывов не доказывает причинность или изменение модели.'));
       evolutionList.append(folded);
     }
-    if(data.profile || data.timeline || data.localChecks || data.lessonLab || data.modelComparison || data.mindJournal || data.memoryHealth){
+    if(data.profile || data.timeline || data.localChecks || data.lessonLab || data.modelComparison || data.mindJournal || data.memoryHealth || data.wisdom){
       const expanded=growthSection('expanded','Подробнее о развитии');
-      drawGrowthProfile(data.profile,expanded);drawBiography(data.profile,expanded);drawMind(data.mindJournal,data.memoryHealth,data.lessonLab?.transfer,expanded);drawGrowthTimeline(data.timeline,expanded,data.assessment);drawLessonLab(data.lessonLab,expanded);drawModelComparison(data.modelComparison,expanded);drawGrowthChecks(data.localChecks,expanded);
+      drawGrowthProfile(data.profile,expanded);drawBiography(data.profile,expanded);drawMind(data.mindJournal,data.memoryHealth,data.lessonLab?.transfer,expanded);drawWisdom(data.wisdom,expanded);drawGrowthTimeline(data.timeline,expanded,data.assessment);drawLessonLab(data.lessonLab,expanded);drawModelComparison(data.modelComparison,expanded);drawGrowthChecks(data.localChecks,expanded);
       evolutionList.append(expanded);
     }
     if(data.limited===true)evolutionList.append(elem('small','Показана ограниченная выборка локальных наблюдений.'));

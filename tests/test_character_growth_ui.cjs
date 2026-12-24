@@ -78,6 +78,14 @@ evolution.lessonLab.transfer={groups:[{label:'Проверяемая привы�
   review:{kind:'format',label:'Проверить, почему превышен выбранный лимит вопросов.',sources:[{conversationId:cid,messageId:45}]}}],
   controls:[{key:'test',label:'Не смешивать оценки и результаты',passed:true,detail:'Явный отзыв'}],limited:false};
 evolution.localChecks={checks:[{key:'canon',label:'Неизменность канона',passed:true,detail:'Фиксированный тест'},{key:'scope',label:'Отделение сцены и работы',passed:false,detail:'Контрольный сбой'}]};
+evolution.wisdom={scope:'local_observations',modelEvaluated:false,limited:true,
+ skills:[{key:'skill:1',label:'Подход: <img src=bad> сверить данные',model:'fake/model',metric:'reported_outcome',state:'supported_contexts',positive:2,negative:0,unknown:0,contextsCount:2,contextDetails:[{label:'Проверка сметы',positive:1,negative:0,unknown:0,sources:[source]}],sources:[source]}],
+ gaps:[{key:'gap:1',label:'Условия не проверены',detail:'Нужен новый результат',sources:[source]}],
+ plan:[{key:'plan:1',label:'Проверить другое условие',detail:'Сравнить до и после',sources:[secondSource],priority:1,checkKeys:['wisdom-strategy']}],
+ comparisons:[{key:'comparison:1',label:'Сопоставимое задание',model:'fake/model',metric:'reported_outcome',state:'positive_shift',before:{positive:0,negative:1,unknown:0},after:{positive:1,negative:0,unknown:0},sources:{before:[source],after:[secondSource]}}],
+ history:[{key:'history:1',label:'Отзыв со слов автора',model:'fake/model',metric:'reported_outcome',state:'positive',order:21,sources:[secondSource]}],
+ controls:[{key:'wisdom-strategy',label:'Стратегия и изменение риска',passed:true,detail:'Фиксированная проверка'}],
+ links:[{from:'gap:1',to:'plan:1',label:'Следующая проверка'},{from:'missing',to:'plan:1',label:'Невидимая связь'}]};
 const trial={memoryId:lesson,version:3,answerId:24,promptId:23,model:'fake/model',text:'Один вопрос за ответ',formatCheck:'one_question_limit_exceeded',rating:'dislike',outcome:'unknown'};
 async function test(browser,width){
  evolution.branches.character=2;
@@ -110,6 +118,19 @@ async function test(browser,width){
  const lab=page.locator('[data-growth=lesson-lab]');assert(await lab.getByText('Наблюдается улучшение · Ограничение числа вопросов',{exact:true}).isVisible());assert(await lab.getByText('выполнено 2 · нарушено 0 · неизвестно 1',{exact:true}).isVisible());assert.equal(await lab.locator('.labComparison button').count(),2);assert.equal(await lab.locator('img').count(),0);await lab.getByText('Дополнительные контрольные диалоги',{exact:true}).click();assert(await lab.getByText('Не смешивать задания',{exact:true}).isVisible());
  const models=page.locator('[data-growth=model-comparison]');assert(await models.getByText('Наблюдались разные результаты',{exact:true}).isVisible());assert.equal(await models.locator('.modelComparisonRow').count(),2);assert(await models.getByText('Со слов автора: помогло 1 · не помогло 0 · неизвестно 0',{exact:true}).isVisible());assert(await models.getByText('Повторная попытка <img src=bad>',{exact:true}).isVisible());assert.equal(await models.locator('img').count(),0);assert.equal(await models.locator('.modelComparisonRow button').count(),2);await models.getByText('Проверки сопоставимости',{exact:true}).click();assert(await models.getByText('Одинаковая исходная подготовка',{exact:true}).isVisible());
  // The chart never calls history/search/send. Empty dates remain gaps rather than zero quality.
+ const wisdom=page.locator('[data-growth=wisdom-4]');
+ assert(!(await wisdom.evaluate(e=>e.open)));await wisdom.locator(':scope > summary').click();
+ assert.equal(await wisdom.locator('.wisdomFork').count(),3);
+ assert(await wisdom.getByText('Подход: <img src=bad> сверить данные',{exact:true}).isVisible());
+ assert(await wisdom.getByText('Помогло 2 · не помогло 0 · неизвестно 0',{exact:true}).isVisible());
+ assert(await wisdom.getByText('Нужен новый результат',{exact:true}).isVisible());
+ assert(await wisdom.getByText('Следующая проверка',{exact:true}).isVisible());
+ assert(await wisdom.getByText('Стратегия и изменение риска · локальная проверка прошла',{exact:true}).isVisible());
+ assert.equal(await wisdom.getByText('Невидимая связь',{exact:true}).count(),0);
+ assert(await wisdom.getByText('После: Помогло 1 · не помогло 0 · неизвестно 0',{exact:true}).isVisible());
+ assert.equal(await wisdom.locator('img').count(),0);assert(await wisdom.locator('.soulSources button').count()>0);
+ assert(await wisdom.evaluate(e=>e.scrollWidth<=e.clientWidth));
+ await wisdom.locator(':scope > summary').click();
  const mind=page.locator('[data-growth=mind]');
  assert(!(await mind.evaluate(e=>e.open)));await mind.locator(':scope > summary').focus();await page.keyboard.press('Enter');
  assert.equal(await mind.locator('.mindBranch').count(),2);

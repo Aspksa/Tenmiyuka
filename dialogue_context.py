@@ -1119,6 +1119,144 @@ def _mind_goal_hint(text,t,mode,history,resumed):
     if done:return ("mind_progress",)
     return ("mind_goal",)
 
+
+# Wisdom 4.0: narrow, explicit conversational bridges. These classify the
+# already-visible exchange, not a person's emotions, consent or durable taste.
+_HINTS.update({
+    "wisdom_judgement": "Собеседник просит именно твоё суждение, а не церемониальную речь. Назови вывод, важное основание и одну существенную оговорку; если это вкус персонажа, скажи, чем привлекла деталь. Не объявляй непроверенный факт или вымышленное переживание доказательством.",
+    "wisdom_alternative": "Хозяин явно отверг прежнее предложение. Предложи один другой подход к той же задаче, если она видна, и объясни, что изменилось в подходе. Не повторяй отвергнутый путь и не считай просьбу разрешением что-либо выполнить.",
+    "wisdom_option": "В предыдущем ответе есть единственный упорядоченный список вариантов, а хозяин спрашивает о конкретном номере. Расскажи об указанном варианте и его отличии, не принимай интерес к нему за решение или согласие.",
+    "wisdom_option_unknown": "Номер варианта не сопоставлен с однозначным списком в непосредственно предшествующем ответе. Не назначай ему содержание по догадке; попроси назвать вариант, только если иначе невозможно ответить.",
+    "wisdom_unfinished": "Хозяин начал вопрос или условие, но ещё не назвал предмет. Дай договорить; не завершай условие за него и не извлекай его предполагаемое согласие.",
+    "wisdom_plain": "Переведи предшествующее объяснение на обычный язык: сначала практический смысл, затем один наглядный пример. Сохрани важное ограничение, число или условие; если предмет объяснения не установлен, не выдумывай его.",
+    "wisdom_checked_correction": "Хозяин сообщает результат собственной проверки, а в непосредственно предшествующем ответе есть ровно утверждение о том же названном параметре со старым числом. Отдели свою прежнюю реплику от нового сообщения, исправь конкретное расхождение и его существенное последствие, если оно следует из данных. Не называй сообщение независимой проверкой, постоянным правилом или новой памятью.",
+    "wisdom_unanchored_correction": "Хозяин сообщает результат проверки и поправку, но сопоставимого утверждения в ближайшей реплике не видно. Учитывай новые данные как его сообщение; не придумывай, что именно раньше утверждала, и не выдавай сообщение за независимую проверку.",
+    "wisdom_preference_basis": "Автор просит сравнить два основания твоего выбора. Покажи, что для рассматриваемого результата важнее и почему, а при неизвестных условиях обозначь границу вывода. Не превращай разовый выбор в постоянный вкус или правило для хозяина.",
+})
+_WISDOM_JUDGEMENT = re.compile(
+    r"(?:дай|скажи|выражай) (?:свое |собственное )?суждение,? (?:как королева,? )?"
+    r"(?:а не (?:пересказ|комплимент|лесть)|без (?:лести|пафоса))|"
+    r"(?:как|что) ты думаешь по существу,? (?:а не (?:просто )?из вежливости|без лести)"
+)
+_WISDOM_ALTERNATIVE = re.compile(
+    r"(?:нет[, ]+)?(?:не подходит|не хочу этот вариант|не подходит этот вариант|"
+    r"этот вариант не подходит|этот способ не подходит|от такого варианта откажемся)"
+    r"[,.;: ]+(?:что вместо него|что вместо этого|предложи другой (?:способ|вариант)|"
+    r"что можно сделать иначе|какой другой вариант)"
+)
+_WISDOM_OPTION = re.compile(
+    r"(?:а )?(?:расскажи (?:подробнее )?про|расскажи (?:подробнее )?о|что насчет|"
+    r"а как насчет|а про|про) (?:вариант(?:а|е)? )?"
+    r"(?P<number>[1-9]|первый|первом|первого|второй|втором|второго|"
+    r"третий|третьем|третьего|четвертый|четвертом|четвертого|пятый|пятом|пятого|"
+    r"шестой|шестом|шестого)(?: (?:вариант|варианте|варианта|пункт|пункте|пункта))?"
+)
+_WISDOM_OPTION_NUMBERS={
+    **dict.fromkeys(("первый","первом","первого"),1),
+    **dict.fromkeys(("второй","втором","второго"),2),
+    **dict.fromkeys(("третий","третьем","третьего"),3),
+    **dict.fromkeys(("четвертый","четвертом","четвертого"),4),
+    **dict.fromkeys(("пятый","пятом","пятого"),5),
+    **dict.fromkeys(("шестой","шестом","шестого"),6),
+}
+_WISDOM_UNFINISHED = re.compile(
+    r"(?:а )?(?:если (?:бы |только )?|я хотел[аи]? спросить,? (?:а |если )?|"
+    r"я имел[аи]? в виду,? (?:что|если)|я хотел[аи]? узнать,? (?:как|почему|зачем)|"
+    r"мне нужно,? чтобы|мне кажется,? что|а что если)"
+)
+_WISDOM_PLAIN = re.compile(
+    r"(?:объясни (?:это |предыдущее )?(?:без (?:профессиональных |сложных |специальных )?терминов|"
+    r"на простом языке|на бытовом примере)|"
+    r"я не понял[аи]?[, ]+(?:что это значит|объясни на примере)|"
+    r"(?:а )?что это значит на практике)"
+)
+_WISDOM_PREFERENCE = re.compile(
+    r"(?:что для тебя важнее в этом выборе|какой довод для тебя важнее|"
+    r"почему ты выбрала это,? а не другое)[, ]+(?:и почему|объясни почему)|"
+    r"почему ты выбрала это,? а не другое"
+)
+# Only literal integer quantities with an explicit same unit and named slot.
+# No conversion, arithmetic, dates, currency rules or inferred source validity.
+_WISDOM_FACT = re.compile(
+    r"(?:проверил[аи]?|уточнил[аи]? по данным|посмотрел[аи]? в документе)[:, ]+"
+    r"(?P<slot>[а-яa-z-]+(?: [а-яa-z-]+){0,3})[ :—-]+(?P<new>[0-9]{1,8}) "
+    r"(?P<unit>рублей|рубля|рубль|дней|дня|день|часов|часа|час|килограммов|килограмма|"
+    r"килограмм|литров|литра|литр),? а не (?P<old>[0-9]{1,8})(?: "
+    r"(?P<old_unit>рублей|рубля|рубль|дней|дня|день|часов|часа|час|килограммов|килограмма|"
+    r"килограмм|литров|литра|литр))?"
+)
+_WISDOM_UNIT = {
+    **dict.fromkeys(("рублей","рубля","рубль"),"рубль"),
+    **dict.fromkeys(("дней","дня","день"),"день"),
+    **dict.fromkeys(("часов","часа","час"),"час"),
+    **dict.fromkeys(("килограммов","килограмма","килограмм"),"килограмм"),
+    **dict.fromkeys(("литров","литра","литр"),"литр"),
+}
+
+
+def _wisdom_options(reply):
+    # A single explicitly headed list; never treat numbered code, a plan,
+    # steps, a list embedded in prose, or duplicate numbers as choices.
+    lines=[line.strip() for line in reply.splitlines() if line.strip()]
+    if not 3<=len(lines)<=7 or _plain(lines[0]) not in {"варианты","варианты решения","варианты на выбор"}:
+        return ()
+    rows=[]
+    for line in lines[1:]:
+        item=re.fullmatch(r"([1-6])[.)] ([^.!?;:\n]{2,130})[.]?",line)
+        if not item or int(item[1])!=len(rows)+1 or _MULTIPLE.search(item[2]):return ()
+        rows.append(_plain(item[2]))
+    return tuple(rows) if len(set(rows))==len(rows) else ()
+
+
+def _wisdom_cue(raw,t,mode,pairs,resumed):
+    if (not isinstance(raw,str) or len(raw)>300 or _LITERALS.search(raw) or
+            mode in {"scene","reality","switch","boundary","pause","rest","bye","listen","warm"}):
+        return ""
+    if _WISDOM_UNFINISHED.fullmatch(t) and raw.rstrip().endswith(("…","...")):
+        return "wisdom_unfinished"
+    if _WISDOM_JUDGEMENT.fullmatch(t):return "wisdom_judgement"
+    previous=None
+    if pairs and not resumed:
+        q,a=pairs[0]
+        if (all(isinstance(z,str) and 0<len(z)<=1200 and not _LITERALS.search(z) for z in (q,a))
+                and _mode(_user_cue(q)) not in {"scene","reality","switch","boundary","pause","listen","warm"}
+                and not _daily_mode(_plain(q)) in {"rest","bye"}
+                and scene_intent(q,[{"role":role,"content":value}
+                    for old,reply in reversed(pairs[1:])
+                    for role,value in (("user",old),("assistant",reply))]) not in {"start","continue"}):
+            previous=q,a
+    if option:=_WISDOM_OPTION.fullmatch(t):
+        value=option["number"]
+        idx=int(value) if value.isascii() and value.isdigit() else _WISDOM_OPTION_NUMBERS[value]
+        options=_wisdom_options(previous[1]) if previous else ()
+        return "wisdom_option" if idx<=len(options) else "wisdom_option_unknown"
+    if _WISDOM_ALTERNATIVE.fullmatch(t):
+        if previous and _reference([previous])=="referent":return "wisdom_alternative"
+        return ""
+    if _WISDOM_PLAIN.fullmatch(t):
+        if previous and not _multiple_choices(previous[1]) and not previous[1].rstrip().endswith(("?","？")):
+            return "wisdom_plain"
+        # This cue asks for accessible language even without a prior explanation.
+        if t.startswith("объясни"):return "wisdom_plain"
+        return ""
+    if _WISDOM_PREFERENCE.fullmatch(t) and previous and _SOUL_PRIOR_CHOICE.fullmatch(_plain(previous[1])):
+        return "wisdom_preference_basis"
+    if ("?" not in raw and "？" not in raw and (m:=_WISDOM_FACT.fullmatch(t))
+            and int(m["new"])!=int(m["old"])
+            and (not m["old_unit"] or _WISDOM_UNIT[m["old_unit"]]==_WISDOM_UNIT[m["unit"]])):
+        # Do not treat a negation, quotation, conditional, or old value for a
+        # different subject as an assertion. Deliberately only one sentence.
+        if previous:
+            actual=re.fullmatch(
+                re.escape(m["slot"])+r"[ :—-]+(?P<value>[0-9]{1,8}) (?P<unit>[а-я]+)",_plain(previous[1])
+            )
+            if (actual and int(actual["value"])==int(m["old"])
+                    and _WISDOM_UNIT.get(actual["unit"])==_WISDOM_UNIT[m["unit"]]):
+                return "wisdom_checked_correction"
+        return "wisdom_unanchored_correction"
+    return ""
+
+
 def context_hint(text, history=(), *, daypart=None, resumed=False):
     """Fixed optional delivery hints for this reply, never memories or user-supplied text."""
     t = _user_cue(text)
@@ -1231,6 +1369,14 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
         for generic in ("talk","opinion","humor","warm","tease","possible_irony","irony"):
             if generic in hints:hints.remove(generic)
         hints.append(living)
+    wisdom=_wisdom_cue(text,t,mode,list(_recent_pairs(history)),resumed)
+    if wisdom:
+        # Use the narrower bridge instead of a competing generic direction.
+        if wisdom in {"wisdom_option","wisdom_option_unknown","wisdom_unfinished"}:
+            hints=[key for key in hints if key not in {"continue","unclear","subtext","referent","talk","opinion"}]
+        elif wisdom=="wisdom_judgement":
+            hints=[key for key in hints if key not in {"opinion","dignity","royal_stance","mind_stance"}]
+        hints.append(wisdom)
     rhythm=_rhythm_cue(text,t,mode,pairs,resumed)
     if rhythm:hints.append(rhythm)
     if switch: hints.append("switch")

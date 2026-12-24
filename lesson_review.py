@@ -414,10 +414,15 @@ def evolution_view(db,cid="",*,secret=None):
         from growth_lab import lesson_lab
         from mind_journal import journal
         from memory import health
+        from wisdom_learning import learning
+        lab=lesson_lab(con,selected,secret)
+        mind=journal(con,cid,secret)
+        memory_health=health(con,cid,secret)
+        wisdom=learning(lab,checks,mind,memory_health)
         trials=list(groups.values())
         return dict(patterns=patterns,trials=trials,branches=counts,scanned=scanned,
                     limited=large or selected["more"] or len(records)>96 or scanned>=512,
-                    profile=profile,timeline=timeline,localChecks=checks,lessonLab=lesson_lab(con,selected,secret),
+                    profile=profile,timeline=timeline,localChecks=checks,lessonLab=lab,
                     modelComparison=model_comparison(con,cid,selected,secret),
-                    mindJournal=journal(con,cid,secret),memoryHealth=health(con,cid,secret),
+                    mindJournal=mind,memoryHealth=memory_health,wisdom=wisdom,
                     assessment=assessment(profile,timeline,checks,patterns,trials))

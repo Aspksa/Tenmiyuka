@@ -208,6 +208,47 @@ def _long_goal():
             and _HINTS["mind_constraint_update"] in context_hint("Поправка: бюджет до 60000 рублей",h))
 
 
+def _wisdom_strategy():
+    from decision_reasoning import check
+    q=("Стратегия: найти сбой прибора. Тип задачи: поиск причины. Риск: низкий. "
+       "Обратимость: да. Данных достаточно: да. Какую стратегию выбрать?")
+    first=check(q)
+    correction=check("Поправка: риск: высокий. Как действовать?",_pair(q,"Проверим."))
+    return (first is not None and "обратимый пробный шаг" in first.hint
+            and correction is not None and correction.kind=="update"
+            and "необратимый" in correction.hint)
+
+
+def _wisdom_counterexample():
+    from decision_reasoning import check
+    q=("Если дверь закрыта, то лампа горит. Факт: лампа горит. "
+       "Есть ли контрпример, что дверь закрыта?")
+    counter=check(q)
+    contradiction=check(q.replace("Факт: лампа горит.", "Факт: лампа горит. Факт: лампа не горит."))
+    return (counter is not None and "Найден логический контрпример" in counter.hint
+            and contradiction is not None and contradiction.kind=="uncertain")
+
+
+def _wisdom_priority():
+    from decision_reasoning import check
+    q=("Приоритеты: дела дня. Дело 1: документы. Срочно 1: да. Важно 1: нет. "
+       "Дело 2: ремонт. Срочно 2: нет. Важно 2: да. Расставь приоритеты?")
+    result=check(q);missing=check(q.replace("Важно 2: да. ",""))
+    return (result is not None and "Важно, но не срочно: №2" in result.hint
+            and missing is not None and missing.kind=="uncertain")
+
+
+def _wisdom_dialogue():
+    q="Проверил: срок 3 дня, а не 2 дня."
+    accurate=_pair("Какой срок?","Срок — 2 дня.")
+    different=_pair("Какой срок?","Бюджет — 2 дня.")
+    return (_HINTS["wisdom_checked_correction"] in context_hint(q,accurate)
+            and _HINTS["wisdom_checked_correction"] not in context_hint(q,different)
+            and _HINTS["wisdom_unanchored_correction"] in context_hint(q,different)
+            and _HINTS["wisdom_unfinished"] in context_hint("А что если…",()))
+
+
+
 # Fixed cases, recomputed on demand; no mutable or cross-user report cache.
 _CASES = (
     ("scene", "Продолжение сцены", _scene, "«Дальше» продолжает игру после сцены, но не после бытового разговора."),
@@ -229,6 +270,10 @@ _CASES = (
     ("three-rules","Цепочка из нескольких условий",_three_rules,"Три связанных правила с совместными предпосылками дают вывод; отсутствие одной предпосылки не выдаётся за доказательство."),
     ("dependency-plan","Готовность, блокировки и цикл плана",_dependency_plan,"Проверяются доступный следующий шаг, недостающие зависимости, распространение блокировки и цикл."),
     ("long-goal","Цель в длинном диалоге",_long_goal,"Цель сохраняется через явные продолжения; смена темы завершает привязку, а новый предел бюджета отличён от явной поправки."),
+    ("wisdom-strategy","Стратегия и изменение риска",_wisdom_strategy,"При изменении риска меняется подход; без подтверждения действия не выполняются."),
+    ("wisdom-counterexample","Контрпример и противоречие",_wisdom_counterexample,"Логический контрпример опровергает следование; несовместимые предпосылки не объявляются доказательством."),
+    ("wisdom-priority","Срочность и важность",_wisdom_priority,"Сравниваются только явно названные приоритеты; неизвестная отметка не угадывается."),
+    ("wisdom-dialogue","Уточнение и незавершённая мысль",_wisdom_dialogue,"Точная поправка и незавершённая фраза различены; причина не додумывается."),
     ("source", "Факт, вымысел и обещание", _source, "Ни мотив, ни исход не додуманы; сцена, неподтверждённая запись и обещание модели различены."),
 )
 

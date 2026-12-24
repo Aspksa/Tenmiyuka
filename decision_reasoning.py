@@ -5,6 +5,7 @@ This isn't an evaluator of the model's hidden reasoning or external truth.
 """
 from __future__ import annotations
 from dataclasses import dataclass
+from itertools import product
 import re
 from reasoning_frames import interpret, _REFUSAL
 
@@ -240,6 +241,8 @@ _PROP=r'[а-я][а-я-]*(?: [а-я][а-я-]*){1,5}'
 _RULE=re.compile(r'(?:правило: )?если ('+_PROP+r'(?: и '+_PROP+r'){0,2}), то ('+_PROP+r')')
 _FACT=re.compile(r'(факт:|известно, что|гипотеза:|предположение:) ('+_PROP+r')')
 _ASK=re.compile(r'(?:следует ли(?: из этого)?, что|можно ли заключить, что) ('+_PROP+r')\?')
+_COUNTER_ASK=re.compile(r'(?:найди контрпример|есть ли контрпример),? (?:к выводу,? )?что ('+_PROP+r')\?')
+_EFFECT_ASK=re.compile(r'если принять (?:гипотезу|предположение), какие следствия\?')
 _HYP_ASK=re.compile(r'если принять (?:гипотезу|предположение), (?:следует ли, что|можно ли заключить, что) ('+_PROP+r')\?')
 def _atom(p):
     t=p.split()
@@ -282,6 +285,72 @@ def _chain_paths(seeds,rules,*,reverse=False):
 def _path_hint(path):
     if len(path)<2:return ''
     return ' В этой цепочке участвуют условия '+', '.join('№'+str(i) for i in path)+'.'
+
+# Enumerate a bounded, exact Boolean interpretation of author-declared strict
+# rules. This may find countermodels missed by forward/partial reverse closure,
+# but is never evidence that a symbolic example occurs in the real world.
+def _models(known,rules,extra=()):
+    atoms=sorted({p[0] for p in known|set(extra)} | {p[0] for ant,b in rules for p in (*ant,b)})
+    if len(atoms)>8:return None
+    rows=[]
+    for bits in product((False,True),repeat=len(atoms)):
+        row=dict(zip(atoms,bits))
+        def holds(p):return row[p[0]]==p[1]
+        if all(holds(p) for p in known) and all(not all(holds(p) for p in ant) or holds(b) for ant,b in rules):rows.append(row)
+    return rows
+
+def _advanced_logic(parts):
+    if not parts:return None
+    counter=_COUNTER_ASK.fullmatch(parts[-1]);effects=_EFFECT_ASK.fullmatch(parts[-1])
+    if not counter and not effects:return None
+    goal=_atom(counter[1]) if counter else None
+    if counter and not goal:return None
+    known=set();supposed=set();rules=[];ordered=[]
+    for line in parts[:-1]:
+        if r:=_RULE.fullmatch(line):
+            ant=tuple(_atom(x) for x in r[1].split(' и '));b=_atom(r[2])
+            if not all(ant) or not b or len(ant)>3 or len(set(ant))!=len(ant) or len(rules)>=6:return None
+            if any(_neg(p) in ant for p in ant):return Check('uncertain','Одно правило требует утверждения и его отрицания одновременно. Проверь формулировку; такое основание не выполняется.')
+            rules.append((ant,b))
+            for p in (*ant,b):
+                if p[0] not in ordered:ordered.append(p[0])
+        elif f:=_FACT.fullmatch(line):
+            a=_atom(f[2])
+            if not a:return None
+            (known if f[1] in {'факт:','известно, что'} else supposed).add(a)
+            if a[0] not in ordered:ordered.append(a[0])
+        else:return None
+    if not rules:return None
+    if counter:
+        if goal[0] not in ordered:ordered.append(goal[0])
+        rows=_models(known,rules,[goal,*supposed])
+        if rows is None:return Check('uncertain','Для полной локальной проверки контрпримеров больше восьми разных утверждений. Не выдавай неполную проверку за доказательство.')
+        if not rows:return Check('uncertain','Ни одной непротиворечивой комбинации для заданных фактов и правил. Не выводи утверждение из противоречия.')
+        witness=next((r for r in rows if r[goal[0]]!=goal[1]),None)
+        suffix=' Гипотезы не использовались как подтверждённые посылки.' if supposed else ''
+        if witness is None:
+            return Check('verify','При полном переборе допустимых комбинаций для данных строгих условий ни одна не отрицает проверяемый вывод.'+suffix+' Это условное следование, а не проверка истинности самих посылок.')
+        # Only ordinals for first appearance of the normalized, unsigned atom.
+        # The user text itself is never interpolated into the privileged hint.
+        assignment=', '.join('№'+str(i)+'='+('истина' if witness[p] else 'ложь') for i,p in enumerate(ordered,1))
+        return Check('verify','Найден логический контрпример: одна допустимая комбинация удовлетворяет всем заданным фактам и строгим правилам, но отрицает запрошенный вывод. Значения по порядку первого появления разных утверждений без частицы не: '+assignment+'.'+suffix+' Покажи сочетание простыми словами, не называй его произошедшим событием. Отсутствие следования не доказывает ложность вывода в мире.')
+    if not supposed:return Check('uncertain','Для условного разбора не названа гипотеза. Не придумывай её вместо автора.')
+    base_models=_models(known,rules,supposed)
+    trial_models=_models(known|supposed,rules)
+    if base_models is None or trial_models is None:return Check('uncertain','Для полной сверки совместимости больше восьми разных утверждений. Сначала сузь условия; не обещай доказанный результат.')
+    if not base_models:return Check('uncertain','Сами указанные факты и правила несовместимы. Не строй последствия из противоречия.')
+    if not trial_models:return Check('uncertain','Условное принятие заданной гипотезы несовместимо с посылками. Не выдавай произвольные последствия за следствия.')
+    base,_=_chain_paths(known,rules);trial,_=_chain_paths(known|supposed,rules)
+    newly={p:path for p,path in trial.items() if p not in base and p not in supposed and path}
+    # Group implication targets by one explicit derivation length; avoid any
+    # claim these are timings, causal probabilities or guaranteed event order.
+    hops={p:len(path) for p,path in newly.items()}
+    detail=[]
+    for n in sorted(set(hops.values())):
+        targets=[i for i,(_,b) in enumerate(rules,1) if b in newly and hops[b]==n]
+        if targets:detail.append(str(n)+' услов. в цепочке: '+', '.join('№'+str(i) for i in targets))
+    if not detail:return Check('uncertain','Прямое применение записанных правил к указанной гипотезе не добавило новых следствий сверх посылок. Не утверждай, что иных последствий в реальности нет.')
+    return Check('verify','Раздели уже следующие из фактов выводы и новые прямые следствия только при принятии гипотезы: итоговые правила сгруппированы по числу условий в найденной цепочке ('+'; '.join(detail)+'). Объясни эти переходы по порядку зависимостей, не превращая условную гипотезу в факт. Это не прогноз времени или гарантия реального события.')
 
 def _logic(parts):
     if not parts:return None
@@ -404,6 +473,6 @@ def check(text,history=(),*,memory_attached=False):
     if depth:parts=parts[:-1]
     if not parts:return None
     matrix=_matrix(parts)
-    result=_compare(matrix) if matrix else (_follow(parts,history) or _logic(parts) or _fields(parts,memory_attached is True))
+    result=_compare(matrix) if matrix else (_follow(parts,history) or _advanced_logic(parts) or _logic(parts) or _fields(parts,memory_attached is True))
     if result is None and (frame:=interpret(text,history)):result=Check(*frame)
     return Check(result.kind,_PREFIX+result.hint+(' '+depth if depth else '')) if result else None
