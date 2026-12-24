@@ -1,7 +1,7 @@
 """User-confirmed local notes. No provider, network or background extraction."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import re
 import unicodedata
 from uuid import uuid4
@@ -53,8 +53,51 @@ def _terms(text):
     return sorted(words)
 
 
+# Time qualification is opt-in and comes from the user's literal note, not
+# its database write time. Calendar dates refer to UTC and are inclusive.
+# "На дату" is a dated observation only; it is not assumed to be current.
+_DATE_NOTE = re.compile(
+    r"(?P<mark>Действительно до|Актуально до|На дату|По состоянию на) "
+    r"(?P<value>[^:\n\r]{1,32}): +(?P<body>.+)", re.I | re.S)
+_DATE_LABELS = {
+    "expired": "Указанный срок действия истёк; текущая актуальность не подтверждена.",
+    "valid-until": "Срок указан автором; истинность и текущая актуальность не проверялись.",
+    "dated": "Сведения на указанную дату; не доказательство текущего состояния.",
+    "invalid-date": "Дата записана неоднозначно или некорректно; срок действия не установлен.",
+}
+
+
+def _utc_day():
+    return datetime.now(timezone.utc).date()
+
+
+def dated_note(text, *, today=None):
+    """Recognize only a complete explicit date header, never guess from prose."""
+    if not isinstance(text,str) or len(text)>1200:
+        return None,None
+    m=_DATE_NOTE.fullmatch(text.strip())
+    if not m or not m["body"].strip():
+        return None,None
+    value=m["value"].strip()
+    try:
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",value):
+            raise ValueError
+        day=date.fromisoformat(value)
+    except ValueError:
+        return dict(state="invalid-date",label=_DATE_LABELS["invalid-date"]),m["body"]
+    if m["mark"].casefold() in {"на дату","по состоянию на"}:
+        state="dated"
+    else:
+        state="expired" if day < (today if today is not None else _utc_day()) else "valid-until"
+    return dict(state=state,date=day.isoformat(),label=_DATE_LABELS[state]),m["body"]
+
+
 def _entry(row):
-    return dict(zip(("memoryId", "version", "kind", "text", "sourceId", "sourceTitle", "updated"), row))
+    entry=dict(zip(("memoryId", "version", "kind", "text", "sourceId", "sourceTitle", "updated"), row))
+    freshness,_=dated_note(entry["text"])
+    if freshness:
+        entry["freshness"]=freshness
+    return entry
 
 
 def _reference(obj):
@@ -73,7 +116,7 @@ def _text(value, maximum):
     return value.strip()
 
 
-def current_statement_slot(text):
+def current_statement_slot(text,*,today=None):
     """An explicit current first-person datum, not a quoted/imagined preference.
     Limited to slots whose mutually exclusive alternatives are defined by the
     existing experience parser. Does not revise or persist a note.
@@ -82,6 +125,11 @@ def current_statement_slot(text):
     if not isinstance(text,str) or len(text)>300 or re.search(r'[«»“”"`?;\n\r]',text):
         return None
     body=re.sub(r"^(?:(?:поправка|исправление)[:, ]+|сейчас |на этот раз )","",text.strip(),count=1,flags=re.I)
+    timing,inner=dated_note(body,today=today)
+    if timing:
+        if timing["state"]!="valid-until":
+            return None
+        body=inner
     slot=_slot(body)
     return slot if slot and not slot[0].startswith("fictional-") else None
 
@@ -98,24 +146,81 @@ def current_character_slot(text):
 def character_slot_conflict(con, slot, ident, version):
     """Check exact accepted note provenance; do not infer a trait from loose text."""
     if not slot:return False
-    from experience import _slot
-    row=con.execute("""SELECT e.quote,e.prior_quote FROM experience_candidates e
-        JOIN memory_notes n ON n.id=e.memory_id AND n.version=e.note_version AND n.text=e.text AND n.source_id=e.cid
-        WHERE n.id=? AND n.version=? AND e.detail='character' AND e.status='accepted' AND e.superseded=0 AND e.closed=0""",(ident,version)).fetchone()
-    old=_slot(*row) if row else None
+    old=_reviewed_character_slot(con,ident,version)
     return bool(old and old[0]==slot[0] and old[1]!=slot[1])
 
 
-def contradicts_slot(slot,text):
-    if not slot:return False
+def ordinary_note_slot(text,*,today=None):
+    """Only explicit current data; dates in expired/historical notes are excluded."""
+    if not isinstance(text,str):
+        return None
     # Strip only machine-created, explicit labels; arbitrary matching words in
     # an old diary, free-form advice, a character's line etc. are not a conflict.
     for prefix in ("Пользователь о предпочтении: ","Сведения о названном проекте со слов пользователя: ",
                    "Пользователь о теме для разговора: "):
         if text.startswith(prefix):
             text=text[len(prefix):];break
-    old=current_statement_slot(text)
+    return current_statement_slot(text,today=today)
+
+
+def contradicts_slot(slot,text,*,today=None):
+    if not slot:return False
+    old=ordinary_note_slot(text,today=today)
     return bool(old and old[0]==slot[0] and old[1]!=slot[1])
+
+
+def _reviewed_character_slot(con,ident,version):
+    from experience import _slot
+    row=con.execute("""SELECT e.quote,e.prior_quote FROM experience_candidates e
+        JOIN memory_notes n ON n.id=e.memory_id AND n.version=e.note_version AND n.text=e.text AND n.source_id=e.cid
+        WHERE n.id=? AND n.version=? AND e.detail='character' AND e.status='accepted' AND e.superseded=0 AND e.closed=0""",(ident,version)).fetchone()
+    old=_slot(*row) if row else None
+    return old if old and old[0].startswith("fictional-") else None
+
+
+# A bounded snapshot only: counts describe the available sample, not the
+# entire database, its truthfulness, model intelligence or user's personality.
+_HEALTH_LIMIT=128
+
+def health(con,cid="",secret=None):
+    """Read-only aggregate; excludes sensitive rows; returns no source text or IDs."""
+    from persistent_vectors import SENDABLE_NOTE, _ACTIVE
+    from experience import _CLOSED
+    from local_retrieval import _private
+    today=_utc_day()
+    rows=con.execute("""SELECT n.id,n.version,n.text,n.source_id,c.title,
+        CASE WHEN """+SENDABLE_NOTE+""" THEN 1 ELSE 0 END,
+        CASE WHEN """+_ACTIVE+""" THEN 1 ELSE 0 END,
+        EXISTS(SELECT 1 FROM experience_candidates e WHERE e.memory_id=n.id
+            AND e.note_version=n.version AND e.status='accepted' AND e.superseded=0)
+        FROM memory_notes n LEFT JOIN conversations c ON c.id=n.source_id
+        WHERE (?='' OR n.source_id=?) ORDER BY n.updated_utc DESC,n.id LIMIT ?""",
+        (_CLOSED,cid,cid,_HEALTH_LIMIT+1)).fetchall()
+    counts=dict(sourceAvailable=0,manual=0,sourceUnavailable=0,sourceLinked=0,
+                revised=0,expired=0,validUntil=0,dated=0,invalidDate=0,undated=0,
+                conflictGroups=0)
+    slots={};sampled=0
+    by_state={"expired":"expired","valid-until":"validUntil","dated":"dated","invalid-date":"invalidDate"}
+    for ident,version,text,source,title,sendable,active,reviewed in rows[:_HEALTH_LIMIT]:
+        if _private(text,secret) or _private(title or "",secret):continue
+        sampled+=1
+        counts["revised"]+=int(version>1)
+        if not sendable:
+            counts["sourceUnavailable"]+=1
+        elif reviewed:
+            counts["sourceAvailable"]+=1
+        elif source:
+            counts["sourceLinked"]+=1
+        else:
+            counts["manual"]+=1
+        freshness,_=dated_note(text,today=today)
+        counts[by_state[freshness["state"]] if freshness else "undated"]+=1
+        if active and not (freshness and freshness["state"]!="valid-until"):
+            slot=ordinary_note_slot(text,today=today) or _reviewed_character_slot(con,ident,version)
+            if slot:slots.setdefault(slot[0],set()).add(slot[1])
+    counts["conflictGroups"]=sum(len(values)>1 for values in slots.values())
+    return dict(scope="current_notes",asOf=today.isoformat(),sampled=sampled,
+                limited=len(rows)>_HEALTH_LIMIT,counts=counts)
 
 
 class Memory:
@@ -212,9 +317,10 @@ class Memory:
         from persistent_vectors import SENDABLE_NOTE
         from experience import _CLOSED
         from persona_reply import canon_conflict
-        slot=current_statement_slot(current_text)
+        day=_utc_day()
+        slot=current_statement_slot(current_text,today=day)
         character_slot=current_character_slot(current_text)
-        lines, seen = [], set()
+        lines,seen,selected_slots=[],set(),{}
         with self.db._connect() as con:
             con.execute("BEGIN")
             for ref in refs:
@@ -228,11 +334,25 @@ class Memory:
                     raise ChatError("Запись или её источник изменились. Проверьте и подтвердите актуальный текст заново.", 409)
                 if character_slot_conflict(con,character_slot,ident,version):
                     raise ChatError("Запись характера расходится с текущим авторским указанием. Снимите её выбор; канон и память не изменены.",409)
-                if contradicts_slot(slot,row[1]):
+                if contradicts_slot(slot,row[1],today=day):
                     raise ChatError("Запись расходится с текущим указанием. Снимите её выбор; память не изменена.",409)
                 if canon_conflict(row[1]):
                     raise ChatError("Запись противоречит постоянному канону Тэнмиюки. Уточните её перед отправкой.",409)
-                lines.append(("Факт: " if row[0] == "fact" else "Урок: ") + row[1])
+                freshness,_=dated_note(row[1],today=day)
+                # Refuse mutually exclusive current choices even if the request
+                # is a question rather than an explicit correction. Historical
+                # and ambiguous-date excerpts are not current competing claims.
+                old=ordinary_note_slot(row[1],today=day) or _reviewed_character_slot(con,ident,version)
+                if old and not (freshness and freshness["state"]!="valid-until"):
+                    if old[0] in selected_slots and selected_slots[old[0]]!=old[1]:
+                        raise ChatError("Выбранные актуальные записи расходятся. Сначала уточните, какая версия действует; память не изменена.",409)
+                    selected_slots[old[0]]=old[1]
+                prefix="Факт: " if row[0] == "fact" else "Урок: "
+                if freshness:
+                    # Nothing outside the selected literal note is disclosed.
+                    # The exact same deterministic label is visible in preview.
+                    prefix=prefix[:-2]+" ("+freshness["label"]+"): "
+                lines.append(prefix+row[1])
         return "Выбранная локальная память (данные пользователя):\n" + "\n\n".join(lines)
 
     def handle(self, route, body, *, read_only=False, secret=None):

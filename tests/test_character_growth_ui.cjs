@@ -66,6 +66,17 @@ evolution.timeline.periods.push({...evolution.timeline.periods[0],days:30,curren
 evolution.assessment={nextSteps:[{kind:'review',model:'fake/model',label:'Сверить правило с двумя применениями',reason:'Есть два раздельных сообщения о неудаче.',sources:[{messageId:43},{messageId:47}]}]};
 evolution.lessonLab={comparisons:[{memoryId:lesson,version:3,model:'fake/model',conversationId:cid,label:'Один точный вопрос',metric:'question_limit',status:'positive_shift',before:{positive:0,negative:2,unknown:0},after:{positive:2,negative:0,unknown:1},unknownAfter:1,issues:[{kind:'unknown',label:'Один результат не проверен <img src=bad>',sources:[{conversationId:cid,messageId:25}]}],sources:{before:[{conversationId:cid,messageId:20}],after:[{conversationId:cid,messageId:24}]} }],controls:[{key:'exact',label:'Не смешивать задания',passed:true,detail:'Одинаковый вопрос'}],limited:false};
 evolution.modelComparison={scope:'local_observations',groups:[{sameTask:true,status:'mixed',models:[{model:'fake/model',success:1,failure:0,unknown:0,liked:1,disliked:0,sources:[{conversationId:cid,messageId:41}]},{model:'other/model',success:0,failure:1,unknown:0,liked:0,disliked:1,sources:[{conversationId:cid,messageId:42}]}]}],retries:[{label:'Повторная попытка <img src=bad>',model:'fake/model',from:{conversationId:cid,messageId:41},to:{conversationId:cid,messageId:43},changedAnswer:true,status:'reported_success'}],controls:[{key:'clean',label:'Одинаковая исходная подготовка',passed:true,detail:'Условия сопоставлены.'}],limited:false};
+evolution.mindJournal={
+  categories:[{kind:'compare',label:'Сравнение вариантов',observed:2,reported:1},{kind:'uncertain',label:'Недостаточно данных или противоречие',observed:0,reported:0}],
+  history:[{kind:'compare',label:'Сравнение вариантов',model:'fake/model',when:'2026-12-23T12:00:00Z',outcome:'unknown',sources:[{conversationId:cid,messageId:41,label:'Вопрос'},{conversationId:cid,messageId:42,label:'Ответ'}]}],
+  limited:false
+};
+evolution.memoryHealth={asOf:'2026-12-24',counts:{sourceAvailable:1,manual:2,sourceUnavailable:0,sourceLinked:0,revised:1,expired:1,validUntil:0,dated:0,invalidDate:0,undated:2,conflictGroups:0},limited:false};
+evolution.lessonLab.transfer={groups:[{label:'Проверяемая привычка <img src=bad>',model:'fake/model',version:3,metric:'question_limit',status:'mixed',contexts:[
+  {kind:'condition',label:'Условие 1',positive:1,negative:0,unknown:0,sources:[{conversationId:cid,messageId:43}]},
+  {kind:'condition',label:'Условие 2',positive:0,negative:1,unknown:0,sources:[{conversationId:cid,messageId:45}]}],
+  review:{kind:'format',label:'Проверить, почему превышен выбранный лимит вопросов.',sources:[{conversationId:cid,messageId:45}]}}],
+  controls:[{key:'test',label:'Не смешивать оценки и результаты',passed:true,detail:'Явный отзыв'}],limited:false};
 evolution.localChecks={checks:[{key:'canon',label:'Неизменность канона',passed:true,detail:'Фиксированный тест'},{key:'scope',label:'Отделение сцены и работы',passed:false,detail:'Контрольный сбой'}]};
 const trial={memoryId:lesson,version:3,answerId:24,promptId:23,model:'fake/model',text:'Один вопрос за ответ',formatCheck:'one_question_limit_exceeded',rating:'dislike',outcome:'unknown'};
 async function test(browser,width){
@@ -99,6 +110,17 @@ async function test(browser,width){
  const lab=page.locator('[data-growth=lesson-lab]');assert(await lab.getByText('Наблюдается улучшение · Ограничение числа вопросов',{exact:true}).isVisible());assert(await lab.getByText('выполнено 2 · нарушено 0 · неизвестно 1',{exact:true}).isVisible());assert.equal(await lab.locator('.labComparison button').count(),2);assert.equal(await lab.locator('img').count(),0);await lab.getByText('Дополнительные контрольные диалоги',{exact:true}).click();assert(await lab.getByText('Не смешивать задания',{exact:true}).isVisible());
  const models=page.locator('[data-growth=model-comparison]');assert(await models.getByText('Наблюдались разные результаты',{exact:true}).isVisible());assert.equal(await models.locator('.modelComparisonRow').count(),2);assert(await models.getByText('Со слов автора: помогло 1 · не помогло 0 · неизвестно 0',{exact:true}).isVisible());assert(await models.getByText('Повторная попытка <img src=bad>',{exact:true}).isVisible());assert.equal(await models.locator('img').count(),0);assert.equal(await models.locator('.modelComparisonRow button').count(),2);await models.getByText('Проверки сопоставимости',{exact:true}).click();assert(await models.getByText('Одинаковая исходная подготовка',{exact:true}).isVisible());
  // The chart never calls history/search/send. Empty dates remain gaps rather than zero quality.
+ const mind=page.locator('[data-growth=mind]');
+ assert(!(await mind.evaluate(e=>e.open)));await mind.locator(':scope > summary').focus();await page.keyboard.press('Enter');
+ assert.equal(await mind.locator('.mindBranch').count(),2);
+ assert(await mind.getByText('Итог ответа не подтверждён',{exact:true}).isVisible());
+ assert(await mind.getByText('Срок уже истёк',{exact:true}).isVisible());
+ assert(await mind.getByText('Лимит соблюдён: 0 · нарушен: 1 · неизвестно: 0',{exact:true}).isVisible());
+ assert(await mind.getByText('Проверить, почему превышен выбранный лимит вопросов.',{exact:true}).isVisible());
+ assert(await mind.getByText('Проверяемая привычка <img src=bad>',{exact:true}).isVisible());
+ assert.equal(await mind.locator('img').count(),0);
+ assert(await mind.evaluate(e=>e.scrollWidth<=e.clientWidth));
+ await mind.locator(':scope > summary').click();
  const soul=page.locator('[data-growth=soul]');
  const journal=soul.locator('[data-growth=soul-journal]');
  assert(!(await journal.evaluate(e=>e.open)));

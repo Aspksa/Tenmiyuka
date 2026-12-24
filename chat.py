@@ -35,7 +35,7 @@ from experience import Experience
 from conversation_recall import Recall
 from local_retrieval import model_history, parse_archive, parse_thread_archive, _private
 
-FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py", "scene_checkpoints.py", "semantic_embeddings.py", "memory_graph.py", "persistent_vectors.py", "memory_ledger.py", "scene_threads.py", "lesson_review.py", "growth_profile.py", "growth_timeline.py", "growth_checks.py", "growth_lab.py", "growth_priorities.py", "queen_biography.py", "queen_letters.py","world_research.py","world_monitor.py","world_auto.py","world_insight.py","world_providers.py","world_feeds.py", "world_paths.py", "world_quality.py", "world_pdf.py", "world_library.py", "world_diagnostics.py","web/world_history.js", "decision_reasoning.py", "reasoning_frames.py", "growth_comparison.py", "soul_development.py", "soul_journal.py", "web/index.html",
+FILES = ("README.md", "main.py", "storage.py", "chat.py", "cloudru.py", "persona.py", "persona_reply.py", "experience.py", "dialogue_context.py", "conversation_recall.py", "scene_continuity.py", "local_retrieval.py", "scene_checkpoints.py", "semantic_embeddings.py", "memory_graph.py", "persistent_vectors.py", "memory_ledger.py", "scene_threads.py", "lesson_review.py", "growth_profile.py", "growth_timeline.py", "growth_checks.py", "growth_lab.py", "growth_priorities.py", "queen_biography.py", "queen_letters.py","world_research.py","world_monitor.py","world_auto.py","world_insight.py","world_providers.py","world_feeds.py", "world_paths.py", "world_quality.py", "world_pdf.py", "world_library.py", "world_diagnostics.py","web/world_history.js", "decision_reasoning.py", "reasoning_frames.py", "growth_comparison.py", "mind_journal.py", "soul_development.py", "soul_journal.py", "web/index.html",
          "web/chat.js", "web/style.css", "Tenmiyuka.bat", "bootstrap/launch.ps1",
          "bootstrap/rescue.ps1", "bootstrap/runtime.ps1", "bootstrap/guard.ps1",
          "bootstrap/deps.py", "tools/build_recovery.py", "package.json", "package-lock.json",
@@ -658,6 +658,7 @@ class Chat:
                 cid = self.db.append_turn(cid, text, answer, model, request_id=rid, owner=self.owner, secret=key,
                                           comparison_profile=plain_profile(messages,text) if not cid and not extra and not attached_letter and world is None else None,
                                           world=world,
+                                          reasoning_kind=verified.kind if verified else None,
                                           lesson_refs=body.get("memory", []) if body.get("memoryConfirmed") is True else (),
                                           letter_reply=attached_letter["source"] if attached_letter else None)
                 self.active_cid=cid

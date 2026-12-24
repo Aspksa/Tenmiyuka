@@ -3,8 +3,8 @@
 const {chromium}=require('playwright');
 const fs=require('node:fs/promises'), path=require('node:path'), assert=require('node:assert/strict');
 const site='http://127.0.0.1:62141', web=path.join(__dirname,'..','web');
-const note={memoryId:'id-note',version:7,kind:'fact',text:'Первый факт <img>. Последняя строка\nне сокращена.'};
-const manual={memoryId:'id-manual',version:4,kind:'lesson',text:'Выбранная вручную память.'};
+const note={memoryId:'id-note',version:7,kind:'fact',text:'На дату 2026-12-01: Первый факт <img>. Последняя строка\nне сокращена.',freshness:{state:'dated',label:'Сведения на указанную дату; не доказательство текущего состояния.',date:'2026-12-01'}};
+const manual={memoryId:'id-manual',version:4,kind:'lesson',text:'Актуально до 2020-01-01: Выбранная вручную память.',freshness:{state:'expired',label:'Указанный срок действия истёк; текущая актуальность не подтверждена.',date:'2020-01-01'}};
 const turn={conversationId:'old',userId:8,assistantId:9,digest:'stable-test-digest',text:'Пользователь: точные слова.\nТэнмиюка: '+('Длинная строка. '.repeat(130))+'Конец цитаты.'};
 const {text:ignored,...ref}=turn;
 async function smoke(browser,width){
@@ -70,6 +70,7 @@ async function smoke(browser,width){
     await clickSend();
     await dialog.waitFor();
     assert.deepEqual(await dialog.locator('pre').allTextContents(),[note.text,turn.text]);
+    assert((await dialog.locator('h3').allTextContents()).some(t=>t.includes(note.freshness.label)));
     assert.equal(await dialog.locator('img').count(),0);
     assert(await dialog.evaluate(el=>el.scrollWidth===el.clientWidth));
     assert.deepEqual(lookups[0],{text:'Что мы решили раньше?',id:'now',offsetMinutes:eastMinutes,model:'fake/model'});
@@ -84,14 +85,14 @@ async function smoke(browser,width){
     await checkToggle(true,true);await input.fill('Другой вопрос');await clickSend();
     await dialog.waitFor();
     const shown=(await dialog.locator('pre').allTextContents()).join('\n');
-    assert(shown.includes(manual.text));assert(!shown.includes(note.text));assert(shown.includes(turn.text));
+    assert(shown.includes(manual.text));assert(shown.includes(manual.freshness.label));assert(!shown.includes(note.text));assert(shown.includes(turn.text));
     await dialog.getByRole('button',{name:'Отключить подбор'}).click();assert.equal(sends.length,1);
     const cnt=lookups.length;
     drop=true;await clickSend();
     await page.waitForFunction(()=>document.querySelector('#notice').textContent.includes('Ответ сохранён'));
     assert.equal(sends.length,2);assert.equal(lookups.length,cnt);
     assert.deepEqual(statusReads,[sends[1].requestId]);
-    assert.equal(prompts.length,1);assert(prompts[0].includes(manual.text));
+    assert.equal(prompts.length,1);assert(prompts[0].includes(manual.text));assert(prompts[0].includes(manual.freshness.label));
     assert.deepEqual(sends[1].memory,[{memoryId:manual.memoryId,version:4}]);assert(!('recall' in sends[1]));
     drop=false;mode='none';await checkToggle(true);await input.fill('Привет');await clickSend();
     await page.waitForFunction(()=>document.querySelector('#notice').textContent.includes('Ответ сохранён'));

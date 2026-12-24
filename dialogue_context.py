@@ -917,6 +917,208 @@ def _soul_bridge(raw,t,mode,pairs,resumed,intent):
     return ""
 
 
+
+# A practical goal track is derived solely from the already-visible user turns.
+# It is not a task register, implicit approval, long-term memory or an evaluation
+# of the model's hidden reasoning. Do not repair unknown subject words or invent
+# a goal from the assistant's suggestions. Refuse quotes, new topics and gaps.
+_HINTS.update({
+    "mind_goal": "В видимой переписке есть явно поставленная практическая цель. Продолжи по ней и только по действующим условиям автора. Не выдавай обсуждение следующего шага за его выполнение или разрешение внешнего действия.",
+    "mind_progress": "Автор сообщил о выполнении конкретного пункта из видимого плана. Не пересказывай его и не считай предыдущие пункты выполненными только по номеру. Предложи ближайший необходимый незакрытый шаг с учётом зависимостей.",
+    "mind_unknown_step": "Назван пункт, но в доступной переписке он не сопоставлен с однозначным планом. Не присваивай ему задачу по догадке; если это нужно для продолжения, уточни только номер или содержание пункта.",
+    "mind_goal_done": "Автор отметил каждый пункт доступного плана выполненным. Не придумывай новый обязательный этап; если результат не проверен, отличи слова автора от независимой проверки.",
+    "mind_boundary_choice": "Прежний ответ оставил открытый выбор или вопрос. Не принимай короткое продолжение за выбор варианта; если от него зависит следующий шаг, уточни один спорный пункт.",
+    "mind_constraint_clash": "Для одного и того же именованного ограничения задачи названы разные значения без явной поправки. Не выбирай произвольно действующее; если это существенно, задай один вопрос о нём.",
+    "mind_constraint_update": "Автор явно поправил именованное условие. Применяй новую формулировку только к этому условию данной цели, сохрани остальные условия и проверь, меняется ли прежнее решение.",
+    "mind_constraint_added": "Автор добавил конкретное условие к доступной цели. Уточни, меняет ли оно достижимость или выбор, и если данных хватает, продолжи без повторного сбора уже названного.",
+    "mind_scope_unknown": "Отсылка к условиям или пунктам задачи не имеет однозначной цели в доступной текущей цепочке. Не восстанавливай её из догадки о прошлом; если ответ зависит от цели, попроси её кратко назвать.",
+    "mind_missing": "Автор прямо отметил неизвестное условие задачи. Отличи его от уже сообщённых сведений; если без него можно дать условный полезный вывод, дай его. Иначе один вопрос только о действительно необходимой детали.",
+    "mind_depth_first": "Сначала прямой вывод по вопросу; поясни только то, без чего вывод нельзя правильно понять. Не считай короткую формулировку разрешением пропускать важную оговорку.",
+    "mind_depth_plan": "Запрошено несколько связанных частей ответа. Сначала назови существенные предпосылки, затем порядок, зависимости и ближайший проверяемый результат. Не добавляй несвязанные этапы, не выдавай догадку за проверку.",
+    "mind_stance": "Дай собственную рекомендацию с одним существенным основанием и условием, при котором выбрала бы иначе. Если самого предмета выбора ещё нет в видимом разговоре, не выдумывай его. Это совет, не согласие на действие.",
+})
+_MIND_GOAL = re.compile(
+    r"(?:(?:моя |наша |главная |текущая )?(?:цель|задача)[ :—-]+|"
+    r"(?:пожалуйста,? )?помоги )"
+    r"(?:выбрать|подобрать|составить|проверить|разобрать|разобраться с|спланировать|"
+    r"сравнить|улучшить|починить|обновить|решить|настроить|подготовить|найти|"
+    r"построить|создать|написать|посчитать|рассчитать) [^.!?;:\n]{2,170}"
+)
+_MIND_NEXT = re.compile(
+    r"(?:еще|дальше|далше|а дальше|а дальше что|что дальше|так,? что дальше|"
+    r"что дальше делать|а дальше как|а потом|а потом что|продолж(?:ай|и)|продалжай|"
+    r"(?:следующий|следущий) (?:шаг|пункт)|что теперь делать|дальше по (?:нашему )?плану|"
+    r"продолжи (?:по (?:нашему )?плану|эту задачу)|что дальше по (?:нашему )?плану)"
+)
+# Only named limitations with a finite unit vocabulary. No arbitrary slot/value
+# guesses, no implied date parsing, no claim of external facts or permissions.
+_MIND_LIMIT = re.compile(
+    r"(?:(?P<update>поправка|исправление|уточнение|новое условие)[: ,]+)?"
+    r"(?P<slot>бюджет|срок)\s*[:—-]?\s*(?P<rel>до|не более|не больше|ровно)?\s*"
+    r"(?P<num>[0-9]{1,8})\s*(?P<unit>₽|рублей|рубля|рубль|дней|дня|день|часов|часа|час)"
+)
+_MIND_UNKNOWN = re.compile(
+    r"(?:пока |еще )?не знаю (?:точный |точную )?(бюджет|срок|цену|"
+    r"версию программы|размер файла|объем данных)"
+)
+_MIND_STEP = re.compile(
+    r"(?:(?:я )?(?:выполнил|выполнила|закончил|закончила) (?:шаг|пункт) (?P<a>[1-9][0-9]?)|"
+    r"(?:шаг|пункт) (?P<b>[1-9][0-9]?) (?:выполнен|готов|завершен|сделан))"
+    r"(?:[, ]+(?:что дальше|продолжай|дальше))?"
+)
+_MIND_STANCE = re.compile(
+    r"(?:какое (?:у тебя |твое )?решение и почему|на чем (?:ты бы |ты )?остановилась и почему|"
+    r"что бы ты выбрала,? если решать самой|какой (?:вариант|подход) ты рекомендуешь и почему)"
+)
+_MIND_DEPTH_FIRST = re.compile(r"(?:быстрый|короткий) вопрос[:, ]+[^.!?;\n]{2,120}")
+_MIND_DEPTH_PLAN = re.compile(
+    r"(?:сначала|сперва) (?:сравни|проверь|оцени|разбери|посчитай) [^;.!?\n]{2,120},? "
+    r"(?:затем|потом|и только потом) (?:объясни|предложи|построй|составь|покажи|"
+    r"проверь|оцени|сравни|посчитай) [^;.!?\n]{2,120}"
+)
+
+
+def _mind_text(raw):
+    if (not isinstance(raw, str) or not 1<=len(raw)<=500 or _LITERALS.search(raw)
+            or "[… начало пропущено …]" in raw):
+        return ""
+    # Only for local matching, never sent or persisted. Retain the content
+    # rather than silently normalizing project identifiers or numbers.
+    return _plain(raw)
+
+
+def _mind_limit(t):
+    m=_MIND_LIMIT.fullmatch(t)
+    if not m:return None
+    d=m.groupdict()
+    unit="руб" if d["unit"] in {"₽","рублей","рубля","рубль"} else (
+        "день" if d["unit"] in {"дней","дня","день"} else "час")
+    if (d["slot"]=="бюджет") != (unit=="руб"):return None
+    # Since a bare "бюджет 5000" does not necessarily mean equality,
+    # use a distinct unnamed relation rather than interpret it as a ceiling.
+    rel="до" if d["rel"] in {"до","не более","не больше"} else d["rel"] or ""
+    number=int(d["num"])
+    if unit=="день":number*=24;unit="час"  # explicitly given duration, not a calendar date
+    return d["slot"], (rel,number,unit), d["update"] in {"поправка","исправление","уточнение"}
+
+
+def _mind_anchor(raw):
+    # A declaration with optional explicit limitations in the same utterance.
+    # No guessing from a novel, a quoted example, an unframed preference or a
+    # compound unrelated question. If one clause isn't understood, fail closed.
+    if not _mind_text(raw):return None
+    pieces=[_plain(part) for part in re.split(r"[;\n]|[.](?:\s+|$)",raw) if _plain(part)]
+    if not pieces or len(pieces)>4 or not _MIND_GOAL.fullmatch(pieces[0]):return None
+    if ("?" in raw or "？" in raw or _SWITCH.search(pieces[0]) or _BOUNDARY.search(pieces[0])
+            or re.search(r"\b(?:по сюжету|в роли|сцен[ауеы]|представь|допустим|гипотеза|условная цель|не надо|не нужно|не хочу)\b",pieces[0])):
+        return None
+    limits=[]
+    for part in pieces[1:]:
+        item=_mind_limit(part)
+        if not item:return None
+        limits.append(item)
+    return limits
+
+
+def _mind_plan(reply):
+    # One explicit plan in the assistant's response paired with the user's
+    # stated goal. Numbering alone elsewhere (e.g. a catalogue) isn't a plan.
+    if (not isinstance(reply,str) or len(reply)>2500 or _LITERALS.search(reply)
+            or "?" in reply or "？" in reply):return ()
+    lines=[line.strip() for line in reply.splitlines() if line.strip()]
+    if not 3<=len(lines)<=13 or _plain(lines[0]) not in {"план","порядок действий","план действий","мой план"}:
+        return ()
+    result=[]
+    for line in lines[1:]:
+        part=re.fullmatch(r"([1-9][0-9]?)[.)]\s+(.{2,160})",line)
+        if (not part or int(part[1])!=len(result)+1 or
+                re.search(r"\b(?:или|либо)\b",part[2],re.I)):return ()
+        result.append(int(part[1]))
+    return tuple(result)
+
+
+def _mind_bridge(raw):
+    t=_mind_text(raw)
+    if not t:return None
+    # Known utterance slips are accepted, but no general edit distance over
+    # numbers, labels, limits or task subjects.
+    if _MIND_NEXT.fullmatch(_user_cue(raw)):return ("next",None)
+    if step:=_MIND_STEP.fullmatch(t):
+        if "?" in raw or "？" in raw:
+            # A reported milestone followed by «что дальше?» is still a
+            # report; an interrogative «шаг готов?» isn't.
+            if not t.endswith(("что дальше","продолжай","дальше")):return None
+        return ("step",int(step["a"] or step["b"]))
+    if "?" not in raw and "？" not in raw:
+        if limit:=_mind_limit(t):return ("limit",limit)
+        if missing:=_MIND_UNKNOWN.fullmatch(t):return ("missing",missing[1])
+    return None
+
+
+def _mind_goal_hint(text,t,mode,history,resumed):
+    if (resumed or mode in {"scene","boundary","pause","rest","bye","reality","switch","listen","warm"}
+            or not (current:=_mind_bridge(text))):return ()
+    # Walk back at most ten complete visible pairs. One unrelated utterance
+    # terminates the chain. Even a name collision in another chat is ignored.
+    trail=[]; anchor=None; plan=()
+    for q,a in _recent_pairs(history,10):
+        if not _mind_text(q):break
+        if (anchor:=_mind_anchor(q)) is not None:
+            plan=_mind_plan(a)
+            break
+        if not (prior:=_mind_bridge(q)):break
+        trail.append(prior)
+    else:
+        anchor=None
+    # An ungrounded explicit step / constraint can merit a single clarification
+    # but a bare «дальше» must not produce a made-up subject.
+    if anchor is None:
+        if current[0] not in {"step","limit"}:return ()
+        recent=next(_recent_pairs(history,1),None)
+        if recent and (_mode(_user_cue(recent[0])) in {"scene","reality","boundary","pause"}
+                or _SCENE.search(_user_cue(recent[0]))):return ()
+        return ("mind_scope_unknown",)
+    values={}; clashes=set(); done=set(); missing=set(); seen_unknown_step=False
+    def add_limit(item):
+        slot,val,update=item
+        missing.discard(slot)
+        if update:
+            clashes.discard(slot);values[slot]=val
+        elif slot in values and values[slot]!=val:clashes.add(slot)
+        else:values[slot]=val
+    for item in anchor:add_limit(item)
+    for kind,payload in [*reversed(trail),current]:
+        if kind=="step":
+            if payload in plan:done.add(payload)
+            else:seen_unknown_step=True
+        elif kind=="limit":add_limit(payload)
+        elif kind=="missing":
+            slot="бюджет" if payload=="цену" else payload
+            # Explicitly saying a parameter is unknown is not a silent
+            # confirmation of the older value. Let the response distinguish
+            # both and ask only if the choice actually depends on it.
+            missing.add(slot)
+    if clashes:return ("mind_constraint_clash",)
+    if seen_unknown_step:return ("mind_unknown_step",)
+    kind,payload=current
+    if kind=="limit":
+        return ("mind_constraint_update" if payload[2] else "mind_constraint_added",)
+    if missing:return ("mind_missing",)
+    # A question or ambiguous choice in the most recent response is not a
+    # user selection. A numbered plan is not itself a multiple-choice prompt.
+    # A later report of a specific completed step overrides that ambiguity
+    # only for the reported step, never for a new selection.
+    most_recent=next(_recent_pairs(history,1),None)
+    if kind=="next" and most_recent:
+        reply=most_recent[1]
+        if (not isinstance(reply,str) or len(reply)>4000 or not reply.strip()
+                or reply.rstrip().endswith(("?","？"))
+                or (_multiple_choices(reply) and not _mind_plan(reply))):
+            return ("mind_boundary_choice",)
+    if plan and done==set(plan):return ("mind_goal_done",)
+    if done:return ("mind_progress",)
+    return ("mind_goal",)
+
 def context_hint(text, history=(), *, daypart=None, resumed=False):
     """Fixed optional delivery hints for this reply, never memories or user-supplied text."""
     t = _user_cue(text)
@@ -992,7 +1194,21 @@ def context_hint(text, history=(), *, daypart=None, resumed=False):
         elif (isinstance(previous,str) and not _LITERALS.search(previous) and
               re.fullmatch(r"(?:как(?:ой|ая|ое|ую|ие)|котор[а-я]+|где|когда|сколько|что именно|о чем|про что) [^?!]{1,140}[?？]",previous.strip().casefold())):
             mode="unclear"
+    # Goal tracking is narrower than generic continuation. Only a
+    # grounded known plan/constraint may replace an ambiguous generic hint.
+    mind = _mind_goal_hint(text,t,mode,history,resumed)
+    if mind and mode in {"", "continue", "unclear"}:
+        mode = "work"
     hints = [value for value in (mode, length) if value]
+    hints.extend(mind)
+    if (len(text)<=300 and not _LITERALS.search(text) and mode not in
+            {"scene","boundary","pause","rest","bye","reality","switch","listen","warm"}):
+        if not length and _MIND_DEPTH_PLAN.fullmatch(t):
+            hints.append("mind_depth_plan")
+        elif _MIND_DEPTH_FIRST.fullmatch(t) and length!="detail":
+            hints.append("mind_depth_first")
+        if _MIND_STANCE.fullmatch(t):
+            hints.append("mind_stance")
     if len(text) <= 150 and not _LITERALS.search(text):
         for pattern, key in _SOUL_TURN:
             if ("?" in text or "？" in text) and key != "royal_stance":

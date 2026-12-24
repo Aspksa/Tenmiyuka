@@ -9,11 +9,11 @@ import re
 _LITERAL = re.compile(r'[`«»“”"<>]|^\s*>', re.M)
 _REFUSAL=re.compile(r'^(?:нет[,!. ]+)?(?:(?:я )?не (?:могу|буду|продолжу)|остановимся|остановлюсь|я остановилась)(?=[,.!?\s]|$)',re.I)
 _SPLIT = re.compile(r'(?<!\d)\.(?:\s+|$)|(?<=\d)\.(?=\s+|$)|[;\n]+')
-def _clauses(text):
+def _clauses(text,limit=10):
     if not isinstance(text,str) or not 1<=len(text)<=1200 or _LITERAL.search(text):
         return ()
     result=tuple(i.strip() for i in _SPLIT.split(text.strip()) if i.strip())
-    return result if len(result)<=10 else ()
+    return result if len(result)<=limit else ()
 
 def _cue(x):
     return ' '.join(x.casefold().replace('ё','е').rstrip('.!?').split())
@@ -137,30 +137,151 @@ def _goal(lines,history):
     bits.append('Если попросили план, дай 2–4 шага в порядке зависимостей с признаками готовности. Не заявляй о выполнении.')
     return ('update' if update else 'plan'),' '.join(bits)
 
-# Distinguish two rival explanations only when the author supplied both; one
-# observation consistent with both cannot by itself decide between them.
+# Numbered task graph: readiness/order comes from stated prerequisites, not
+# model guesses. We expose only author-supplied step numbers, never descriptions.
+_DAG_HEAD=re.compile(r'(?:план|проверь план|цель):\s*([^:;!?]{2,130})',re.I)
+_DAG_STEP=re.compile(r'шаг ([1-6]):\s*([^:;!?]{1,130})',re.I)
+_NUM_LIST=r'[1-6](?:\s*(?:,| и )\s*[1-6]){0,5}'
+_DAG_DEP=re.compile(r'шаг ([1-6]) зависит от (?:шага |шагов )?('+_NUM_LIST+r')',re.I)
+_DAG_STATUS=re.compile(r'(готово|заблокировано|разблокировано|отменить готовность):\s*('+_NUM_LIST+r')',re.I)
+_DAG_ASK=_QUERY|{'проверь зависимости','какие шаги доступны','что можно сделать сейчас','есть ли противоречия в плане'}
+
+def _numbers(s):
+    return {int(i) for i in re.findall(r'[1-6]',s)}
+def _dag_lines(lines):
+    return lines[:-1] if lines and _cue(lines[-1]) in _DAG_ASK else lines
+def _dag_delta(lines):
+    if not lines or len(lines)>3:return None
+    changes=[]
+    for line in lines:
+        if not (m:=_DAG_STATUS.fullmatch(line)):return None
+        changes.append((_cue(m[1]),_numbers(m[2])))
+    return changes
+def _dag_frame(lines):
+    if not lines or not _DAG_HEAD.fullmatch(lines[0]):return None
+    nodes={};deps={};done=set();blocked=set();conflict=False
+    for line in lines[1:]:
+        if m:=_DAG_STEP.fullmatch(line):
+            n=int(m[1]);conflict|=n in nodes and nodes[n]!=m[2];nodes[n]=m[2]
+        elif m:=_DAG_DEP.fullmatch(line):
+            deps.setdefault(int(m[1]),set()).update(_numbers(m[2]))
+        elif m:=_DAG_STATUS.fullmatch(line):
+            k=_cue(m[1])
+            if k not in ('готово','заблокировано'):return None
+            (done if k=='готово' else blocked).update(_numbers(m[2]))
+        else:return None
+    if not 2<=len(nodes)<=6:return None
+    return nodes,deps,done,blocked,conflict
+
+def _dag_prior(history):
+    revisions=[]
+    for raw in _users(history,5):
+        old=_clauses(raw,16)
+        if not old:return None
+        body=_dag_lines(old)
+        if state:=_dag_frame(body):
+            for d in reversed(revisions):
+                if not _dag_apply(state,d):return None
+            return state
+        if d:=_dag_delta(body):revisions.append(d)
+        elif not body:continue
+        else:return None
+    return None
+
+def _dag_apply(state,changes):
+    nodes,_,done,blocked,_=state
+    for kind,vals in changes:
+        if not vals<=nodes.keys():return False
+        if kind=='готово':done.update(vals)
+        elif kind=='заблокировано':blocked.update(vals)
+        elif kind=='разблокировано':
+            if not vals<=blocked:return False
+            blocked.difference_update(vals)
+        else:
+            if not vals<=done:return False
+            done.difference_update(vals)
+    return True
+
+def _numhint(s):return ', '.join('№'+str(i) for i in sorted(s))
+def _dag(lines,history):
+    body=_dag_lines(lines)
+    state=_dag_frame(body);update=False
+    if state is None:
+        d=_dag_delta(body)
+        if (body and not d) or (state:=_dag_prior(history)) is None:return None
+        if d and not _dag_apply(state,d):
+            return 'uncertain','Поправка ссылается на отсутствующий шаг или неустановленную прежнюю отметку. Не меняй другие шаги; задай один вопрос о соответствующей отметке.'
+        update=bool(d)
+    nodes,deps,done,blocked,conflict=state
+    if conflict:return 'uncertain','Одному номеру шага назначены разные описания. Сверь сам шаг прежде, чем строить порядок.'
+    unknown=(set(deps)|set().union(*deps.values(),done,blocked))-nodes.keys()
+    if unknown:return 'uncertain','План ссылается на неописанные шаги '+_numhint(unknown)+'. Уточни их назначение, не дополняй граф догадкой.'
+    if done&blocked:return 'uncertain','Одни и те же шаги помечены готовыми и заблокированными ('+_numhint(done&blocked)+'). Уточни отметку; не объявляй их выполненными.'
+    # Topological elimination: leftover nodes either form a dependency cycle
+    # or depend on one. We never mislabel all leftover nodes as cycle members.
+    peeled=set()
+    for _ in nodes:
+        ready={i for i in nodes.keys()-peeled if deps.get(i,set())<=peeled}
+        if not ready:break
+        peeled.update(ready)
+    if len(peeled)!=len(nodes):
+        return 'uncertain','В записанных зависимостях есть цикл; порядок для оставшихся шагов '+_numhint(nodes.keys()-peeled)+' нельзя вывести. Не утверждай, что любой из них можно выполнить первым.'
+    mismatched={i for i in done if not deps.get(i,set())<=done}
+    if mismatched:
+        return 'uncertain','Шаги '+_numhint(mismatched)+' отмечены готовыми, но не отмечены готовыми их указанные предпосылки. Сверь состояние, не снимай отметки и не объявляй остальные шаги готовыми автоматически.'
+    # Downstream blocks are consequences of the explicitly recorded blocker.
+    impacted=set(blocked)
+    for _ in nodes:impacted.update(i for i,parents in deps.items() if parents&impacted)
+    ready={i for i in nodes.keys()-done-impacted if deps.get(i,set())<=done}
+    waiting=nodes.keys()-done-impacted-ready
+    bits=['Сверка только названных автором шагов, отметок и зависимостей.']
+    if update:bits.append('Пересчитаны последствия указанной поправки к состоянию плана, не изменены описания или цель.')
+    if done:bits.append('Со слов автора отмечены готовыми: '+_numhint(done)+'.')
+    if blocked:bits.append('Явно заблокированы '+_numhint(blocked)+'.')
+    if impacted-blocked:bits.append('Из-за этих блокировок пока недоступны зависимые шаги '+_numhint(impacted-blocked)+'.')
+    if ready:bits.append('Ближайшие доступные шаги: '+_numhint(ready)+'. Не угадывай приоритет между шагами без указанной зависимости.')
+    if waiting:bits.append('Ещё ждут указанных предпосылок: '+_numhint(waiting)+'.')
+    if len(done)==len(nodes):bits.append('Все перечисленные шаги отмечены автором готовыми; это не самостоятельная проверка выполнения.')
+    elif not ready:bits.append('По приведённым отметкам нет доступного нового шага. Сначала уточни названную блокировку.')
+    bits.append('Назови один следующий шаг с условием готовности; не заявляй, что поручение выполнено.')
+    return ('update' if update else 'plan'),' '.join(bits)
+
+# Distinguish up to four rival explanations only when the author supplied
+# every one. Literal forecast matching is not a measurement of probability.
 _CAUSE_LABELS={'наблюдение':'seen','что заметил':'seen','результат':'seen',
                'версия а':'a','первое объяснение':'a','версия б':'b','второе объяснение':'b',
+               'версия в':'c','третье объяснение':'c','версия г':'d','четвертое объяснение':'d',
+               'гипотеза а':'a','гипотеза б':'b','гипотеза в':'c','гипотеза г':'d',
                'при версии а':'if_a','прогноз а':'if_a','при версии б':'if_b','прогноз б':'if_b',
+               'при версии в':'if_c','прогноз в':'if_c','при версии г':'if_d','прогноз г':'if_d',
                'проверка показала':'test','проверили':'test'}
 _CAUSE_ASK={'что это доказывает','какая причина','что вероятнее','какая версия подходит','как отличить причины','причина или совпадение'}
 def _cause(lines):
     if len(lines)==2 and re.fullmatch(r'после [^:;!?]{2,85} (?:стало|стали|начал[аи]?|изменил(?:ся|ась|ось)) [^:;!?]{1,75}',lines[0],re.I) and _cue(lines[1]) in {'это причина или совпадение','это из-за этого','значит, это причина','это доказательство','это могло совпасть'}:
         return 'uncertain','Пользователь описал последовательность во времени, но не проверку причины. Не делай причинного вывода и не выдумывай другое изменение. Назови одно различающее наблюдение.'
     if not lines or _cue(lines[-1]) not in _CAUSE_ASK:return None
-    data={}
+    data={};conflict=False
     for line in lines[:-1]:
         m=_FIELD.fullmatch(line)
-        if not m or not (k:=_CAUSE_LABELS.get(_cue(m[1]))) or k in data:return None
+        if not m or not (k:=_CAUSE_LABELS.get(_cue(m[1]))):return None
+        conflict|=k in data and data[k]!=m[2]
         data[k]=m[2]
-    if not {'seen','a','b'}<=data.keys():return None
-    if data['a']==data['b']:return 'uncertain','Два объяснения записаны одинаково. Нельзя представить их как конкурирующие разные причины.'
-    if {'test','if_a','if_b'}<=data.keys():
-        candidates=[name for name in ('a','b') if data['if_'+name]==data['test']]
+    variants=[x for x in ('a','b','c','d') if x in data]
+    if 'seen' not in data or variants!=list('abcd'[:len(variants)]) or len(variants)<2 or any('if_'+name in data and name not in variants for name in 'abcd'):return None
+    if conflict:return 'uncertain','Одной явно названной версии, проверке или прогнозу приписаны разные значения. Сверь расхождение, прежде чем сравнивать причины.'
+    if len({data[v] for v in variants})!=len(variants):
+        return 'uncertain',('Некоторые объяснения' if len(variants)>2 else 'Два объяснения')+' записаны одинаково. Нельзя представить их как конкурирующие разные причины.'
+    if 'test' in data and all('if_'+v in data for v in variants):
+        candidates=[name for name in variants if data['if_'+name]==data['test']]
+        titles=dict(zip('abcd','АБВГ'))
         if len(candidates)==1:
-            return 'verify','Из двух явно записанных прогнозов с результатом проверки дословно совпал только прогноз '+('А' if candidates==['a'] else 'Б')+'. Это различает данные прогнозы в этом примере, но не доказывает причину или достоверность версии в мире.'
-        return 'uncertain',('У обеих версий один и тот же наблюдавшийся прогноз.' if candidates else 'Ни один из двух явных прогнозов не совпал дословно с результатом.')+' По этой проверке нельзя выбрать причину; несовпадение формулировок не доказывает их ложность.'
-    return 'uncertain','Есть одно наблюдение и две пользовательские версии. Не добавляй выдуманную третью причину и не выдавай совпадение во времени за доказательство. Предложи проверку, в которой две версии предсказывают разные наблюдаемые результаты.'
+            return 'verify','Из '+('двух' if len(variants)==2 else 'всех '+str(len(variants)))+' явно записанных прогнозов с результатом проверки дословно совпал только прогноз '+titles[candidates[0]]+'. Это различает данные прогнозы в этом примере, но не доказывает причину или достоверность версии в мире.'
+        if len(candidates)>1:
+            return 'uncertain',('У обеих версий один и тот же наблюдавшийся прогноз.' if len(variants)==2 else 'С результатом совпали несколько прогнозов: '+', '.join(titles[v] for v in candidates)+'.')+' По этой проверке нельзя выбрать причину; несовпадение формулировок не доказывает их ложность.'
+        return 'uncertain',('Ни один из двух явных прогнозов' if len(variants)==2 else 'Ни один из явных прогнозов')+' не совпал дословно с результатом. По этой проверке нельзя выбрать причину; несовпадение формулировок не доказывает их ложность.'
+    if 'test' in data and any('if_'+v in data for v in variants):
+        return 'uncertain','Назван результат проверки, но не записаны прогнозы всех версий. Нельзя считать версию без прогноза исключённой; нужна недостающая проверяемая формулировка.'
+    return 'uncertain','Есть одно наблюдение и '+('две пользовательские версии' if len(variants)==2 else str(len(variants))+' пользовательские версии')+'. Не добавляй выдуманную '+('третью причину' if len(variants)==2 else 'причину')+' и не выдавай совпадение во времени за доказательство. Предложи проверку, в которой версии предсказывают разные наблюдаемые результаты.'
 
 _ROSTER={'участники':'people','люди':'people','события':'events','встречи':'events'}
 _REFS={'people':{'кто из них','он или она','кому именно','кто именно','кого ты имеешь в виду'},
@@ -177,6 +298,10 @@ def _refs(lines,history):
     return 'uncertain','В явном списке несколько '+('людей' if d=='people' else 'событий')+', а критерий выбора не указан. Назови неоднозначность и спроси, кого или что имели в виду. Не выбирай по порядку упоминания, полу или близости последнего слова.'
 
 def interpret(text,history):
-    lines=_clauses(text)
+    lines=_clauses(text,16)
     if not lines:return None
-    return _cause(lines) or _refs(lines,history) or _goal(lines,history)
+    # Wider frames are reserved for bounded numbered graphs or additional
+    # explicitly enumerated rival predictions; don't extend old frame bounds.
+    extended=_dag(lines,history) or (_cause(lines) if len(lines)<=12 else None)
+    if extended:return extended
+    return (_refs(lines,history) or _goal(lines,history)) if len(lines)<=10 else None

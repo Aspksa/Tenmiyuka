@@ -90,6 +90,9 @@
     };
     label.append(check, elem('span', title(entry.kind) + ': ' + entry.text));
     row.append(label, elem('p', entry.sourceTitle ? 'Диалог: ' + entry.sourceTitle : 'Личная запись'));
+    if(typeof entry.freshness?.label==='string'&&['expired','valid-until','dated','invalid-date'].includes(entry.freshness.state)){
+      const mark=elem('small',entry.freshness.label);mark.className='mindFreshness';mark.dataset.state=entry.freshness.state;row.append(mark);
+    }
     if (!state?.safe) {
       const ops = elem('div'); ops.className = 'memoryActions';
       ops.append(button('Изменить', () => {
@@ -930,6 +933,87 @@
     if(data.limited===true)folded.append(elem('small','Показана ограниченная выборка.'));
     target.append(folded);
   }
+  // Evidence-backed reasoning tree: counts of locally observed checks, not ability scores.
+  function drawMind(data,health,transfer,target){
+    if(!Array.isArray(data?.categories)&&!health?.counts&&!Array.isArray(transfer?.groups))return;
+    const folded=growthSection('mind','Разум · опыт и логика');folded.classList.add('mindTree');
+    folded.append(elem('p','Только сохранённые наблюдения. Проверка, приложенная к ответу, не доказывает правильность ответа или рост интеллекта.'));
+    const references=(node,list)=>{
+      const box=elem('div');box.className='soulSources';const seen=new Set();
+      for(const r of bounded(list,8)){
+        if(typeof r?.conversationId!=='string'||!Number.isSafeInteger(r.messageId)||r.messageId<=0)continue;
+        const id=r.conversationId+':'+r.messageId;if(seen.has(id))continue;seen.add(id);
+        box.append(sourceControl((typeof r.label==='string'?r.label:'Источник')+' №'+r.messageId,r));
+      }
+      if(box.childElementCount)node.append(box);
+    };
+    if(Array.isArray(data?.categories)){
+      const crown=elem('div','Локальная сверка');crown.className='mindCrown';
+      const branches=elem('div');branches.className='mindBranches';
+      for(const row of bounded(data.categories,8)){
+        if(typeof row?.label!=='string'||!validCount(row.observed)||!validCount(row.reported)||row.reported>row.observed)continue;
+        const branch=elem('article');branch.className='mindBranch';
+        branch.append(elem('strong',row.label),elem('span',String(row.observed)),elem('small',row.observed?'Сохранённых применений · отзывов о результате '+row.reported:'Пока нет наблюдений'));
+        branches.append(branch);
+      }
+      if(branches.childElementCount)folded.append(crown,branches);
+      const heading=elem('h4','История применения');folded.append(heading);
+      const outcome={reported_success:'Автор сообщил: помогло',reported_failure:'Автор сообщил: не помогло',unknown:'Итог ответа не подтверждён'};
+      for(const row of bounded(data.history,12)){
+        if(typeof row?.label!=='string'||typeof row.model!=='string'||!Object.hasOwn(outcome,row.outcome))continue;
+        const date=typeof row.when==='string'?new Date(row.when):null;
+        const meta=(date&&Number.isFinite(date.valueOf())?date.toLocaleDateString('ru-RU')+' · ':'')+row.model;
+        const card=growthCard(row.label,outcome[row.outcome],meta);references(card,row.sources);folded.append(card);
+      }
+      if(!data.history?.length)folded.append(elem('small','Наблюдения появятся после обычных ответов с локальной сверкой, без дополнительных генераций.'));
+      if(data.limited===true)folded.append(elem('small','Показана ограниченная выборка недавних проверок.'));
+    }
+    if(health?.counts){
+      const section=elem('section');section.className='mindHealth';
+      section.append(elem('h4','Актуальность памяти'),elem('small','Дата оценки: '+(typeof health.asOf==='string'?health.asOf:'не указана')+' · давняя запись не обязательно неверна.'));
+      const labels={sourceAvailable:'Подтверждённый источник доступен',manual:'Личная запись',sourceUnavailable:'Источник недоступен',sourceLinked:'Есть связанный диалог',revised:'Есть история изменений',expired:'Срок уже истёк',validUntil:'Срок ещё действует',dated:'Датировано без срока',invalidDate:'Неверная дата',undated:'Нет даты',conflictGroups:'Несовпадающие активные записи'};
+      const dl=elem('dl');dl.className='mindStats';
+      for(const [key,label] of Object.entries(labels)){
+        if(!validCount(health.counts[key]))continue;
+        dl.append(elem('dt',label),elem('dd',String(health.counts[key])));
+      }
+      section.append(dl);
+      if(health.limited===true)section.append(elem('small','Показана ограниченная выборка текущих записей.'));
+      folded.append(section);
+    }
+    if(Array.isArray(transfer?.groups)){
+      const section=elem('section');section.className='mindTransfer';
+      section.append(elem('h4','Перенос опыта'),elem('p','Одна текущая версия урока и одна модель. Разные задачи или явно названные условия проверяются по отдельности; сходство не доказывает причинность.'));
+      const states={consistent_positive:'Положительные наблюдения в разных пробах',mixed:'Наблюдались разные результаты',consistent_negative:'Повторились отрицательные наблюдения',insufficient:'Недостаточно данных'};
+      for(const row of bounded(transfer.groups,8)){
+        if(typeof row?.label!=='string'||typeof row.model!=='string'||!Object.hasOwn(states,row.status))continue;
+        const form=row.metric==='question_limit';
+        const card=growthCard(row.label,states[row.status],row.model+(Number.isSafeInteger(row.version)?' · версия '+row.version:'')+(form?' · проверка формы, не успех задачи':' · результат со слов автора'));
+        if(row.ruleSource)references(card,[{...row.ruleSource,label:'Основание урока'}]);
+        for(const ctx of bounded(row.contexts,8)){
+          if(typeof ctx?.label!=='string'||!['positive','negative','unknown'].every(k=>validCount(ctx[k])))continue;
+          const part=elem('div');part.className='mindContext';part.append(elem('strong',ctx.label),elem('small',(form?'Лимит соблюдён: ':'Помогло: ')+ctx.positive+(form?' · нарушен: ':' · не помогло: ')+ctx.negative+' · неизвестно: '+ctx.unknown));
+          references(part,ctx.sources);card.append(part);
+        }
+        if(typeof row.review?.label==='string'){
+          const issue=elem('div');issue.className='mindReview';issue.append(elem('strong',row.review.label));references(issue,row.review.sources);card.append(issue);
+        }
+        section.append(card);
+      }
+      if(!transfer.groups.length)section.append(elem('small','Пока нет разных подтверждённых проб с одной версией урока.'));
+      if(Array.isArray(transfer.controls)&&transfer.controls.length){
+        const controls=elem('details');controls.append(elem('summary','Проверка переноса опыта'),elem('small','Синтетические локальные случаи, не тест живой модели.'));
+        for(const row of bounded(transfer.controls,16)){
+          if(typeof row?.label!=='string'||typeof row.passed!=='boolean')continue;
+          controls.append(growthCard(row.label,row.passed?'Проверка прошла':'Не пройдена',row.detail));
+        }
+        section.append(controls);
+      }
+      if(transfer.limited===true)section.append(elem('small','Показана ограниченная выборка.'));
+      folded.append(section);
+    }
+    target.append(folded);
+  }
   function drawGrowthChecks(data,target){
     if(!Array.isArray(data?.checks))return;
     const folded=growthSection('local-checks','Контрольные диалоги');
@@ -1003,9 +1087,9 @@
       folded.append(elem('small','Сравнение формы и отзывов не доказывает причинность или изменение модели.'));
       evolutionList.append(folded);
     }
-    if(data.profile || data.timeline || data.localChecks || data.lessonLab || data.modelComparison){
+    if(data.profile || data.timeline || data.localChecks || data.lessonLab || data.modelComparison || data.mindJournal || data.memoryHealth){
       const expanded=growthSection('expanded','Подробнее о развитии');
-      drawGrowthProfile(data.profile,expanded);drawBiography(data.profile,expanded);drawGrowthTimeline(data.timeline,expanded,data.assessment);drawLessonLab(data.lessonLab,expanded);drawModelComparison(data.modelComparison,expanded);drawGrowthChecks(data.localChecks,expanded);
+      drawGrowthProfile(data.profile,expanded);drawBiography(data.profile,expanded);drawMind(data.mindJournal,data.memoryHealth,data.lessonLab?.transfer,expanded);drawGrowthTimeline(data.timeline,expanded,data.assessment);drawLessonLab(data.lessonLab,expanded);drawModelComparison(data.modelComparison,expanded);drawGrowthChecks(data.localChecks,expanded);
       evolutionList.append(expanded);
     }
     if(data.limited===true)evolutionList.append(elem('small','Показана ограниченная выборка локальных наблюдений.'));
@@ -1128,7 +1212,7 @@
   window.TenMemory = {
     payload: () => picked.size ? {memory:[...picked.values()].map(({memoryId,version})=>({memoryId,version})),memoryConfirmed:true} : {},
     preview: () => picked.size ? 'Выбранная локальная память (данные пользователя):\n' +
-      [...picked.values()].map(e => title(e.kind)+': '+e.text).join('\n\n') : '',
+      [...picked.values()].map(e => title(e.kind)+(typeof e.freshness?.label==='string'?' ('+e.freshness.label+')':'')+': '+e.text).join('\n\n') : '',
     reset: () => {
       picked.clear(); count(); resetForm(); filter.value = ''; notice.textContent = '';nextOffset=null;moreMemory.hidden=true;
       rememberGrowthFocus();lastDismissed=null; undo.hidden=true; proposalNotice.textContent=''; proposalItems.replaceChildren();

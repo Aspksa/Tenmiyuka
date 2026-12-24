@@ -309,11 +309,17 @@ def _situated_lesson(con, text, model, secret):
         if (ident,version) in checked or situation_key(row[8])!=current:
             continue
         checked.add((ident,version))
-        if row[7]!="reported_success" or any(_private(x,secret) for x in (row[3],row[5] or "",*row[8:])):
+        item=_entry(row)
+        if (row[7]!="reported_success" or not _current_note(item)
+                or any(_private(x,secret) for x in (row[3],row[5] or "",*row[8:]))):
             continue
-        return dict(memoryId=ident,version=version,kind=row[2],text=row[3],
-                    matchType="reported_result",matchReason="В похожем вопросе с этой моделью вы отметили, что совет помог.")
+        return dict(item,matchType="reported_result",matchReason="В похожем вопросе с этой моделью вы отметили, что совет помог.")
     return None
+
+
+def _current_note(item):
+    """Date-labeled history remains findable deliberately, not current facts."""
+    return item.get("freshness",{}).get("state") not in {"expired","dated","invalid-date"}
 
 
 def _notes(con, text, secret,root=None,model=None):
@@ -350,6 +356,7 @@ def _notes(con, text, secret,root=None,model=None):
     found = []
     for row in rows:
         item = _entry(row)
+        if not personal_search and not _current_note(item):continue
         if not _note_scope(item["text"],text):
             continue
         if not _private(item["text"],secret) and not _private(item["sourceTitle"] or "",secret):

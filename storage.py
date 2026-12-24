@@ -13,6 +13,7 @@ import queen_letters
 from world_research import WORLD_MIGRATION
 from world_monitor import MONITOR_MIGRATION
 from growth_comparison import COMPARISON_MIGRATION
+from mind_journal import MIND_MIGRATION
 from memory import MEMORY_MIGRATION
 from chat_drafts import DRAFT_MIGRATION
 from experience import EXPERIENCE_MIGRATION, GROWTH_MIGRATION, record_turn
@@ -131,6 +132,7 @@ MIGRATIONS = (
               BEGIN DELETE FROM world_receipts WHERE answer_id=OLD.id OR prompt_id=OLD.id; END""",
     ),
     MONITOR_MIGRATION,
+    MIND_MIGRATION,
 )
 VERSION = len(MIGRATIONS)
 
@@ -214,6 +216,7 @@ class Database:
         db.execute("SELECT note_id,version,prompt_id,answer_id,single_ref,format_check,feedback_id,rating,outcome FROM lesson_trials LIMIT 0")
         db.execute("SELECT answer_id,prompt_id,cid,model,unselected,form,feedback_id,rating,outcome FROM reflection_turns LIMIT 0")
         db.execute("SELECT answer_id,system_profile FROM comparison_receipts LIMIT 0")
+        db.execute("SELECT answer_id,kind FROM mind_checks LIMIT 0")
         db.execute("SELECT candidate_id,evidence_id,prompt_id,answer_id,correction_id FROM habit_basis LIMIT 0")
         row = db.execute("SELECT launches,created_utc,last_launch_utc FROM app_state WHERE id=1").fetchone()
         if row is None:
@@ -557,7 +560,7 @@ class Database:
             db.execute("""UPDATE chat_requests SET status='unknown',rejection_code=?
                           WHERE request_id=? AND owner=? AND status='pending'""", (rejection_code,rid,owner))
 
-    def append_turn(self, cid, text, answer, model, *, request_id=None, owner=None, secret=None, lesson_refs=(), letter_reply=None, comparison_profile=None,world=None):
+    def append_turn(self, cid, text, answer, model, *, request_id=None, owner=None, secret=None, lesson_refs=(), letter_reply=None, comparison_profile=None,world=None,reasoning_kind=None):
         now = utc_now()
         with self._write() as db:
             previous = None
@@ -606,6 +609,18 @@ class Database:
                     print("Local lesson receipt not recorded: " + type(exc).__name__, file=sys.stderr)
                 finally:
                     db.execute("RELEASE lesson_trial_turn")
+                # Record only checks actually included with the committed send.
+                # Historical appends and replay never generate a receipt.
+                if reasoning_kind is not None and request_id is not None:
+                    db.execute("SAVEPOINT mind_check_turn")
+                    try:
+                        from mind_journal import record
+                        record(db,cid,user_id,answer_id,text,answer,model,reasoning_kind,secret)
+                    except (ValueError,TypeError,sqlite3.Error) as exc:
+                        db.execute("ROLLBACK TO mind_check_turn")
+                        print("Local reasoning receipt not recorded: "+type(exc).__name__,file=sys.stderr)
+                    finally:
+                        db.execute("RELEASE mind_check_turn")
                 # Indexing is local and derived: failure cannot erase a model response.
                 db.execute("SAVEPOINT history_index_turn")
                 try:

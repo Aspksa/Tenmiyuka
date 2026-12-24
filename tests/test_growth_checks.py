@@ -20,7 +20,7 @@ class GrowthChecksTests(unittest.TestCase):
             self.assertIs(first["modelEvaluated"], False)
             rows = first["checks"]
             keys = {row["key"] for row in rows}
-            self.assertEqual(keys, {"scene","switch","canon","correction","reference","initiative","compare","update","consequence","plan-transfer","paraphrase","missing-link","archive-scope","source"})
+            self.assertEqual(keys, {"scene","switch","canon","correction","reference","initiative","compare","update","consequence","plan-transfer","paraphrase","missing-link","archive-scope","memory-dates","memory-conflict","constraints","three-rules","dependency-plan","long-goal","source"})
             self.assertEqual(len(keys), first["total"])
             self.assertEqual(first["passedCount"], len(rows), [r for r in rows if not r["passed"]])
             self.assertTrue(all(r["label"] and r["detail"] and r["passed"] is True for r in rows))

@@ -960,3 +960,23 @@ body>header::after{
 #memoryLedger .soulValueOrder li::marker{font-size:.77em;color:#d9b477}
 #memoryLedger .soulGoal{border-inline-start:2px solid #9a7c48;padding-inline-start:9px;margin-block:7px;overflow-wrap:anywhere}
 #memoryLedger .soulGoal>*{display:block}
+
+/* The mind tree adds local evidence within the existing development panel. */
+#memoryLedger .mindTree{min-width:0;overflow-wrap:anywhere}
+#memoryLedger .mindTree h4{font-size:.94rem;color:#e0c993;margin:15px 0 7px}
+#memoryLedger .mindCrown{font:600 .94rem/1.5 Georgia,serif;color:#e7cc95;text-align:center;padding:7px;border-block-end:1px solid #705839}
+#memoryLedger .mindBranches{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,130px),1fr));gap:7px;margin:9px 0 13px}
+#memoryLedger .mindBranch{border-inline-start:2px solid #8a7047;padding:7px 8px;min-width:0;background:linear-gradient(90deg,rgba(168,129,67,.08),transparent)}
+#memoryLedger .mindBranch>*{display:block}
+#memoryLedger .mindBranch strong{font-size:.85rem;color:#e0c99a}
+#memoryLedger .mindBranch span{font:600 1.35rem/1.35 Georgia,serif;color:#ecd5a4;font-variant-numeric:tabular-nums}
+#memoryLedger .mindBranch small{font-size:.77rem;line-height:1.45}
+#memoryLedger .mindStats{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;font-size:.86rem;margin:10px 0}
+#memoryLedger .mindStats dd{margin:0;color:#e5cea0;font-variant-numeric:tabular-nums}
+#memoryLedger .mindContext{border-inline-start:1px solid #7e6845;padding:8px 0 8px 10px}
+#memoryLedger .mindContext>*{display:block}
+#memoryLedger .mindReview{margin-block:5px;padding:8px;border-block-start:1px solid #806c4d}
+#memoryLedger .mindTree :is(button,summary):focus-visible{outline:2px solid #ebd5a5;outline-offset:2px}
+.mindFreshness{display:block;color:#cbb994;overflow-wrap:anywhere}
+.mindFreshness[data-state=expired],.mindFreshness[data-state=invalid-date]{color:#e6bc89}
+@media (forced-colors:active){#memoryLedger .mindBranch,#memoryLedger .mindContext{border-color:CanvasText}#memoryLedger .mindBranch span,#memoryLedger .mindStats dd,.mindFreshness{color:CanvasText}}

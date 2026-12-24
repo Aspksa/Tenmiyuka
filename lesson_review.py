@@ -87,6 +87,13 @@ def _lesson(con,ident,version,secret):
     if not r or _private(r[1],secret):
         return None
     kind,value,cid,category,detail,quote,mid,prior=r
+    # A current version with an explicit stale-date qualification is not an
+    # active strategy. Keep the user's note intact, but exclude it from the
+    # prospective receipt and read-only growth projections.
+    from memory import dated_note
+    freshness,_=dated_note(value)
+    if freshness and freshness["state"] in {"expired","dated","invalid-date"}:
+        return None
     slot=_slot(quote,prior) if category=="preference" else None
     if slot and slot[0] in _LABELS:
         return (_LABELS[slot[0]],slot,cid,mid)
@@ -405,9 +412,12 @@ def evolution_view(db,cid="",*,secret=None):
         checks=growth_checks()
         from growth_comparison import model_comparison
         from growth_lab import lesson_lab
+        from mind_journal import journal
+        from memory import health
         trials=list(groups.values())
         return dict(patterns=patterns,trials=trials,branches=counts,scanned=scanned,
                     limited=large or selected["more"] or len(records)>96 or scanned>=512,
                     profile=profile,timeline=timeline,localChecks=checks,lessonLab=lesson_lab(con,selected,secret),
                     modelComparison=model_comparison(con,cid,selected,secret),
+                    mindJournal=journal(con,cid,secret),memoryHealth=health(con,cid,secret),
                     assessment=assessment(profile,timeline,checks,patterns,trials))

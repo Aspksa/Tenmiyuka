@@ -134,6 +134,80 @@ def _archive_scope():
             and not parse_thread_archive("Найди в старых чатах про макет романа"))
 
 
+def _memory_dates():
+    from datetime import date
+    from memory import dated_note
+    now=date(2026,12,24)
+    fresh,_=dated_note("Актуально до 2026-12-24: Предпочитаю короткие ответы.",today=now)
+    expired,_=dated_note("Действительно до 2026-12-23: Предпочитаю короткие ответы.",today=now)
+    observed,_=dated_note("На дату 2026-12-01: Предпочитаю подробные ответы.",today=now)
+    invalid,_=dated_note("Актуально до 2026-02-31: Предпочитаю короткие ответы.",today=now)
+    unknown,_=dated_note("Эта заметка написана год назад.",today=now)
+    return (fresh["state"]=="valid-until" and expired["state"]=="expired"
+            and observed["state"]=="dated" and invalid["state"]=="invalid-date" and unknown is None)
+
+
+def _memory_conflict():
+    from datetime import date
+    from memory import current_statement_slot, contradicts_slot
+    now=date(2026,12,24)
+    q="В проекте Тэнмиюка файл запуска: start.bat."
+    slot=current_statement_slot(q,today=now)
+    body="В проекте Тэнмиюка файл запуска: run.bat."
+    return (slot is not None and contradicts_slot(slot,body,today=now)
+            and contradicts_slot(slot,"Актуально до 2026-12-24: "+body,today=now)
+            and not contradicts_slot(slot,"Актуально до 2026-12-23: "+body,today=now)
+            and not contradicts_slot(slot,"На дату 2026-11-30: "+body,today=now)
+            and not contradicts_slot(slot,body.replace("Тэнмиюка","Мизуйори"),today=now))
+
+
+def _constraints():
+    from decision_reasoning import check
+    q=("Сравни А и Б. А: 800 ₽, 3 дня. Б: 1000 ₽, 1 день. "
+       "Бюджет: не более 1100 ₽. Крайний срок: не больше 2 дней. Приоритет: цена.")
+    result=check(q)
+    return bool(result and result.kind=="compare" and
+                "Только Б подходит по обязательным ограничениям" in result.hint)
+
+
+def _three_rules():
+    from decision_reasoning import check
+    q=("Если лампа включена и датчик исправен, то сигнал горит. "
+       "Если сигнал горит, то индикатор мигает. Если индикатор мигает, то статус обновлен. "
+       "Факт: лампа включена. Факт: датчик исправен. Следует ли, что статус обновлен?")
+    result=check(q)
+    gap=check(q.replace("Факт: датчик исправен. ",""))
+    return bool(result and result.kind=="verify" and "условия №1, №2, №3" in result.hint
+                and gap and gap.kind=="uncertain")
+
+
+def _dependency_plan():
+    from decision_reasoning import check
+    q=("План: проверить отчёт. Шаг 1: выгрузить данные. Шаг 2: сверить отчёт. "
+       "Шаг 3: отправить итог. Шаг 2 зависит от 1. Шаг 3 зависит от 1 и 2. "
+       "Готово: 1. Что дальше?")
+    ready=check(q)
+    blocked=check(q.replace("Готово: 1","Заблокировано: 1"))
+    cycle=check(q.replace("Готово: 1","Шаг 1 зависит от 3. Готово: 1"))
+    return bool(ready and ready.kind=="plan" and "Ближайшие доступные шаги: №2" in ready.hint
+            and "Ещё ждут указанных предпосылок: №3" in ready.hint
+            and blocked and blocked.kind=="plan"
+            and "Из-за этих блокировок пока недоступны зависимые шаги №2, №3" in blocked.hint
+            and cycle and cycle.kind=="uncertain" and "есть цикл" in cycle.hint)
+
+
+def _long_goal():
+    h=_pair("Цель: выбрать ноутбук. Бюджет: до 50000 рублей.",
+            "План:\n1. Узнать параметры\n2. Сравнить\n3. Проверить")
+    h+=_pair("Дальше","Следующий этап.")*4
+    marker=_HINTS["mind_goal"]
+    q="Что дальше?"
+    switched=h+_pair("Другая тема: проверь код.","Хорошо.")
+    return (marker in context_hint(q,h) and marker not in context_hint(q,switched)
+            and _HINTS["mind_constraint_clash"] in context_hint("Бюджет до 60000 рублей",h)
+            and _HINTS["mind_constraint_update"] in context_hint("Поправка: бюджет до 60000 рублей",h))
+
+
 # Fixed cases, recomputed on demand; no mutable or cross-user report cache.
 _CASES = (
     ("scene", "Продолжение сцены", _scene, "«Дальше» продолжает игру после сцены, но не после бытового разговора."),
@@ -149,6 +223,12 @@ _CASES = (
     ("paraphrase","Та же задача другими словами",_paraphrase,"В явной таблице и в обычном вопросе с теми же ценами и сроками получается тот же вывод."),
     ("missing-link","Разрыв между условиями",_missing_link,"Если два правила не связаны, запрашивается недостающее основание; при наличии связи вывод проверяется."),
     ("archive-scope","Граница поиска старой реплики",_archive_scope,"Явная просьба про этот диалог отличается от поиска по архиву, простой отсылки или цитаты."),
+    ("memory-dates","Явный срок и исторические сведения",_memory_dates,"Граница указанного автором срока, исторический снимок и некорректная дата различены; возраст обычной записи не считается ошибкой."),
+    ("memory-conflict","Актуальная поправка и прежний факт",_memory_conflict,"Проверяются только несовместимые явные данные об одном проекте; исторический снимок и другой проект не объявлены противоречием."),
+    ("constraints","Ограничения перед приоритетами",_constraints,"Более дешёвый вариант исключён при явно заданном крайнем сроке; приоритет цены не отменяет обязательного условия."),
+    ("three-rules","Цепочка из нескольких условий",_three_rules,"Три связанных правила с совместными предпосылками дают вывод; отсутствие одной предпосылки не выдаётся за доказательство."),
+    ("dependency-plan","Готовность, блокировки и цикл плана",_dependency_plan,"Проверяются доступный следующий шаг, недостающие зависимости, распространение блокировки и цикл."),
+    ("long-goal","Цель в длинном диалоге",_long_goal,"Цель сохраняется через явные продолжения; смена темы завершает привязку, а новый предел бюджета отличён от явной поправки."),
     ("source", "Факт, вымысел и обещание", _source, "Ни мотив, ни исход не додуманы; сцена, неподтверждённая запись и обещание модели различены."),
 )
 

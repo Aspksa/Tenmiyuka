@@ -1464,7 +1464,10 @@ $('sendForm').onsubmit = async event => {
       const shown=[];
       if(replySource)shown.push(['Исходное письмо №'+replySource.messageId+' · точный текст',replyText]);
       if(memoryPreview) shown.push(['Вы выбрали вручную',memoryPreview]);
-      for(const n of notes) shown.push([n.matchType==='reported_result'?'В похожем вопросе с этой моделью вы отметили, что совет помог':n.matchType==='semantic'?'Приблизительно похожая запись':n.matchType==='character_profile'?'Подтверждённая автором черта королевы':n.kind==='lesson'?'Подобранный урок':'Подобранный факт',n.text]);
+      for(const n of notes){
+        const label=n.matchType==='reported_result'?'В похожем вопросе с этой моделью вы отметили, что совет помог':n.matchType==='semantic'?'Приблизительно похожая запись':n.matchType==='character_profile'?'Подтверждённая автором черта королевы':n.kind==='lesson'?'Подобранный урок':'Подобранный факт';
+        shown.push([label+(typeof n.freshness?.label==='string'?' · '+n.freshness.label:''),n.text]);
+      }
       for(const t of turns) shown.push([t.scope==='older-current'?'Ранний фрагмент этого диалога · точный текст':t.matchType==='semantic'?'Приблизительно похожий прошлый разговор':'Фрагмент прошлого разговора',t.text]);
       for(const c of conflicts) shown.push(['Локальное противоречие · запись не отправится и пока не изменена',c.text]);
       if(checkpoint)shown.push(['Контрольная точка художественной сцены',checkpoint.text]);
